@@ -880,7 +880,12 @@ module MultiProgram =
                     | Error refusal ->
 
                     match ProcessCreationRefusal.launch refusal with
-                    | ValueSome refusal -> EmulatedKernel.failLaunch machineKnobs knobs refusal
+                    | ValueSome refusal ->
+                        EmulatedKernel.failLaunch
+                            machineKnobs
+                            knobs
+                            (LaunchRefusal.setting refusal)
+                            (LaunchRefusal.describe refusal)
                     | ValueNone ->
                         KernelRefusal.failDescribed
                             $"%s{knobs}: the machine has no ID left to give the process"

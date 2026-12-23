@@ -193,6 +193,20 @@ module TestEmulatedKernelCurrentDirectory =
         text |> shouldContainText "NAME_MAX"
         text |> shouldContainText overlong
 
+    /// A forged name is refused as the filesystem is set, before any boot.
+    [<Test>]
+    let ``a forged seed name names the filesystem knob`` () : unit =
+        message (fun () ->
+            EmulatedKernel.image SimulatedUnixPlatform.linuxX64 StandardStreamsConfig.piped
+            |> EmulatedKernel.withFileSystemAndCurrentDirectory
+                createdAt
+                (InodeOwner.ofProcess (UnixSystem.defaultCredentials SimulatedUnixFlavour.Linux))
+                (Map.ofList [ Unchecked.defaultof<DirectoryEntryName>, SeedEntry.file noBytes ])
+                (absolute "/")
+            |> ignore<KernelImage>
+        )
+        |> shouldContainText "KernelConfig.FileSystem: "
+
     /// A seed name a Darwin filesystem would not bind is the same kind of host
     /// mistake, and the message names the name (escaped, since it is not text)
     /// and the knob.

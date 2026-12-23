@@ -24,7 +24,7 @@ module internal Launched =
         (streams : Map<int, LaunchDescriptor>)
         (leader : 'Task)
         (cpu : CpuId)
-        (image : UnixBootImage<'Task, 'Handler, 'Address>)
+        (image : UnixBootImage)
         : UnixSystem<'Task, 'Handler, 'Address>
         =
         let launch = launch streams leader cpu |> configure
@@ -36,7 +36,7 @@ module internal Launched =
         (streams : Map<int, LaunchDescriptor>)
         (leader : 'Task)
         (cpu : CpuId)
-        (image : UnixBootImage<'Task, 'Handler, 'Address>)
+        (image : UnixBootImage)
         : UnixSystem<'Task, 'Handler, 'Address>
         =
         bootWith id streams leader cpu image

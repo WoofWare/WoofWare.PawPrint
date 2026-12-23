@@ -163,9 +163,11 @@ module TestUserBufferCheck =
         // No Darwin machine has the setting, so setting it is a contradiction.
         for limit in [ 1UL ; ObservedUserAddressLimit.Arm64FortyEightBit ; UInt64.MaxValue ] do
             let refused =
-                Assert.Throws<ArgumentException> (fun () ->
+                Assert.Throws<Exception> (fun () ->
                     kernelOn SimulatedUnixPlatform.macOsArm64 limit |> ignore<EmulatedKernel>
                 )
+
+            refused.Message |> shouldContainText "KernelConfig.UserAddressLimit: "
 
             refused.Message
             |> shouldContainText "screens no buffer before performing an operation"
@@ -210,7 +212,9 @@ module TestUserBufferCheck =
             // Unobserved rather than contradictory: a machine may have such a
             // limit, and nobody has seen one.
             let refused =
-                Assert.Throws<UnmodelledException> (fun () -> kernelOn platform limit |> ignore<EmulatedKernel>)
+                Assert.Throws<Exception> (fun () -> kernelOn platform limit |> ignore<EmulatedKernel>)
+
+            refused.Message |> shouldContainText "KernelConfig.UserAddressLimit: "
 
             match observedOn with
             | Some observedOn ->

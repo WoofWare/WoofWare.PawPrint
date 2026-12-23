@@ -870,7 +870,7 @@ type ProcessEnd =
 type KernelImage =
     {
         /// The machine, configured with the setters in `UnixBootImage`.
-        Machine : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
+        Machine : UnixBootImage
         /// The process, configured with the setters in `ProcessLaunch`.
         Process : ProcessLaunch<ThreadId>
     }
@@ -878,13 +878,7 @@ type KernelImage =
 [<RequireQualifiedAccess>]
 module KernelImage =
     /// `image` with its machine's boot image rewritten by `f`.
-    let mapMachine
-        (f :
-            UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-                -> UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        (image : KernelImage)
-        : KernelImage
-        =
+    let mapMachine (f : UnixBootImage -> UnixBootImage) (image : KernelImage) : KernelImage =
         { image with
             Machine = f image.Machine
         }
@@ -1133,15 +1127,21 @@ module EmulatedKernel =
             Process = processLaunch standardStreams
         }
 
-    /// Fail for the kernel's refusal to launch a process as PawPrint launches
-    /// one (`ProcessConfig.toLaunch`), naming the knob `processKnobs.X` that
-    /// set the refused setting, where `processKnobs` (and `machineKnobs`, for
+    /// Fail for the kernel's refusal of `setting` of a process as PawPrint
+    /// launches one (`ProcessConfig.toLaunch`), which `refusal` describes,
+    /// naming the knob `processKnobs.X` that set it, where `processKnobs` (and `machineKnobs`, for
     /// the machine's) names the configuration record that holds the knob, such
     /// as `"KernelConfig"`. A refusal here is a host mistake with no honest
     /// errno, and there is nothing for the run to go on and do.
-    let failLaunch<'a> (machineKnobs : string) (processKnobs : string) (refusal : LaunchRefusal) : 'a =
+    let failLaunch<'a>
+        (machineKnobs : string)
+        (processKnobs : string)
+        (setting : LaunchSetting)
+        (refusal : string)
+        : 'a
+        =
         let knob, advice =
-            match LaunchRefusal.setting refusal with
+            match setting with
             | LaunchSetting.CurrentDirectory ->
                 // ENOENT would blame a guest path that does not exist yet.
                 $"%s{processKnobs}.CurrentDirectory",
@@ -1160,30 +1160,106 @@ module EmulatedKernel =
             | LaunchSetting.PendingSignalLimit ->
                 $"%s{processKnobs}: the pending-signal limit, which PawPrint never sets (this is a bug in PawPrint)", ""
 
-        KernelRefusal.failDescribed knob (LaunchRefusal.describe refusal) advice
+        KernelRefusal.failDescribed knob refusal advice
+
+    /// Fail for the kernel's refusal of `setting` of a machine of `platform`,
+    /// which `refusal` describes, naming the knob `knobs.X` that set it, where
+    /// `knobs` names the configuration record that holds the knob, such as
+    /// `"KernelConfig"`.
+    let private failMachine<'a>
+        (knobs : string)
+        (platform : SimulatedUnixPlatform)
+        (setting : MachineSetting)
+        (refusal : string)
+        : 'a
+        =
+        let flavour = SimulatedUnixPlatform.flavour platform
+
+        // Only a caller that configured the image itself can have set it.
+        let withoutKnob (setter : string) : string * string =
+            $"%s{knobs} has no field for what UnixBootImage.%s{setter} set", ""
+
+        let knob, advice =
+            match setting with
+            | MachineSetting.ProcessId -> $"%s{knobs}.ProcessId", ""
+            | MachineSetting.LeaderThreadId -> $"%s{knobs}.LeaderThreadId", ""
+            | MachineSetting.FileSystem -> $"%s{knobs}.FileSystem", ""
+            | MachineSetting.UserAddressLimit ->
+                let remedy =
+                    match flavour with
+                    | SimulatedUnixFlavour.Darwin -> "Leave it None."
+                    | SimulatedUnixFlavour.Linux -> "Pick an observed limit, or None for the platform's own."
+
+                $"%s{knobs}.UserAddressLimit", remedy
+            | MachineSetting.ProcessorCount -> $"%s{knobs}.ProcessorCount", "Configure at least 1."
+            | MachineSetting.HostName ->
+                $"%s{knobs}.HostName",
+                "Configure a non-empty name the flavour can hold, or None for the kernel's default."
+            | MachineSetting.MacOsProductVersion ->
+                $"%s{knobs}.MacOsProductVersion",
+                "Configure a version only on a Darwin platform, or None for the kernel's default."
+            | MachineSetting.EphemeralPortRange -> $"%s{knobs}.EphemeralPortRange", ""
+            | MachineSetting.BootTime -> $"%s{knobs}.WallClockEpochMs", ""
+            | MachineSetting.LocalIpv4Addresses -> $"%s{knobs}.LocalIpv4Addresses and %s{knobs}.LocalRoutes", ""
+            | MachineSetting.Mount ->
+                $"%s{knobs}.Mount", $"Pass None to take %O{flavour}'s own default, or pick a type that flavour mounts."
+            | MachineSetting.ProtectedFiles -> $"%s{knobs}.ProtectedFiles", ""
+            | MachineSetting.SoMaxConn ->
+                $"%s{knobs}.SoMaxConn", "Configure a positive value, or None for the flavour's default."
+            | MachineSetting.TcpSendSpace ->
+                // Linux reads no TCP send space here; on Darwin the library's
+                // account says which bound the value is on the wrong side of.
+                let remedy =
+                    match flavour with
+                    | SimulatedUnixFlavour.Linux -> "Pass None."
+                    | SimulatedUnixFlavour.Darwin -> "Configure a size within the bounds, or None for the default."
+
+                $"%s{knobs}.TcpSendSpace", remedy
+            | MachineSetting.TcpReceiveSpace ->
+                $"%s{knobs}.TcpReceiveSpace", "Configure another size, or None for the default."
+            | MachineSetting.TcpSendSpaceMax ->
+                // Darwin reads no send buffer maximum here; Linux refuses only a
+                // size that is not positive.
+                let remedy =
+                    match flavour with
+                    | SimulatedUnixFlavour.Darwin -> "Pass None."
+                    | SimulatedUnixFlavour.Linux -> "Configure a positive size, or None for the default."
+
+                $"%s{knobs}.TcpSendSpaceMax", remedy
+            | MachineSetting.DeviceFileSystem -> withoutKnob "withDeviceFileSystem"
+            | MachineSetting.EntropySeed -> withoutKnob "withEntropySeed"
+            | MachineSetting.UnprivilegedPortStart -> withoutKnob "withUnprivilegedPortStart"
+            | MachineSetting.PipeDevice -> withoutKnob "withPipeDevice"
+            | MachineSetting.InotifyLimits -> withoutKnob "withInotifyLimits"
+            | MachineSetting.Ipv6OnlyByDefault -> withoutKnob "withIpv6OnlyByDefault"
+            | MachineSetting.UdpReceiveSpace -> withoutKnob "withUdpReceiveSpace"
+
+        KernelRefusal.failDescribed knob refusal advice
 
     /// Boot the machine `machine` describes with its first process, launched
     /// as `launch` describes it: the POSIX system that process's syscalls are
     /// made in.
     ///
-    /// Crashes rather than answering when the kernel refuses the launch, naming
-    /// the knob that set the refused setting (`failLaunch`), or when it refuses
-    /// the machine, naming `machineKnobs`.
+    /// Crashes rather than answering when the kernel refuses a setting of the
+    /// launch or of the machine, naming the knob that set it: `processKnobs.X`
+    /// or `machineKnobs.X`, where each names the configuration record that holds
+    /// the knob, such as `"KernelConfig"`.
     let bootSystem
         (machineKnobs : string)
         (processKnobs : string)
         (launch : ProcessLaunch<ThreadId>)
-        (machine : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        (machine : UnixBootImage)
         : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
         =
         match UnixBootImage.tryBoot launch machine with
         | Ok system -> system
         | Error refusal ->
 
-        match BootRefusal.launch refusal with
-        | ValueSome refusal -> failLaunch machineKnobs processKnobs refusal
-        | ValueNone ->
-            KernelRefusal.failDescribed $"%s{machineKnobs}: the machine will not boot" (BootRefusal.describe refusal) ""
+        let described = BootRefusal.describe refusal
+
+        match BootRefusal.setting refusal with
+        | BootSetting.Launch setting -> failLaunch machineKnobs processKnobs setting described
+        | BootSetting.Machine setting -> failMachine machineKnobs (UnixBootImage.platform machine) setting described
 
     /// The kernel of the PawPrint process `pid`, newly launched on `system`, as
     /// though its launcher had left `inheritedIgnores` ignored (read under the
@@ -1334,32 +1410,10 @@ module EmulatedKernel =
     let withEnvironment (context : string) (entries : string list) (image : KernelImage) : KernelImage =
         image |> KernelImage.mapProcess (launchWithEnvironment context entries)
 
-    /// Set the filesystem the guest sees (`UnixBootImage.withFileSystem`).
-    ///
-    /// Crashes rather than answering when the seed describes a filesystem no
-    /// kernel of the platform's flavour could have mounted, naming the knob
-    /// `knobs.FileSystem` (`knobs` names the configuration record that holds
-    /// it, such as `"KernelConfig"`).
-    ///
-    /// `owner` owns the root directory and every seed entry that states no
-    /// owner of its own; an entry that states one keeps it.
-    let machineWithFileSystem
-        (knobs : string)
-        (createdAt : UnixTimestamp)
-        (owner : InodeOwner)
-        (seed : Map<DirectoryEntryName, SeedEntry>)
-        (machine : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        try
-            UnixBootImage.withFileSystem createdAt owner seed machine
-        with :? System.ArgumentException as e ->
-            KernelRefusal.fail $"EmulatedKernel.FileSystem: %s{knobs}.FileSystem" e
-
-    /// Set the filesystem the guest sees (`machineWithFileSystem`, naming
-    /// `KernelConfig`'s knob), and the directory the simulated process starts
-    /// in (`ProcessLaunch.withCurrentDirectory`), together: the two
-    /// `KernelConfig` knobs that have to agree. The directory is resolved when
+    /// Set the filesystem the guest sees (`UnixBootImage.withFileSystem`), and
+    /// the directory the simulated process starts in
+    /// (`ProcessLaunch.withCurrentDirectory`), together: the two `KernelConfig`
+    /// knobs that have to agree. The directory is resolved when
     /// the image boots, which is where a directory the filesystem does not hold
     /// is refused.
     ///
@@ -1379,8 +1433,16 @@ module EmulatedKernel =
         let directory =
             AbsoluteUnixPath.assertValid "EmulatedKernel.CurrentDirectory" directory
 
+        // The setter throws at once for a seed holding a forged value, and leaves
+        // the rest to the boot.
+        let machine =
+            try
+                UnixBootImage.withFileSystem createdAt owner seed image.Machine
+            with :? System.ArgumentException as e ->
+                KernelRefusal.fail "KernelConfig.FileSystem" e
+
         {
-            Machine = machineWithFileSystem "KernelConfig" createdAt owner seed image.Machine
+            Machine = machine
             Process = ProcessLaunch.withCurrentDirectory directory image.Process
         }
 
@@ -1401,11 +1463,7 @@ module EmulatedKernel =
     /// epoch. Rejects a value outside `[0, ClockPal.maxWallClockEpochMs]` at the
     /// boundary, rather than letting it reach a guest that would receive a silently
     /// corrupt `DateTime` from `DateTime.UtcNow`'s unvalidated ctor.
-    let machineWithWallClockEpochMs
-        (epochMs : int64)
-        (machine : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
+    let machineWithWallClockEpochMs (epochMs : int64) (machine : UnixBootImage) : UnixBootImage =
         if epochMs < 0L then
             failwith
                 $"WallClockEpochMs must be non-negative (PawPrint does not model a simulated process booting before the Unix epoch); got %d{epochMs}"
@@ -1414,19 +1472,7 @@ module EmulatedKernel =
             failwith
                 $"WallClockEpochMs must be at most %d{ClockPal.maxWallClockEpochMs} (9999-12-31T23:59:59.999Z, the last instant System.DateTime can represent); got %d{epochMs}"
 
-        let bootTime = UnixTimestamp.ofMillisecondsSinceEpoch epochMs
-
-        // Each refusal is out of reach: the checks above keep the instant in
-        // [0, 9999-12-31], far inside the range the library admits, and a whole
-        // number of milliseconds is never finer than a microsecond.
-        try
-            UnixBootImage.withBootTime bootTime machine
-        with
-        | :? UnmodelledException
-        | :? System.ArgumentException as e ->
-            KernelRefusal.fail
-                $"WallClockEpochMs: %d{epochMs} passed this function's own range check, but the kernel refused it as a boot time (this is a bug in PawPrint)"
-                e
+        UnixBootImage.withBootTime (UnixTimestamp.ofMillisecondsSinceEpoch epochMs) machine
 
     /// `machineWithWallClockEpochMs` of `image`'s machine.
     let withWallClockEpochMs (epochMs : int64) (image : KernelImage) : KernelImage =
@@ -1679,8 +1725,7 @@ module EmulatedKernel =
 
         let count = kernel.ProcessorCount
 
-        // Unreachable: `UnixBootImage.withProcessorCount` refuses a count
-        // below 1. Asserted rather than dividing by zero.
+        // Unreachable: no machine boots with a count below 1. Asserted rather than dividing by zero.
         if count < 1 then
             failwith
                 $"the machine's ProcessorCount is %d{count}, but must be at least 1 for a simulated thread to be placed on a processor"
@@ -2611,198 +2656,14 @@ module MachineConfig =
             ClockJitter = config.ClockJitter
         }
 
-    // Each applies one machine setter for `toImage`, failing on a refusal
-    // with the knob the value came from, `knobs.X`: the library states what
-    // is wrong with the value and has no name for the knob.
-
-    let private withProcessorCount
-        (knobs : string)
-        (count : int)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        try
-            UnixBootImage.withProcessorCount count image
-        with
-        | :? UnmodelledException
-        | :? System.ArgumentException as e ->
-            KernelRefusal.failAdvising $"%s{knobs}.ProcessorCount" "Configure at least 1." e
-
-    let private withUserAddressLimit
-        (knobs : string)
-        (limit : uint64)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        try
-            UnixBootImage.withUserAddressLimit limit image
-        with
-        | :? UnmodelledException
-        | :? System.ArgumentException as e ->
-            let remedy =
-                match SimulatedUnixPlatform.flavour (UnixBootImage.platform image) with
-                | SimulatedUnixFlavour.Darwin -> "Leave it None."
-                | SimulatedUnixFlavour.Linux -> "Pick an observed limit, or None for the platform's own."
-
-            KernelRefusal.failAdvising $"%s{knobs}.UserAddressLimit" remedy e
-
-    let private withMount
-        (knobs : string)
-        (mount : EmulatedMount option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        try
-            UnixBootImage.withMount mount image
-        with
-        | :? UnmodelledException
-        | :? System.ArgumentException as e ->
-            let flavour = SimulatedUnixPlatform.flavour (UnixBootImage.platform image)
-
-            KernelRefusal.failAdvising
-                $"%s{knobs}.Mount"
-                $"Pass None to take %O{flavour}'s own default, or pick a type that flavour mounts."
-                e
-
-    let private withEphemeralPortRange
-        (knobs : string)
-        (range : uint16 * uint16)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        try
-            UnixBootImage.withEphemeralPortRange range image
-        with
-        | :? UnmodelledException
-        | :? System.ArgumentException as e -> KernelRefusal.fail $"%s{knobs}.EphemeralPortRange" e
-
-    let private withSoMaxConn
-        (knobs : string)
-        (value : int option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        try
-            UnixBootImage.withSoMaxConn value image
-        with
-        | :? UnmodelledException
-        | :? System.ArgumentException as e ->
-            KernelRefusal.failAdvising
-                $"%s{knobs}.SoMaxConn"
-                "Configure a positive value, or None for the flavour's default."
-                e
-
-    let private withHostName
-        (knobs : string)
-        (name : UnixByteString option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        match name with
-        | None -> image
-        | Some name ->
-
-        try
-            UnixBootImage.withHostName name image
-        with
-        | :? UnmodelledException
-        | :? System.ArgumentException as e ->
-            KernelRefusal.failAdvising
-                $"%s{knobs}.HostName"
-                "Configure a non-empty name the flavour can hold, or None for the kernel's default."
-                e
-
-    let private withMacOsProductVersion
-        (knobs : string)
-        (version : MacOsProductVersion option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        match version with
-        | None -> image
-        | Some version ->
-
-        try
-            UnixBootImage.withMacOsProductVersion version image
-        with :? System.ArgumentException as e ->
-            KernelRefusal.failAdvising
-                $"%s{knobs}.MacOsProductVersion"
-                "Configure a version only on a Darwin platform, or None for the kernel's default."
-                e
-
-    let private withTcpSendSpace
-        (knobs : string)
-        (value : int option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        try
-            UnixBootImage.withTcpSendSpace value image
-        with
-        | :? UnmodelledException
-        | :? System.ArgumentException as e ->
-            // Linux reads no TCP send space here; on Darwin the library's
-            // account says which bound the value is on the wrong side of.
-            let remedy =
-                match SimulatedUnixPlatform.flavour (UnixBootImage.platform image) with
-                | SimulatedUnixFlavour.Linux -> "Pass None."
-                | SimulatedUnixFlavour.Darwin -> "Configure a size within the bounds, or None for the default."
-
-            KernelRefusal.failAdvising $"%s{knobs}.TcpSendSpace" remedy e
-
-    let private withTcpReceiveSpace
-        (knobs : string)
-        (value : int option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        try
-            UnixBootImage.withTcpReceiveSpace value image
-        with
-        | :? UnmodelledException
-        | :? System.ArgumentException as e ->
-            KernelRefusal.failAdvising $"%s{knobs}.TcpReceiveSpace" "Configure another size, or None for the default." e
-
-    let private withTcpSendSpaceMax
-        (knobs : string)
-        (value : int option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        try
-            UnixBootImage.withTcpSendSpaceMax value image
-        with
-        | :? UnmodelledException
-        | :? System.ArgumentException as e ->
-            // Darwin reads no send buffer maximum here; Linux refuses only a
-            // size that is not positive.
-            let remedy =
-                match SimulatedUnixPlatform.flavour (UnixBootImage.platform image) with
-                | SimulatedUnixFlavour.Darwin -> "Pass None."
-                | SimulatedUnixFlavour.Linux -> "Configure a positive size, or None for the default."
-
-            KernelRefusal.failAdvising $"%s{knobs}.TcpSendSpaceMax" remedy e
-
-    let private withProtectedFiles
-        (knobs : string)
-        (protection : ProtectedFiles)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
-        try
-            UnixBootImage.withProtectedFiles protection image
-        with
-        | :? UnmodelledException
-        | :? System.ArgumentException as e -> KernelRefusal.fail $"%s{knobs}.ProtectedFiles" e
-
-    /// The boot image of the machine `config` describes. Each setter's refusal
-    /// fails loudly, naming the knob `knobs.X`, where `knobs` names the
-    /// configuration record that holds it.
-    let toImage
-        (knobs : string)
-        (config : MachineConfig)
-        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
-        =
+    /// The boot image of the machine `config` describes.
+    ///
+    /// Fails for a forged value, for a `WallClockEpochMs` outside PawPrint's
+    /// range, and for a `LeaderThreadId` on Linux. Booting the image
+    /// (`EmulatedKernel.bootSystem`) is what refuses every other setting no
+    /// machine could have. `knobs` names the configuration record that holds
+    /// the knobs, such as `"KernelConfig"`.
+    let toImage (knobs : string) (config : MachineConfig) : UnixBootImage =
         // Rejected here so a host that forged the platform is told which knob
         // it set rather than which library function received it.
         let platform =
@@ -2814,20 +2675,32 @@ module MachineConfig =
             config.FileSystemOwner
             |> Option.defaultValue (InodeOwner.ofProcess (UnixSystem.defaultCredentials flavour))
 
-        let processIdOrFail
-            (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-            : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
+        // Every other refusal waits for the boot, but a setter throws at once for
+        // a forged value, without knowing which knob held it.
+        let set
+            (knob : string)
+            (setter : 'T -> UnixBootImage -> UnixBootImage)
+            (value : 'T)
+            (image : UnixBootImage)
+            : UnixBootImage
             =
             try
-                UnixBootImage.withProcessId (ProcessId.assertValid $"%s{knobs}.ProcessId" config.ProcessId) image
-            with
-            | :? UnmodelledException
-            | :? System.ArgumentException as e -> KernelRefusal.fail $"%s{knobs}.ProcessId" e
+                setter value image
+            with :? System.ArgumentException as e ->
+                KernelRefusal.fail $"%s{knobs}.%s{knob}" e
 
-        let leaderThreadIdOrFail
-            (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
-            : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
+        let setIfSome
+            (knob : string)
+            (setter : 'T -> UnixBootImage -> UnixBootImage)
+            (value : 'T option)
+            (image : UnixBootImage)
+            : UnixBootImage
             =
+            match value with
+            | None -> image
+            | Some value -> set knob setter value image
+
+        let withLeaderThreadId (image : UnixBootImage) : UnixBootImage =
             match flavour, config.LeaderThreadId with
             | SimulatedUnixFlavour.Linux, None -> image
             | SimulatedUnixFlavour.Linux, Some _ ->
@@ -2835,43 +2708,35 @@ module MachineConfig =
                     $"%s{knobs}.LeaderThreadId: on Linux the leader's thread ID is the process ID; set %s{knobs}.ProcessId instead."
             | SimulatedUnixFlavour.Darwin, id ->
                 let id = id |> Option.defaultValue (uint64 (ProcessId.toInt32 config.ProcessId))
-
-                try
-                    UnixBootImage.withLeaderThreadId id image
-                with
-                | :? UnmodelledException
-                | :? System.ArgumentException as e -> KernelRefusal.fail $"%s{knobs}.LeaderThreadId" e
+                UnixBootImage.withLeaderThreadId id image
 
         UnixSystem.initial platform
-        |> withProcessorCount knobs config.ProcessorCount
-        |> fun image ->
-            match config.UserAddressLimit with
-            | None -> image
-            | Some limit -> withUserAddressLimit knobs limit image
+        |> set "ProcessorCount" UnixBootImage.withProcessorCount config.ProcessorCount
+        |> setIfSome "UserAddressLimit" UnixBootImage.withUserAddressLimit config.UserAddressLimit
         |> EmulatedKernel.machineWithWallClockEpochMs config.WallClockEpochMs
-        |> withMount knobs config.Mount
-        |> EmulatedKernel.machineWithFileSystem
-            knobs
-            (UnixTimestamp.ofMillisecondsSinceEpoch config.WallClockEpochMs)
-            owner
+        |> set "Mount" UnixBootImage.withMount config.Mount
+        |> set
+            "FileSystem"
+            (UnixBootImage.withFileSystem (UnixTimestamp.ofMillisecondsSinceEpoch config.WallClockEpochMs) owner)
             config.FileSystem
-        |> withEphemeralPortRange
-            knobs
+        |> set
+            "EphemeralPortRange"
+            UnixBootImage.withEphemeralPortRange
             (config.EphemeralPortRange
              |> Option.defaultValue (UnixSystem.defaultEphemeralPortRange flavour))
-        |> withSoMaxConn knobs config.SoMaxConn
-        |> withHostName knobs config.HostName
-        |> withMacOsProductVersion knobs config.MacOsProductVersion
-        |> withTcpSendSpace knobs config.TcpSendSpace
-        |> withTcpReceiveSpace knobs config.TcpReceiveSpace
-        |> withTcpSendSpaceMax knobs config.TcpSendSpaceMax
-        |> withProtectedFiles knobs config.ProtectedFiles
+        |> set "SoMaxConn" UnixBootImage.withSoMaxConn config.SoMaxConn
+        |> setIfSome "HostName" UnixBootImage.withHostName config.HostName
+        |> setIfSome "MacOsProductVersion" UnixBootImage.withMacOsProductVersion config.MacOsProductVersion
+        |> set "TcpSendSpace" UnixBootImage.withTcpSendSpace config.TcpSendSpace
+        |> set "TcpReceiveSpace" UnixBootImage.withTcpReceiveSpace config.TcpReceiveSpace
+        |> set "TcpSendSpaceMax" UnixBootImage.withTcpSendSpaceMax config.TcpSendSpaceMax
+        |> set "ProtectedFiles" UnixBootImage.withProtectedFiles config.ProtectedFiles
         |> UnixBootImage.withLocalIpv4Addresses config.LocalIpv4Addresses config.LocalRoutes
-        |> processIdOrFail
-        |> leaderThreadIdOrFail
+        |> set "ProcessId" UnixBootImage.withProcessId config.ProcessId
+        |> withLeaderThreadId
 
     /// The machine `machine` describes, booted with its first process launched
-    /// as `firstProcess` describes it, every setter's validation applied on the
+    /// as `firstProcess` describes it, every setting of either validated on the
     /// way: the machine with its one process, before any of the process's
     /// userspace is set up (`ProcessConfig.kernelOfProcess`). Refusals name the knob
     /// `machineKnobs.X` or `processKnobs.X`, where each names the configuration
@@ -3013,10 +2878,9 @@ module KernelConfig =
         machine, proc
 
     /// The kernel a host configuration describes: `split`, then
-    /// `MachineConfig.boot` of the two parts, so that every field is applied
-    /// through its own setter before the machine boots and the validation
-    /// those setters perform (e.g. rejecting a non-positive processor count)
-    /// also guards the configuration path, naming `KernelConfig`'s knob.
+    /// `MachineConfig.boot` of the two parts, which refuses a setting that no
+    /// machine or process could have (e.g. a non-positive processor count),
+    /// naming `KernelConfig`'s knob.
     let toKernel (config : KernelConfig) : EmulatedKernel =
         let machine, proc = split config
         MachineConfig.boot "KernelConfig" "KernelConfig" machine proc
