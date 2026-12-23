@@ -261,12 +261,8 @@ module StructMarshalStub =
             let steps =
                 placements
                 |> List.map (fun placement ->
-                    // Known limitation (#802): when two or more fields overlap this range,
-                    // `DereferenceFieldById` answers by byte-rendering the storage, which a
-                    // pointer cell has no rendering for. So an overlapped `IntPtr` field throws
-                    // from here rather than marshalling. The single-covering-field case — every
-                    // sequential layout, and most explicit ones — returns the cell directly and
-                    // is unaffected.
+                    // Where fields overlap, each is read from the bytes last stored there,
+                    // whichever field they were stored through.
                     let contents = CliValueType.DereferenceFieldById placement.Field.Id vt
 
                     match

@@ -836,6 +836,8 @@ module TestCliTypeCellPaths =
     let private paddingPayload (length : int) : byte[] =
         Array.init length (fun i -> byte ((0xA5 + i) % 256))
 
+    let private verbatim (bytes : byte[]) : UInt8Source[] = bytes |> Array.map UInt8Source.Verbatim
+
     /// Writing padding round-trips, and touches nothing that holds content. The second half is
     /// the one that matters: the copy driver writes the *whole* enclosing cell back afterwards,
     /// so a padding write that disturbed a field would corrupt live data rather than filler.
@@ -854,10 +856,10 @@ module TestCliTypeCellPaths =
                     let payload = paddingPayload length
 
                     let updated =
-                        CliType.WithPaddingBytesAtIfChanged start payload value
+                        CliType.WithPaddingBytesAtIfChanged start (verbatim payload) value
                         |> Option.defaultValue value
 
-                    CliType.PaddingBytesAt start length updated = payload
+                    CliType.PaddingBytesAt start length updated = verbatim payload
                     && leavesOf updated = before
                     && CliType.TryPaddingRunAt b updated = Some (start, length)
             )
@@ -889,13 +891,13 @@ module TestCliTypeCellPaths =
                     let payload = paddingPayload length
 
                     let viaPadding =
-                        CliType.WithPaddingBytesAtIfChanged start payload value
+                        CliType.WithPaddingBytesAtIfChanged start (verbatim payload) value
                         |> Option.defaultValue value
 
                     let viaBytes =
                         CliType.WithBytesAtIfChanged start payload value |> Option.defaultValue value
 
-                    CliType.PaddingBytesAt start length value = CliType.BytesAt start length value
+                    CliType.PaddingBytesAt start length value = verbatim (CliType.BytesAt start length value)
                     && CliType.ToBytes viaPadding = CliType.ToBytes viaBytes
             )
 
@@ -984,11 +986,11 @@ module TestCliTypeCellPaths =
         | other -> failwith $"expected a reference-containing value not to be byte-addressable, got %O{other}"
 
         let updated =
-            CliType.WithPaddingBytesAtIfChanged 11 [| 1uy ; 2uy ; 3uy ; 4uy ; 5uy |] value
+            CliType.WithPaddingBytesAtIfChanged 11 (verbatim [| 1uy ; 2uy ; 3uy ; 4uy ; 5uy |]) value
             |> Option.get
 
         CliType.PaddingBytesAt 11 5 updated
-        |> shouldEqual [| 1uy ; 2uy ; 3uy ; 4uy ; 5uy |]
+        |> shouldEqual (verbatim [| 1uy ; 2uy ; 3uy ; 4uy ; 5uy |])
 
         CliType.getCellAtPath [ FieldId.named "Obj" ] updated
         |> shouldEqual (CliType.ObjectRef None)
@@ -1124,19 +1126,19 @@ module TestCliTypeCellPaths =
 
         // Offset 3 holds the reference, not filler.
         let notPadding =
-            Assert.Throws<exn> (fun () -> CliType.PaddingBytesAt 3 1 value |> ignore<byte[]>)
+            Assert.Throws<exn> (fun () -> CliType.PaddingBytesAt 3 1 value |> ignore<UInt8Source[]>)
 
         notPadding.Message |> shouldContainText "is not padding"
 
         // The run at 0 is only three bytes long.
         let overrun =
-            Assert.Throws<exn> (fun () -> CliType.PaddingBytesAt 0 4 value |> ignore<byte[]>)
+            Assert.Throws<exn> (fun () -> CliType.PaddingBytesAt 0 4 value |> ignore<UInt8Source[]>)
 
         overrun.Message |> shouldContainText "leaves the padding run [0, 3)"
 
         let overrunWrite =
             Assert.Throws<exn> (fun () ->
-                CliType.WithPaddingBytesAtIfChanged 0 [| 0uy ; 0uy ; 0uy ; 0uy |] value
+                CliType.WithPaddingBytesAtIfChanged 0 (verbatim [| 0uy ; 0uy ; 0uy ; 0uy |]) value
                 |> ignore<CliType option>
             )
 

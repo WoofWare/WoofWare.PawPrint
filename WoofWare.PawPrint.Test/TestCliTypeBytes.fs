@@ -1919,26 +1919,34 @@ module TestCliTypeBytes =
         Check.One (config, Prop.forAll (Arb.fromGen genByteAddressabilityCliType) property)
 
     [<Test>]
-    let ``ZeroLike agrees with OfBytesLike over zero bytes, which refuses exactly the object references`` () : unit =
-        // The oracle property. `OfBytesLike template (all zeros)` is the same value by
-        // construction wherever it is defined at all; `ZeroLike` exists because it is *not*
-        // defined for an object reference, or any struct transitively containing one.
+    let ``ZeroLike agrees with OfBytesLike over zero bytes`` () : unit =
         let property (template : CliType) : bool =
             let zeroBytes : byte[] = Array.zeroCreate (CliType.SizeOf template).Size
-
-            let viaBytes =
-                try
-                    Some (CliType.OfBytesLike template zeroBytes)
-                with _ ->
-                    None
-
-            match viaBytes with
-            | None -> CliType.ContainsObjectReferences template
-            | Some viaBytes ->
-                not (CliType.ContainsObjectReferences template)
-                && viaBytes = CliType.ZeroLike template
+            CliType.OfBytesLike template zeroBytes = CliType.ZeroLike template
 
         Check.One (config, Prop.forAll (Arb.fromGen genByteAddressabilityCliType) property)
+
+    [<Test>]
+    let ``OfBytesLike makes no object reference from a number but zero`` () : unit =
+        let property (bits : int64) : unit =
+            let bytes =
+                CliType.ToBytes (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim bits)))
+
+            for template in [ CliType.ObjectRef None ; CliType.ValueType (objectReferenceValueType ()) ] do
+                if bits = 0L then
+                    CliType.OfBytesLike template bytes |> shouldEqual (CliType.ZeroLike template)
+                else
+                    let ex =
+                        Assert.Throws<exn> (fun () -> CliType.OfBytesLike template bytes |> ignore<CliType>)
+
+                    ex.Message |> shouldContainText "refusing to make an object reference"
+
+                    CliType.TryOfSymbolicBytesLike template (bytes |> Array.map UInt8Source.Verbatim)
+                    |> Result.isError
+                    |> shouldEqual true
+
+        property 0L
+        Check.One (config, property)
 
     [<Test>]
     let ``Plain bytes read as a pointer are the pointer a cast from their integer gives`` () : unit =
@@ -1973,34 +1981,7 @@ module TestCliTypeBytes =
         Check.One (config, property)
 
     [<Test>]
-    let ``ZeroLike is total over shapes that OfBytesLike cannot reconstruct`` () : unit =
-        let cases : CliType list =
-            [
-                CliType.ObjectRef None
-                objectReferenceValueType () |> CliType.ValueType
-                objectAndRuntimePointerValueType () |> CliType.ValueType
-                nestedObjectReferenceValueType () |> CliType.ValueType
-            ]
-
-        for case in cases do
-            // Sanity: each of these really is beyond `OfBytesLike`, so the property test's
-            // oracle arm is vacuous for them and this test is carrying the weight.
-            let zeroBytes : byte[] = Array.zeroCreate (CliType.SizeOf case).Size
-
-            let viaBytesFailed =
-                try
-                    CliType.OfBytesLike case zeroBytes |> ignore
-                    false
-                with _ ->
-                    true
-
-            if not viaBytesFailed then
-                failwith $"expected OfBytesLike to refuse to reconstruct %O{case}"
-
-            let zero = CliType.ZeroLike case
-            CliType.SizeOf zero |> shouldEqual (CliType.SizeOf case)
-            sameShape zero case |> shouldEqual true
-
+    let ``ZeroLike of a reference or a pointer is null`` () : unit =
         CliType.ZeroLike (CliType.ObjectRef (Some (ManagedHeapAddress 7)))
         |> shouldEqual (CliType.ObjectRef None)
 

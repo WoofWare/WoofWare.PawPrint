@@ -8,20 +8,8 @@ using System.Runtime.InteropServices;
 // `Outer` overlays `Alias` on the second half of `Whole`. That overlap is long-over-long, which
 // the CLR permits — only overlapping a reference with a non-reference is rejected — so the type
 // loads and `Unsafe.As<Outer, object>(ref outer)` names `Whole`'s reference field at offset 0.
-// The range [0, 8) is not aliased by anything: `Alias` starts at 8. `CellPathsExactlyCovering`
-// therefore returns `Whole/R`, and the question this file was written to settle is whether
-// `getCellAtPath` can walk that path when an ancestor on it is aliased.
-//
-// It does not get that far. The program fails at `outer.Whole.R = ...`, an ordinary nested field
-// write with no reinterpret in it at all: an explicit-layout struct with any overlap is stored
-// byte-backed, so `CliValueType.DereferenceFieldById` reconstructs `Whole` from bytes via
-// `OfBytesLike`, which refuses a template containing an object reference, as `Whole` does. So
-// reference-containing explicit-layout structs cannot be field-accessed at all, several layers
-// below anything cell naming does, and this shape cannot currently distinguish a resolver that
-// handles aliased ancestors from one that does not.
-//
-// Parked on that gap rather than on the resolver. It is not a regression: the failing path
-// (`applyProjectionsForWriteIfChanged` → `getFieldById`) is untouched by the cell resolver.
+// The range [0, 8) is not aliased by anything: `Alias` starts at 8. So the reference is read and
+// replaced through a path whose ancestor is aliased although it is not itself.
 public class TestReinterpretCellUnderAliasedAncestor
 {
     private sealed class Box { public int V; }

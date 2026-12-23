@@ -21,9 +21,9 @@ module PointerByteModel =
         | other -> failwith $"the model does not state the bytes of %O{other}"
 
     /// What a load of `template`'s shape over exactly these bytes gives, where it does not name a
-    /// whole cell: the number they spell, the pointer with that number's bits, or the name of a
-    /// single byte. `None` is a refusal, since PawPrint puts no value together from bytes it can
-    /// only name.
+    /// whole cell: the number they spell, the pointer with that number's bits, the name of a single
+    /// byte, or the pointer all eight of whose bytes they name, in the shape of `template`. `None`
+    /// is a refusal: some byte has only a name, and they are not all of one pointer.
     let load (template : CliType) (bytes : UInt8Source[]) : CliType option =
         match UInt8Source.tryValues bytes, template, bytes with
         | ValueSome numbers, CliType.RuntimePointer _, _ ->
@@ -35,4 +35,20 @@ module PointerByteModel =
         | ValueSome numbers, _, _ -> Some (CliType.OfBytesLike template numbers)
         | ValueNone, CliType.Numeric (CliNumericType.UInt8 _), [| single |] ->
             Some (CliType.Numeric (CliNumericType.UInt8 single))
+        | ValueNone, _, [| UInt8Source.NativeIntByte (source, 0) ; _ ; _ ; _ ; _ ; _ ; _ ; _ |] when
+            bytes = Array.init 8 (fun i -> UInt8Source.NativeIntByte (source, i))
+            ->
+            match template with
+            | CliType.Numeric (CliNumericType.NativeInt _) -> Some (CliType.Numeric (CliNumericType.NativeInt source))
+            | CliType.Numeric (CliNumericType.Int64 _) ->
+                Some (CliType.Numeric (CliNumericType.Int64 (Int64Source.WidenedNativeInt (source, true))))
+            | CliType.RuntimePointer _ ->
+                match source with
+                | NativeIntSource.ManagedPointer byref -> CliRuntimePointer.Managed (ManagedPointerSource.Byref byref)
+                | NativeIntSource.FieldHandlePtr handle -> CliRuntimePointer.FieldRegistryHandle handle
+                | NativeIntSource.TypeHandlePtr target -> CliRuntimePointer.TypeHandlePtr target
+                | other -> failwith $"the model does not state the pointer with the bytes of %O{other}"
+                |> CliType.RuntimePointer
+                |> Some
+            | _ -> None
         | ValueNone, _, _ -> None

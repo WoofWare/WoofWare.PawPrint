@@ -537,22 +537,32 @@ module TestPointerFieldByteView =
         |> ManagedPointerSource.appendProjection (ByrefProjection.ReinterpretAs byReferenceHandle)
         |> ManagedPointerSource.requireAddressed
 
-    /// `ldfld` of a pointer-typed field through a byte view hands over the very pointer the storage
-    /// holds there, and so agrees with `ldflda` of the field followed by an indirect load.
+    /// What `ldfld` of `ByReference`'s field gives where the storage holds `pointer`. The field is a
+    /// `ref byte`, so the pointer is viewed as one, whatever it was a pointer to.
+    let private asRefByte (pointer : CliRuntimePointer) : CliType =
+        match pointer with
+        | CliRuntimePointer.Managed managed ->
+            CliRuntimePointer.Managed (ManagedPointerSource.reinterpretAs byteHandle managed)
+        | _ -> pointer
+        |> CliType.RuntimePointer
+
+    /// `ldfld` of a `ref byte` field through a byte view hands over the pointer the storage holds
+    /// there, viewed as a `ref byte`. An indirect load of the field's address, which says nothing of
+    /// what the pointer is to, hands it over as it is.
     [<Test>]
     let ``ldfld of a pointer field through a byte view hands over the pointer`` () : unit =
         let property (case : Case) : unit =
             let state, cursor = case.CursorAt case.TargetOffset
             let src = asPointerStruct cursor
-            let expected = CliType.RuntimePointer case.Pointers.[case.Target]
+            let pointer = case.Pointers.[case.Target]
 
             IlMachineState.readManagedByrefField bct state src byReferenceValue
-            |> shouldEqual expected
+            |> shouldEqual (asRefByte pointer)
 
             src
             |> AddressedByref.appendProjection (ByrefProjection.Field byReferenceValue)
             |> IlMachineState.readManagedByref bct state
-            |> shouldEqual expected
+            |> shouldEqual (CliType.RuntimePointer pointer)
 
         Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
 
@@ -726,7 +736,7 @@ module TestPointerFieldByteView =
             match List.last stores, PointerByteModel.load pointerTemplate slot with
             | UnionStore.Pointer pointer, _ ->
                 served.Value <- served.Value + 1
-                read () |> shouldEqual (CliType.RuntimePointer pointer)
+                read () |> shouldEqual (asRefByte pointer)
             | _, Some expected ->
                 assembled.Value <- assembled.Value + 1
                 read () |> shouldEqual expected

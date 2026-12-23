@@ -2642,6 +2642,10 @@ module IlMachineManagedByref =
                 state
                 (AddressedByref.appendProjection (ByrefProjection.Field field) src)
                 fieldTemplate
+            |> fun value ->
+                match viewTemplate with
+                | CliType.ValueType vt -> CliType.ViewedAsFieldType (CliValueType.FieldTypeById field vt) value
+                | _ -> value
 
     let readManagedByrefField
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -4530,7 +4534,8 @@ module IlMachineManagedByref =
         | CliByteAddressabilityRejection.RuntimePointer
         | CliByteAddressabilityRejection.ValueTypeContainsObjectReferences _
         | CliByteAddressabilityRejection.ValueTypeContainsRuntimePointers _
-        | CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField _ -> false
+        | CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField _
+        | CliByteAddressabilityRejection.ValueTypePaddingNotByteAddressable _ -> false
 
     /// Whether a same-width primitive store must be serviced by replacing the *whole
     /// destination cell*, because that cell has no byte image for a byte scatter to write
@@ -4586,7 +4591,8 @@ module IlMachineManagedByref =
         | CliByteAddressabilityRejection.ObjectReference
         | CliByteAddressabilityRejection.ValueTypeContainsObjectReferences _
         | CliByteAddressabilityRejection.ValueTypeContainsRuntimePointers _
-        | CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField _ -> false
+        | CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField _
+        | CliByteAddressabilityRejection.ValueTypePaddingNotByteAddressable _ -> false
 
     let private byteAddressabilityRejection (value : CliType) : CliByteAddressabilityRejection option =
         match CliType.ByteAddressability value with
