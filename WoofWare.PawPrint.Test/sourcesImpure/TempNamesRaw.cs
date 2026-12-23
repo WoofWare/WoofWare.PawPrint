@@ -189,6 +189,9 @@ unsafe class Program
         if (!FileIs("XXXXXX", 6, (EINVAL, 0), (EINVAL, 0))) return check;
         check = 26;
         if (!FileIs("XXXXXX", int.MaxValue, (EINVAL, 0), (EINVAL, 0))) return check;
+        // A negative suffix is refused before the template is read.
+        check = 27;
+        if ((long)SystemNative_MksTemps(null, -1) != -1 || Marshal.GetLastPInvokeError() != EINVAL) return check;
 
         // Lengths. PATH_MAX counts the terminator, and a name holds 255 bytes.
         int tooLong = linux ? 36 : 63;

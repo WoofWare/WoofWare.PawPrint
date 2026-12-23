@@ -4319,6 +4319,14 @@ module NativeSystemNative =
           MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_MksTemps"
             let suffixLength = NativeCall.int32Argument operation instruction.Arguments.[1]
+
+            if suffixLength < 0 then
+                // Both libraries answer this before they read the template, which may be null.
+                withErrnoOnly ctx UnixError.EINVAL state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim -1L)) ctx.Thread
+                |> NativeHandlerResult.completed
+            else
+
             let template, bytes = tempTemplateArgument ctx operation state
 
             let answer, kernel =
