@@ -597,8 +597,8 @@ module IlMachineManagedByref =
         | ByrefRoot.ArrayElement _ -> Some (readRootValue state root)
         | ByrefRoot.StaticField (ty, field, owner) -> getStatic owner ty field state
         // The raw-byte pools carry a cell only once one has been installed, and both already refuse
-        // a typed write that would change an existing cell's size (see `writeRootValue` below), so
-        // the width question is answered there and answering it twice could only disagree.
+        // a typed write narrower than the cell there (see `writeRootValue` below), so the width
+        // question is answered there and answering it twice could only disagree.
         | ByrefRoot.StackMemoryByte _
         | ByrefRoot.NativeMemoryByte _
         | ByrefRoot.PeByteRange _
@@ -608,6 +608,18 @@ module IlMachineManagedByref =
         // The cached-`RuntimeType` root is a synthesised object reference, not a slot with an
         // interior to write part of.
         | ByrefRoot.ExposedClassObject _ -> None
+
+    /// Whether a store of `size` bytes at `byteOffset` of a raw memory block lies within a cell wider
+    /// than the store, where `covering` is the block's `tryFindCellCovering` at `byteOffset`.
+    ///
+    /// Such a store changes part of the cell. Any other covers at least one end of every cell it
+    /// touches, so it can be a cell of its own, with what it leaves of them kept as bytes.
+    let private isWithinWiderCell (covering : (int * CliType) option) (byteOffset : int) (size : int) : bool =
+        match covering with
+        | None -> false
+        | Some (cellOffset, cell) ->
+            let cellSize = CliType.sizeOf cell
+            cellSize > size && byteOffset + size <= cellOffset + cellSize
 
     let private writeRootValue (state : IlMachineState) (root : ByrefRoot) (updated : CliType) : IlMachineState =
         // The ReferenceEquals checks in this function are allocation shortcuts for direct root
@@ -642,12 +654,15 @@ module IlMachineManagedByref =
             // the write.
             let pool = IlMachineThreadState.getStackMemoryPool t f state
 
-            // Refuse a typed write that lands inside (but does not start at)
-            // an existing cell: silently evicting the covering cell would lose
-            // its provenance. Symmetric to the read-side check in
-            // `readRootValue` for `ByrefRoot.StackMemoryByte`.
+            // Refuse a typed write to part of an existing cell: evicting the
+            // cell would lose its type, which a later read of the whole of it
+            // needs. A write covering either end of a cell leaves no such read
+            // to serve, and `writeCell` keeps the bytes outside it.
             match StackMemoryPool.tryFindCellCovering block byteOffset pool with
-            | Some (cellOffset, cell) when cellOffset <> byteOffset ->
+            | Some (cellOffset, cell) as covering when
+                cellOffset <> byteOffset
+                && isWithinWiderCell covering byteOffset (CliType.sizeOf updated)
+                ->
                 failwith
                     $"TODO: typed write of %O{updated} to local memory %O{block} at byte offset %d{byteOffset} lands inside cell starting at %d{cellOffset} (size %d{CliType.sizeOf cell}); needs a byte-view byref shape"
             | _ ->
@@ -684,7 +699,7 @@ module IlMachineManagedByref =
                     if isNoop && preservesExistingShape then
                         state
                     else
-                        if existingSize <> updatedSize then
+                        if existingSize > updatedSize then
                             failwith
                                 $"TODO: typed write of %O{updated} to local memory %O{block} at byte offset %d{byteOffset} would replace an existing cell of size %d{existingSize} with size %d{updatedSize}; use a byte-view byref shape"
 
@@ -700,7 +715,10 @@ module IlMachineManagedByref =
             let pool = state.Kernel.NativeMemoryPool
 
             match NativeMemoryPool.tryFindCellCovering block byteOffset pool with
-            | Some (cellOffset, cell) when cellOffset <> byteOffset ->
+            | Some (cellOffset, cell) as covering when
+                cellOffset <> byteOffset
+                && isWithinWiderCell covering byteOffset (CliType.sizeOf updated)
+                ->
                 failwith
                     $"TODO: typed write of %O{updated} to native-heap memory %O{block} at byte offset %d{byteOffset} lands inside cell starting at %d{cellOffset} (size %d{CliType.sizeOf cell}); needs a byte-view byref shape"
             | _ ->
@@ -724,7 +742,7 @@ module IlMachineManagedByref =
                     if isNoop && preservesExistingShape then
                         state
                     else
-                        if existingSize <> updatedSize then
+                        if existingSize > updatedSize then
                             failwith
                                 $"TODO: typed write of %O{updated} to native-heap memory %O{block} at byte offset %d{byteOffset} would replace an existing cell of size %d{existingSize} with size %d{updatedSize}; use a byte-view byref shape"
 
@@ -2991,58 +3009,43 @@ module IlMachineManagedByref =
                 | CliByteAddressability.ByteAddressable -> false
             )
 
-    /// Whether a typed whole-cell store of `newValue` at `byteOffset` is
-    /// observably equivalent to scattering its bytes there: it must replace at
-    /// most one existing cell, exactly and shape-preservingly, and no other
-    /// cell may intersect the destination range.
-    let private stackMemoryByteTypedWriteSafe
-        (pool : StackMemoryPool)
-        (block : StackMemoryBlockId)
+    /// Whether a store of `newValue` at `byteOffset` of a raw memory block, whose own
+    /// `tryFindCellCovering` is given, may install it there as a typed cell, displacing whatever it
+    /// covers. When this is false, the store is of part of a cell, or its bytes can be scattered
+    /// over cells which then keep their types.
+    let private blockTypedWriteSafe
+        (tryFindCellCovering : int -> (int * CliType) option)
         (byteOffset : int)
         (newValue : CliType)
         : bool
         =
         let destSize = CliType.sizeOf newValue
 
-        match StackMemoryPool.tryFindCellCovering block byteOffset pool with
-        | Some (cellOffset, cell) ->
-            cellOffset = byteOffset
-            && CliType.sizeOf cell = destSize
-            && wholeCellReplacementPreservesShape cell newValue
-        | None ->
-            let mutable safe = true
+        match tryFindCellCovering byteOffset with
+        | Some (cellOffset, cell) when cellOffset = byteOffset && CliType.sizeOf cell = destSize ->
+            wholeCellReplacementPreservesShape cell newValue
+        | covering ->
+
+        // `ByteAddressability` alone does not say this: it rejects a null reference, whose bytes are
+        // zero, and which must leave memory that a later store can write part of.
+        let hasBytes =
+            match CliType.ByteAddressability newValue with
+            | CliByteAddressability.ByteAddressable -> true
+            | CliByteAddressability.SymbolicallyAddressable _
+            | CliByteAddressability.Rejected _ -> (CliType.TryBytesAt 0 destSize newValue).IsOk
+
+        if not hasBytes then
+            // Nothing but a typed cell can hold such a value, so it displaces the cells beneath it. A
+            // struct displaced this way loses its type, but unlike one of exactly this width it could
+            // not have held the value: no field of it reaches past its end.
+            not (isWithinWiderCell covering byteOffset destSize)
+        else
+            let mutable safe = covering.IsNone
             let mutable i = byteOffset + 1
             let endOffset = byteOffset + destSize
 
             while safe && i < endOffset do
-                match StackMemoryPool.tryFindCellCovering block i pool with
-                | Some _ -> safe <- false
-                | None -> i <- i + 1
-
-            safe
-
-    /// Native-heap mirror of `stackMemoryByteTypedWriteSafe`; same contract.
-    let private nativeMemoryByteTypedWriteSafe
-        (pool : NativeMemoryPool)
-        (block : NativeMemoryBlockId)
-        (byteOffset : int)
-        (newValue : CliType)
-        : bool
-        =
-        let destSize = CliType.sizeOf newValue
-
-        match NativeMemoryPool.tryFindCellCovering block byteOffset pool with
-        | Some (cellOffset, cell) ->
-            cellOffset = byteOffset
-            && CliType.sizeOf cell = destSize
-            && wholeCellReplacementPreservesShape cell newValue
-        | None ->
-            let mutable safe = true
-            let mutable i = byteOffset + 1
-            let endOffset = byteOffset + destSize
-
-            while safe && i < endOffset do
-                match NativeMemoryPool.tryFindCellCovering block i pool with
+                match tryFindCellCovering i with
                 | Some _ -> safe <- false
                 | None -> i <- i + 1
 
@@ -3211,11 +3214,10 @@ module IlMachineManagedByref =
         // shape over localloc memory and writes `FieldHandlePtr`-tagged
         // native ints through it; those are not byte-addressable, so the
         // typed-cell path is the only one that can preserve them.
-        // We restrict the fast path to writes that are observably equivalent
-        // to byte scatter: the new value must replace at most one existing
-        // cell that starts exactly at `byteOffset` and has the same size as
-        // the new value, and no other cell may intersect the destination
-        // range. Otherwise we fall through to byte scatter, which preserves
+        // `blockTypedWriteSafe` restricts the fast path to writes that are
+        // observably equivalent to byte scatter, or that are of a value byte
+        // scatter could not write and cover more than part of a cell.
+        // Otherwise we fall through to byte scatter, which preserves
         // partial-cell semantics (`stind.i1` updating one byte of an
         // existing `Int32`) and correctly throws on unmodelled byte views
         // of non-byte-addressable cells (e.g. tagged-pointer cells).
@@ -3269,7 +3271,12 @@ module IlMachineManagedByref =
         match stackMemoryByteTarget with
         | ValueSome (thread, frame, block, byteOffset) ->
             let pool = IlMachineThreadState.getStackMemoryPool thread frame state
-            let typedWriteSafe = stackMemoryByteTypedWriteSafe pool block byteOffset newValue
+
+            let typedWriteSafe =
+                blockTypedWriteSafe
+                    (fun offset -> StackMemoryPool.tryFindCellCovering block offset pool)
+                    byteOffset
+                    newValue
 
             if typedWriteSafe then
                 writeRootValue state (ByrefRoot.StackMemoryByte (thread, frame, block, byteOffset)) newValue
@@ -3320,7 +3327,12 @@ module IlMachineManagedByref =
         match nativeMemoryByteTarget with
         | ValueSome (block, byteOffset) ->
             let pool = state.Kernel.NativeMemoryPool
-            let typedWriteSafe = nativeMemoryByteTypedWriteSafe pool block byteOffset newValue
+
+            let typedWriteSafe =
+                blockTypedWriteSafe
+                    (fun offset -> NativeMemoryPool.tryFindCellCovering block offset pool)
+                    byteOffset
+                    newValue
 
             if typedWriteSafe then
                 writeRootValue state (ByrefRoot.NativeMemoryByte (block, byteOffset)) newValue
@@ -4708,7 +4720,8 @@ module IlMachineManagedByref =
     /// bytes. For those, and for exact-width replacement of an existing
     /// provenance-bearing numeric cell, use a typed store when the destination
     /// width proves that byte scatter and whole-cell replacement have the same
-    /// address range. This records the payload's primitive shape
+    /// address range. In local and native memory, such a value also replaces
+    /// whatever narrower values it covers. This records the payload's primitive shape
     /// when it differs from the previous same-width primitive template: the
     /// tag is part of the value being stored. A native int stored into a pointer
     /// field through a byte view is recorded as a pointer instead, as `stfld`
@@ -4760,7 +4773,11 @@ module IlMachineManagedByref =
                     | ValueNone -> false
                     | ValueSome byteOffset ->
                         let pool = IlMachineThreadState.getStackMemoryPool thread frame state
-                        stackMemoryByteTypedWriteSafe pool block byteOffset newValue
+
+                        blockTypedWriteSafe
+                            (fun offset -> StackMemoryPool.tryFindCellCovering block offset pool)
+                            byteOffset
+                            newValue
 
                 if typedWriteSafe then
                     writeManagedByrefBytesOrTypedCell baseClassTypes state src newValue
@@ -4778,7 +4795,12 @@ module IlMachineManagedByref =
                     match tryFlatBlockByteOffset baseClassTypes state rootByteOffset projs with
                     | ValueNone -> false
                     | ValueSome byteOffset ->
-                        nativeMemoryByteTypedWriteSafe state.Kernel.NativeMemoryPool block byteOffset newValue
+                        let pool = state.Kernel.NativeMemoryPool
+
+                        blockTypedWriteSafe
+                            (fun offset -> NativeMemoryPool.tryFindCellCovering block offset pool)
+                            byteOffset
+                            newValue
 
                 if typedWriteSafe then
                     writeManagedByrefBytesOrTypedCell baseClassTypes state src newValue
