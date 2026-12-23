@@ -4515,7 +4515,7 @@ module TestImpureCases =
             stdioNonBlockingCase SimulatedUnixPlatform.linuxX64
             stdioNonBlockingCase SimulatedUnixPlatform.macOsArm64
             {
-                // Refused on Darwin: see `TestChflagsRefusals`.
+                // Darwin's answers are in `ChflagsDarwin.cs`.
                 FileName = "ChflagsLinuxRaw.cs"
                 ExpectedReturnCode = 0
                 KernelConfig = KernelConfig.Default

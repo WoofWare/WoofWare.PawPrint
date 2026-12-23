@@ -35,7 +35,7 @@ unsafe class Program
     static extern int SystemNative_Close(IntPtr fd);
 
     const uint UF_HIDDEN = 0x8000;
-    // Only a privileged process may set it.
+    // Only a privileged process may set it, and the real runtime's may be one.
     const uint SF_ARCHIVED = 0x10000;
 
     const int EPERM = 1;
@@ -89,7 +89,8 @@ unsafe class Program
         if (ByPath("l\0"u8, UF_HIDDEN) != 0 || !Hidden("l") || Hidden("f")) return check;
 
         check = 10;
-        if (ByPath("f\0"u8, SF_ARCHIVED | UF_HIDDEN) != EPERM || Hidden("f")) return check;
+        if (!Environment.IsPrivilegedProcess
+            && (ByPath("f\0"u8, SF_ARCHIVED | UF_HIDDEN) != EPERM || Hidden("f"))) return check;
         check = 11;
         if (ByPath("absent\0"u8, UF_HIDDEN) != ENOENT) return check;
         check = 12;
@@ -105,7 +106,7 @@ unsafe class Program
             check = 21;
             if (ByDescriptor(fd, 0) != 0 || Hidden("g")) return check;
             check = 22;
-            if (ByDescriptor(fd, SF_ARCHIVED) != EPERM) return check;
+            if (!Environment.IsPrivilegedProcess && ByDescriptor(fd, SF_ARCHIVED) != EPERM) return check;
 
             // The BCL, by handle.
             check = 23;
