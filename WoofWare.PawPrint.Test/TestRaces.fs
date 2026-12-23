@@ -393,6 +393,43 @@ module TestRaces =
         // Some schedule must back off, or this checks nothing.
         | EmulatedRuntime.Net11 -> backedOff |> shouldEqual true
 
+    /// The exit codes `sourceName` can give on `runtime`, which say who got a contended lock first, or
+    /// whether anyone learned of a pulse; the guest's own comment gives their meanings.
+    ///
+    /// Each holds of real .NET. .NET 10's `Monitor` is native code, whose protocol PawPrint copies.
+    /// .NET 11's is CoreLib's, which PawPrint interprets, so there these outcomes check the guests.
+    let private lockOutcomes (runtime : EmulatedRuntime) (sourceName : string) : Set<int> =
+        match sourceName, runtime with
+        | "LockRetakenByItsOwner.cs", _
+        | "PulsedThreadAgainstQueuedThread.cs", _ -> Set.ofList [ 1 ; 2 ]
+        | "QueueForALock.cs", _ -> Set.singleton 0
+        | "PulseAsAWaitTimesOut.cs", EmulatedRuntime.Net10 -> Set.ofList [ 0 ; 1 ]
+        | "PulseAsAWaitTimesOut.cs", EmulatedRuntime.Net11 -> Set.singleton 0
+        | other, _ -> failwith $"no outcomes are recorded for %s{other}"
+
+    [<TestCase "LockRetakenByItsOwner.cs">]
+    [<TestCase "PulsedThreadAgainstQueuedThread.cs">]
+    [<TestCase "QueueForALock.cs">]
+    [<TestCase "PulseAsAWaitTimesOut.cs">]
+    let ``a contended lock passes to every thread it can pass to and no other`` (sourceName : string) : unit =
+        let image = compileImage sourceName
+        let runtime = FrameworkUnderTest.runtime ()
+        let possible = lockOutcomes runtime sourceName
+
+        // One run shows one outcome, so all this can show is that the outcome is expected.
+        possible |> Set.contains (runRealRuntime sourceName image) |> shouldEqual true
+
+        let seeds =
+            match runtime with
+            | EmulatedRuntime.Net10 -> pctSeedSweep
+            // Each outcome is common here, and a seed costs tens of thousands of steps.
+            | EmulatedRuntime.Net11 -> List.take 16 pctSeedSweep
+
+        sweepPctNoticing (fun _ _ _ -> false) seeds guestConfig sourceName image
+        |> List.map (fun (_, exitCode, _) -> exitCode)
+        |> Set.ofList
+        |> shouldEqual possible
+
     /// Step `image` instruction by instruction under the given scheduler seed,
     /// returning the guest's exit code and how many steps reported
     /// `WhatWeDid.BlockedOnClassInit` — i.e. how many times a thread found a

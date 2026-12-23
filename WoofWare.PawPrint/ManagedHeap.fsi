@@ -67,9 +67,10 @@ module ManagedHeap =
     /// state, in ascending address order.
     val syncBlocksHeldBy : thread : ThreadId -> heap : ManagedHeap -> (ManagedHeapAddress * LockedSyncBlock) list
 
-    /// Every (object, thread) pair where `thread` is parked in the object's `WaitQueue`
-    /// from a `Monitor.Wait`, in ascending address order and then in wait-queue (FIFO)
-    /// order within each object. Threads merely contending for the lock do not appear.
+    /// Every (object, thread) pair where `thread` is asleep in a `Monitor.Wait` on the object, in
+    /// ascending address order and then in wait-queue (FIFO) order within each object. Threads
+    /// merely contending for the lock do not appear, and nor does a thread whose timeout has woken
+    /// it, though it is still in the `WaitQueue`.
     ///
     /// The ordering is part of the contract: callers fold scheduling decisions over this
     /// list, so a different order is a different interleaving.

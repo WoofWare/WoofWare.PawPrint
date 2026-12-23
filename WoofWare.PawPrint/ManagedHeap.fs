@@ -166,12 +166,13 @@ module ManagedHeap =
             match syncBlock.Lock with
             | SyncBlockLock.Held locked when locked.LockingThread = thread -> (addr, locked) :: acc
             | SyncBlockLock.Held _
+            | SyncBlockLock.ReservedFor _
             | SyncBlockLock.Free -> acc
         )
 
-    /// Every (object, thread) pair where `thread` is parked in the object's `WaitQueue`
-    /// from a `Monitor.Wait`, in ascending address order and then in wait-queue (FIFO)
-    /// order within each object.
+    /// Every (object, thread) pair where `thread` is asleep in a `Monitor.Wait` on the object, in
+    /// ascending address order and then in wait-queue (FIFO) order within each object. A thread
+    /// whose timeout has woken it does not appear, though it is still in the `WaitQueue`.
     ///
     /// The ordering lives here rather than at the call sites because it matters:
     /// `SyncBlockMonitor.applySpuriousWakeups` folds a wake over this list, and a
@@ -185,7 +186,12 @@ module ManagedHeap =
         (heap.SyncBlocks, [])
         ||> Map.foldBack (fun addr syncBlock acc ->
             (syncBlock.WaitQueue, acc)
-            ||> List.foldBack (fun (tid, _) acc -> (addr, tid) :: acc)
+            ||> List.foldBack (fun tid acc ->
+                if syncBlock.Woken |> Map.containsKey tid then
+                    acc
+                else
+                    (addr, tid) :: acc
+            )
         )
 
     /// Allocate `ty` at a fresh address.
@@ -252,7 +258,7 @@ module ManagedHeap =
             { heap with
                 FirstAvailableAddress = heap.FirstAvailableAddress + 1
                 Arrays = heap.Arrays |> Map.add (ManagedHeapAddress addr) ty
-                SyncBlocks = heap.SyncBlocks |> Map.add (ManagedHeapAddress addr) SyncBlock.Empty
+                SyncBlocks = heap.SyncBlocks |> Map.add (ManagedHeapAddress addr) SyncBlock.empty
                 HeaderWords = heap.HeaderWords |> Map.add (ManagedHeapAddress addr) 0
             }
 
@@ -292,7 +298,7 @@ module ManagedHeap =
             { heap with
                 FirstAvailableAddress = addr + 1
                 NonArrayObjects = heap.NonArrayObjects |> Map.add (ManagedHeapAddress addr) ty
-                SyncBlocks = heap.SyncBlocks |> Map.add (ManagedHeapAddress addr) SyncBlock.Empty
+                SyncBlocks = heap.SyncBlocks |> Map.add (ManagedHeapAddress addr) SyncBlock.empty
                 HeaderWords = heap.HeaderWords |> Map.add (ManagedHeapAddress addr) 0
             }
 

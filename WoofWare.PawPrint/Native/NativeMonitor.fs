@@ -1,7 +1,6 @@
 namespace WoofWare.PawPrint
 
 open WoofWare.PawPrint.ExternImplementations
-open WoofWare.PosixKernel
 
 [<RequireQualifiedAccess>]
 module NativeMonitor =
@@ -81,6 +80,57 @@ module NativeMonitor =
         | CliType.ObjectRef None -> failwith $"%s{operation}: ObjectHandleOnStack pointed to a null object reference"
         | other -> failwith $"%s{operation}: expected ObjectRef in ObjectHandleOnStack, got %O{other}"
 
+    /// The `int millisecondsTimeout` argument of a call which waits: `None` for `Timeout.Infinite`.
+    let private timeoutArgument (operation : string) (arg : CliType) : int option =
+        match arg |> CliType.unwrapPrimitiveLike with
+        | CliType.Numeric (CliNumericType.Int32 System.Threading.Timeout.Infinite) -> None
+        | CliType.Numeric (CliNumericType.Int32 timeout) when timeout >= 0 -> Some timeout
+        | CliType.Numeric (CliNumericType.Int32 timeout) ->
+            failwith
+                $"%s{operation}: negative timeout %d{timeout} ms is not Infinite (-1); the BCL's Monitor validates its timeout before the QCall, so reaching here means the wrapper was bypassed."
+        | other -> failwith $"%s{operation}: expected int32 timeout, got %O{other}"
+
+    /// One entry of a call which may put its thread to sleep on the monitor of the object at `addr`.
+    /// The first entry begins the call. If the thread sleeps, the frame stays, and the entry after
+    /// each wake carries on from where the thread slept. `answer` pushes what the call returns.
+    let private waitingCall
+        (ctx : NativeCallContext)
+        (operation : string)
+        (addr : ManagedHeapAddress)
+        (start : IlMachineState -> SyncBlockMonitor.Progress)
+        (answer : bool -> IlMachineState -> IlMachineState)
+        : NativeHandlerResult
+        =
+        let progress =
+            match ctx.Instruction.NativeLocals with
+            | None -> start ctx.State
+            | Some (NativeLocals.MonitorSleep sleep) -> SyncBlockMonitor.resume ctx.Thread addr sleep ctx.State
+            | Some (NativeLocals.AcceptAddressLength _)
+            | Some (NativeLocals.PollEntries _)
+            | Some (NativeLocals.SendMessageHeader _)
+            | Some NativeLocals.SocketEventWaitLoop
+            | Some NativeLocals.AwaitingReturnToUser
+            | Some (NativeLocals.ReturnedToUser _) ->
+                failwith
+                    $"%s{operation}: thread %O{ctx.Thread}'s frame keeps another call's locals (this is an interpreter bug)."
+
+        match progress with
+        | SyncBlockMonitor.Progress.Returns (result, state) -> answer result state |> NativeHandlerResult.completed
+        | SyncBlockMonitor.Progress.Sleeps (sleep, state) ->
+            state
+            |> IlMachineState.mapFrame
+                ctx.Thread
+                state.ThreadState.[ctx.Thread].ActiveMethodState
+                (MethodState.withNativeLocals (Some (NativeLocals.MonitorSleep sleep)))
+            |> NativeHandlerResult.blockedRetainingFrame
+
+    /// Return `result` as a native `BOOL`.
+    let private answerBool (ctx : NativeCallContext) (result : bool) (state : IlMachineState) : IlMachineState =
+        IlMachineState.pushToEvalStack'
+            (EvalStackValue.Int32 (Int32Source.Verbatim (if result then 1 else 0)))
+            ctx.Thread
+            state
+
     let private wait (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -99,15 +149,6 @@ module NativeMonitor =
             // wrapper. LibraryImport's `[return: MarshalAs(UnmanagedType.Bool)]` produces a
             // 4-byte BOOL in the PInvoke signature, so the QCall returns int32 (not the
             // managed bool ABI): non-zero means signalled, zero means timed out.
-            //
-            // The call always parks the thread on the SyncBlock's WaitQueue; there is no
-            // fast path. Push the optimistic `Int32 1` (signalled) *before* parking, mirroring
-            // `SystemNative_LowLevelMonitor_TimedWait`: when the scheduler resumes this
-            // thread, the IL site is already past this call and the pushed value is consumed
-            // as the return. If the deadline fires first, `SyncBlockMonitor.fireWaitTimeout`
-            // rewrites the slot to `Int32 0` (timed out). Pulse/PulseAll/spurious wakes leave
-            // the optimistic `1` in place — matching CoreCLR's contract that the boolean
-            // return is `signalReceived`, which is `true` for any non-timeout exit.
             let operation = "Monitor_Wait"
 
             if instruction.Arguments.Length <> 2 then
@@ -116,41 +157,9 @@ module NativeMonitor =
             let addr =
                 addressFromObjectHandle operation ctx.BaseClassTypes state instruction.Arguments.[0]
 
-            let timeout =
-                match instruction.Arguments.[1] |> CliType.unwrapPrimitiveLike with
-                | CliType.Numeric (CliNumericType.Int32 i) -> i
-                | other -> failwith $"%s{operation}: expected int32 timeout, got %O{other}"
+            let timeout = timeoutArgument operation instruction.Arguments.[1]
 
-            let deadlineTicks =
-                if timeout = System.Threading.Timeout.Infinite then
-                    // The managed `Monitor.Wait(obj)` overload routes through the same QCall
-                    // with `millisecondsTimeout = -1`; an infinite wait has no deadline and
-                    // wakes only via Pulse/PulseAll/spurious-wake.
-                    None
-                elif timeout < 0 then
-                    // `< -1` is rejected by the BCL wrapper (`Monitor.Wait(obj, int)`)
-                    // before reaching the QCall, so reaching here means the wrapper was
-                    // bypassed and the caller meant something we cannot infer. A silent
-                    // treat-as-infinite or treat-as-zero would turn a guest bug into a
-                    // different bug elsewhere.
-                    failwith
-                        $"%s{operation}: negative timeout %d{timeout} ms is not Infinite (-1); the BCL's Monitor.Wait(obj, int) validates this argument before the QCall, so reaching here means the wrapper was bypassed."
-                else
-                    // `timeout = 0` is legal: it parks then immediately fires on the next
-                    // driver tick's `fireExpiredDeadlines` pass — observably an immediate
-                    // timeout. `int64` keeps the addition safe for `Int32.MaxValue`
-                    // timeouts against a long-running clock.
-                    Some (state.Kernel.VirtualClockTicks + int64 timeout * ClockPal.ticksPerMillisecond)
-
-            // The optimistic `Int32 1` (signalled), pushed before parking; see the contract
-            // comment at the top of this arm.
-            let state =
-                state
-                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ctx.Thread
-
-            let state = SyncBlockMonitor.wait ctx.Thread addr deadlineTicks state
-
-            NativeHandlerResult.completed state
+            waitingCall ctx operation addr (SyncBlockMonitor.wait ctx.Thread addr timeout) (answerBool ctx)
         | _ -> NativeCall.refuseDeclaration ctx "int (ObjectHandleOnStack, int)"
 
     let private pulse (ctx : NativeCallContext) : NativeHandlerResult =
@@ -229,6 +238,39 @@ module NativeMonitor =
             | None -> NativeHandlerResult.raiseException ctx.BaseClassTypes.SynchronizationLockException state
         | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack, LeaveHelperAction)"
 
+    let private enterSlowpath (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                                                        "ObjectHandleOnStack",
+                                                        objectHandleGenerics) ],
+          MethodReturnType.Void when objectHandleGenerics.IsEmpty ->
+            // .NET 10 QCall: Monitor.Enter_Slowpath(ObjectHandleOnStack obj) -> void.
+            let operation = "Monitor_Enter_Slowpath"
+
+            if instruction.Arguments.Length <> 1 then
+                failwith $"%s{operation}: expected one native argument, got %d{instruction.Arguments.Length}"
+
+            let addr =
+                addressFromObjectHandle operation ctx.BaseClassTypes state instruction.Arguments.[0]
+
+            waitingCall
+                ctx
+                operation
+                addr
+                (SyncBlockMonitor.enter ctx.Thread addr None)
+                (fun entered state ->
+                    if not entered then
+                        failwith
+                            $"%s{operation}: thread %O{ctx.Thread} gave up on the monitor of %O{addr}, which it waits for without a timeout (this is an interpreter bug)."
+
+                    state
+                )
+        | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack)"
+
     let private tryEnterSlowpath (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -244,9 +286,6 @@ module NativeMonitor =
             ->
             // .NET 10 QCall: Monitor.TryEnter_Slowpath(ObjectHandleOnStack obj, int millisecondsTimeout) -> int.
             // BCL wrapper treats the int return as bool (`0 = false`, anything else = true).
-            // Reached when the fast-path returns `UseSlowPath` (positive finite timeout on a
-            // contended lock). The slowpath parks with `Some deadline` and pushes the
-            // optimistic `Int32 1`; deadline fire rewrites it to `Int32 0`.
             let operation = "Monitor_TryEnter_Slowpath"
 
             if instruction.Arguments.Length <> 2 then
@@ -255,15 +294,9 @@ module NativeMonitor =
             let addr =
                 addressFromObjectHandle operation ctx.BaseClassTypes state instruction.Arguments.[0]
 
-            let timeout =
-                match instruction.Arguments.[1] |> CliType.unwrapPrimitiveLike with
-                | CliType.Numeric (CliNumericType.Int32 i) -> i
-                | other -> failwith $"%s{operation}: expected int32 timeout, got %O{other}"
+            let timeout = timeoutArgument operation instruction.Arguments.[1]
 
-            let state =
-                System_Threading_Monitor.TryEnter_Slowpath ctx.BaseClassTypes ctx.Thread addr timeout state
-
-            NativeHandlerResult.completed state
+            waitingCall ctx operation addr (SyncBlockMonitor.enter ctx.Thread addr timeout) (answerBool ctx)
         | _ -> NativeCall.refuseDeclaration ctx "int (ObjectHandleOnStack, int)"
 
     /// `System.Threading.Monitor`'s natives, keyed by the native each implements. Only .NET 10's
@@ -281,5 +314,6 @@ module NativeMonitor =
             NativeIdentity.CoreLib (TabulatedNative.QCall "Monitor_Pulse"), pulse
             NativeIdentity.CoreLib (TabulatedNative.QCall "Monitor_PulseAll"), pulseAll
             NativeIdentity.CoreLib (TabulatedNative.QCall "Monitor_Exit_Slowpath"), exitSlowpath
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Monitor_Enter_Slowpath"), enterSlowpath
             NativeIdentity.CoreLib (TabulatedNative.QCall "Monitor_TryEnter_Slowpath"), tryEnterSlowpath
         ]

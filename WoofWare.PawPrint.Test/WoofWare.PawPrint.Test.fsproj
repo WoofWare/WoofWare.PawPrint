@@ -454,6 +454,7 @@
     <Compile Include="TestObjectHeaderInflation.fs" />
     <Compile Include="TestSignalTermination.fs" />
     <Compile Include="TestWaitHandle.fs" />
+    <Compile Include="AwareLockModel.fs" />
     <Compile Include="TestSyncBlockMonitor.fs" />
     <Compile Include="TestNativeThreadYield.fs" />
     <Compile Include="TestNativeWaitOneCore.fs" />
