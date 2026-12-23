@@ -780,56 +780,45 @@ module internal UnsafeAccessorDispatch =
                 // storage at all.
                 && not (candidate.Attributes.HasFlag FieldAttributes.Literal)
             )
+            // `ApproxFieldDescIterator` visits the ordinary statics before the `[ThreadStatic]` ones,
+            // each in metadata order; `List.sortBy` is stable.
+            |> List.sortBy (fun candidate -> candidate.IsThreadStatic)
 
-        let state, matching =
-            ((state, []), candidates)
-            ||> List.fold (fun (state, acc) candidate ->
-                // With no substitution on either side, as for a method (unsafeaccessors.cpp:660
-                // and :667).
-                let declarationComparand : TypeConcretization.UnsubstitutedComparand =
-                    {
-                        Signature =
-                            comparandSignature
-                                fieldComparisonHeader
-                                0
-                                MethodReturnType.Void
-                                [ stripModifiersDeep returnedType ]
-                        AssemblyFullName = accessorAssemblyFullName
-                    }
+        // With no substitution on either side, as for a method (unsafeaccessors.cpp:660 and :667).
+        let comparand (assemblyFullName : string) (ty : TypeDefn) : TypeConcretization.UnsubstitutedComparand =
+            {
+                Signature = comparandSignature fieldComparisonHeader 0 MethodReturnType.Void [ stripModifiersDeep ty ]
+                AssemblyFullName = assemblyFullName
+            }
 
-                let candidateComparand : TypeConcretization.UnsubstitutedComparand =
-                    {
-                        Signature =
-                            comparandSignature
-                                fieldComparisonHeader
-                                0
-                                MethodReturnType.Void
-                                [ stripModifiersDeep candidate.Signature ]
-                        AssemblyFullName = targetTypeInfo.AssemblyFullName
-                    }
+        let declarationComparand = comparand accessorAssemblyFullName returnedType
 
-                let state, matches =
-                    IlMachineTypeResolution.signaturesEquivalentWithoutSubstitution
-                        loggerFactory
-                        baseClassTypes
-                        state
-                        true // the two types under comparison are both in the parameter list
-                        declarationComparand
-                        candidateComparand
+        // The *first* match wins, and there is no ambiguity check: `TrySetTargetField` returns as soon
+        // as one matches (unsafeaccessors.cpp:765), unlike `TrySetTargetMethod`, which keeps looking so
+        // that it can report an ambiguity. Two fields of one type may share a name if their signatures
+        // differ, and a comparison ignoring modifiers can match both -- no C# compiler emits that, but a
+        // metadata writer may. The first wins even if a later one is spelled exactly as the declaration
+        // is, and the later one's signature is never compared, so nothing it names need be loadable.
+        let rec search
+            (state : IlMachineState)
+            (candidates : WoofWare.PawPrint.FieldInfo<GenericParamFromMetadata, TypeDefn> list)
+            =
+            match candidates with
+            | [] -> state, Error (UnsafeAccessorRefusal.MissingField (describeTargetType targetTypeInfo, name))
+            | candidate :: rest ->
 
-                if matches then state, candidate :: acc else state, acc
-            )
-            |> fun (state, matching) -> state, List.rev matching
+            let state, matches =
+                IlMachineTypeResolution.signaturesEquivalentWithoutSubstitution
+                    loggerFactory
+                    baseClassTypes
+                    state
+                    true // the two types under comparison are both in the parameter list
+                    declarationComparand
+                    (comparand targetTypeInfo.AssemblyFullName candidate.Signature)
 
-        // The *first* match in metadata order wins, and there is no ambiguity check:
-        // `TrySetTargetField` returns as soon as one matches (unsafeaccessors.cpp:765), unlike
-        // `TrySetTargetMethod`, which keeps looking so that it can report an ambiguity. Two fields
-        // of one type may share a name if their signatures differ, and a comparison ignoring modifiers
-        // can leave both -- no C# compiler emits that, but a metadata writer may. The first wins even
-        // if a later one is spelled exactly as the declaration is.
-        match matching with
-        | first :: _ -> state, Ok first
-        | [] -> state, Error (UnsafeAccessorRefusal.MissingField (describeTargetType targetTypeInfo, name))
+            if matches then state, Ok candidate else search state rest
+
+        search state candidates
 
     /// The constraint checks CoreCLR makes once the lookup has found a target method, for the shapes
     /// whose answer this dispatcher can state: `VerifyDeclarationSatisfiesTargetConstraints`
