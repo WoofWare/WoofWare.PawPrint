@@ -1725,8 +1725,7 @@ module EmulatedKernel =
 
         let count = kernel.ProcessorCount
 
-        // Unreachable: `UnixBootImage.withProcessorCount` refuses a count
-        // below 1. Asserted rather than dividing by zero.
+        // Unreachable: no machine boots with a count below 1. Asserted rather than dividing by zero.
         if count < 1 then
             failwith
                 $"the machine's ProcessorCount is %d{count}, but must be at least 1 for a simulated thread to be placed on a processor"
@@ -2657,10 +2656,13 @@ module MachineConfig =
             ClockJitter = config.ClockJitter
         }
 
-    /// The boot image of the machine `config` describes. Booting it
-    /// (`EmulatedKernel.bootSystem`) is what refuses a setting no machine could
-    /// have; this fails only for one the image cannot hold, naming the knob
-    /// `knobs.X`, where `knobs` names the configuration record that holds it.
+    /// The boot image of the machine `config` describes.
+    ///
+    /// Fails for a forged value, for a `WallClockEpochMs` outside PawPrint's
+    /// range, and for a `LeaderThreadId` on Linux. Booting the image
+    /// (`EmulatedKernel.bootSystem`) is what refuses every other setting no
+    /// machine could have. `knobs` names the configuration record that holds
+    /// the knobs, such as `"KernelConfig"`.
     let toImage (knobs : string) (config : MachineConfig) : UnixBootImage =
         // Rejected here so a host that forged the platform is told which knob
         // it set rather than which library function received it.
@@ -2734,7 +2736,7 @@ module MachineConfig =
         |> withLeaderThreadId
 
     /// The machine `machine` describes, booted with its first process launched
-    /// as `firstProcess` describes it, every setter's validation applied on the
+    /// as `firstProcess` describes it, every setting of either validated on the
     /// way: the machine with its one process, before any of the process's
     /// userspace is set up (`ProcessConfig.kernelOfProcess`). Refusals name the knob
     /// `machineKnobs.X` or `processKnobs.X`, where each names the configuration
@@ -2876,10 +2878,9 @@ module KernelConfig =
         machine, proc
 
     /// The kernel a host configuration describes: `split`, then
-    /// `MachineConfig.boot` of the two parts, so that every field is applied
-    /// through its own setter before the machine boots and the validation
-    /// those setters perform (e.g. rejecting a non-positive processor count)
-    /// also guards the configuration path, naming `KernelConfig`'s knob.
+    /// `MachineConfig.boot` of the two parts, which refuses a setting that no
+    /// machine or process could have (e.g. a non-positive processor count),
+    /// naming `KernelConfig`'s knob.
     let toKernel (config : KernelConfig) : EmulatedKernel =
         let machine, proc = split config
         MachineConfig.boot "KernelConfig" "KernelConfig" machine proc
