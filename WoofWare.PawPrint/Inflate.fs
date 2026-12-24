@@ -299,54 +299,6 @@ type private InflateRun (state : InflateState, input : int64 -> byte, availableI
 /// are zlib-ng's for every division of the stream into calls.
 [<RequireQualifiedAccess>]
 module Inflate =
-    /// RFC 1951 section 3.2.5: the base length and extra bits of length symbols 257 to 285.
-    let private lengthCodes : ImmutableArray<struct (int * int)> =
-        [
-            for length in 3..10 do
-                struct (length, 0)
-            for extra in 1..5 do
-                for step in 0..3 do
-                    struct (((4 + step) <<< extra) + 3, extra)
-        ]
-        // The last code of the last group is one more than its extra bits could reach, and is given a code of its own.
-        |> fun codes -> ImmutableArray.CreateRange (codes @ [ struct (258, 0) ])
-
-    /// RFC 1951 section 3.2.5: the base distance and extra bits of distance symbols 0 to 29.
-    let private distanceCodes : ImmutableArray<struct (int * int)> =
-        [
-            for distance in 1..4 do
-                struct (distance, 0)
-            for extra in 1..13 do
-                for step in 0..1 do
-                    struct (((2 + step) <<< extra) + 1, extra)
-        ]
-        |> ImmutableArray.CreateRange
-
-    /// RFC 1951 section 3.2.7: the order in which the lengths of the code length code are given.
-    let private codeLengthOrder : ImmutableArray<int> =
-        ImmutableArray.CreateRange
-            [
-                16
-                17
-                18
-                0
-                8
-                7
-                9
-                6
-                10
-                5
-                11
-                4
-                12
-                3
-                13
-                2
-                14
-                1
-                15
-            ]
-
     /// RFC 1951 section 3.2.6. Symbols 286 and 287, and distances 30 and 31, have codes that no valid stream uses.
     let private fixedCodes : BlockCodes =
         let require (code : HuffmanCode option) : HuffmanCode =
@@ -354,21 +306,9 @@ module Inflate =
             |> Option.defaultWith (fun () -> failwith "BUG: deflate's fixed code is not a complete code")
 
         {
-            LiteralLength =
-                Seq.concat
-                    [
-                        Seq.replicate 144 8
-                        Seq.replicate 112 9
-                        Seq.replicate 24 7
-                        Seq.replicate 8 8
-                    ]
-                |> HuffmanCode.tryCreate false
-                |> require
+            LiteralLength = DeflateFormat.fixedLiteralLengths |> HuffmanCode.tryCreate false |> require
             Distance = Seq.replicate 32 5 |> HuffmanCode.tryCreate false |> require
         }
-
-    [<Literal>]
-    let private EndOfBlock = 256
 
     // The bits of the 16 that hold a gzip header's method and, above it, its flags (RFC 1952 section 2.3.1).
     [<Literal>]
@@ -685,7 +625,7 @@ module Inflate =
 
                 lengths
                 |> List.rev
-                |> List.iteri (fun i length -> bySymbol.[codeLengthOrder.[i]] <- length)
+                |> List.iteri (fun i length -> bySymbol.[DeflateFormat.codeLengthOrder.[i]] <- length)
 
                 match HuffmanCode.tryCreate false bySymbol with
                 | Some code -> mode <- InflateMode.DynamicCodeLengths (sizes, code, [], 0)
@@ -697,7 +637,7 @@ module Inflate =
                 if count = wanted then
                     let lengths = lengths |> List.rev |> Array.ofList
 
-                    if lengths.[EndOfBlock] = 0 then
+                    if lengths.[DeflateFormat.EndOfBlock] = 0 then
                         bad "invalid code -- missing end-of-block"
                     else
 
@@ -762,14 +702,16 @@ module Inflate =
 
                 run.Drop codeLength
 
-                if symbol < EndOfBlock then
+                if symbol < DeflateFormat.EndOfBlock then
                     mode <- InflateMode.Literal (codes, byte<int> symbol)
-                elif symbol = EndOfBlock then
+                elif symbol = DeflateFormat.EndOfBlock then
                     mode <- InflateMode.BlockHeader
-                elif symbol - EndOfBlock > lengthCodes.Length then
+                elif symbol - DeflateFormat.EndOfBlock > DeflateFormat.lengthCodes.Length then
                     bad "invalid literal/length code"
                 else
-                    let struct (lengthBase, extraBits) = lengthCodes.[symbol - EndOfBlock - 1]
+                    let struct (lengthBase, extraBits) =
+                        DeflateFormat.lengthCodes.[symbol - DeflateFormat.EndOfBlock - 1]
+
                     mode <- InflateMode.LengthExtra (codes, lengthBase, extraBits)
 
             | InflateMode.Literal (codes, literal) ->
@@ -793,10 +735,10 @@ module Inflate =
 
                 run.Drop codeLength
 
-                if symbol >= distanceCodes.Length then
+                if symbol >= DeflateFormat.distanceCodes.Length then
                     bad "invalid distance code"
                 else
-                    let struct (distanceBase, extraBits) = distanceCodes.[symbol]
+                    let struct (distanceBase, extraBits) = DeflateFormat.distanceCodes.[symbol]
                     mode <- InflateMode.DistanceExtra (codes, length, distanceBase, extraBits)
 
             | InflateMode.DistanceExtra (codes, length, distanceBase, extraBits) ->
