@@ -40,7 +40,7 @@ module TestNoOpTypeSystemWrites =
         let concretize (state : TypeSystemState) (spelled : TypeDefn) =
             TypeSystemState.concretizeType
                 loggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 bct
                 state
                 corelib.DefinitionFullName
@@ -104,7 +104,7 @@ module TestNoOpTypeSystemWrites =
         let corelib = Assembly.readFile loggerFactory HostImage.coreLibPath
 
         let state =
-            IlMachineState.initial loggerFactory HostImage.runtimeDirs HostImage.nativeRuntime corelib
+            IlMachineState.initial loggerFactory HostImage.assemblies HostImage.nativeRuntime corelib
 
         Object.ReferenceEquals (state.WithTypeSystem state.TypeSystem, state)
         |> shouldEqual true
@@ -123,7 +123,7 @@ module TestNoOpTypeSystemWrites =
 [<Explicit>]
 module TestNoOpTypeSystemWritesGuest =
 
-    let private dotnetRuntimes : ImmutableArray<string> =
+    let private dotnetRuntimes : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor
             (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
             GuestApplication.InMemory

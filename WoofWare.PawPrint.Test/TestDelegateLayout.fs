@@ -375,7 +375,7 @@ module TestDelegateLayout =
             |> Seq.find (fun ty -> ty.Namespace = "System" && ty.Name = "Action" && ty.Generics.IsEmpty)
 
         let state =
-            (IlMachineState.initial loggerFactory ImmutableArray.Empty (NativeRuntimeMachine.ofCoreLib corelib) guest)
+            (IlMachineState.initial loggerFactory TpaFixtures.empty (NativeRuntimeMachine.ofCoreLib corelib) guest)
                 .WithLoadedAssembly
                 corelib
 

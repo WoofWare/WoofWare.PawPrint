@@ -18,7 +18,7 @@ type AssemblyLoadFailure =
     override this.ToString () : string =
         match this with
         | AssemblyLoadFailure.NoSuchAssembly reference ->
-            $"Could not bind the reference %s{reference.FullName}: either a loaded assembly of that name is older than that, or none is loaded and no runtime dir has a readable %s{reference.Name.Name}.dll which is not"
+            $"Could not bind the reference %s{reference.FullName}: what would answer it (a loaded assembly of that name, or else the file the trusted platform assemblies name for it) is missing, or does not satisfy it"
         | AssemblyLoadFailure.LoadingNotPermitted reference ->
             let referencedIn = snd reference.Handle
 

@@ -694,7 +694,7 @@ public static class Entry
 }
 """
 
-    let private dotnetRuntimes () : ImmutableArray<string> =
+    let private dotnetRuntimes () : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor
             (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
             GuestApplication.InMemory

@@ -40,7 +40,7 @@ module TestAssemblyDictionaryKeying =
     /// dictionary differently from production hides exactly this class of bug.
     let private loader () : IAssemblyLoad =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        TypeResolution.directoryLoader loggerFactory [ runtimeDir ]
+        TypeResolution.directoryLoader loggerFactory (TpaFixtures.ofDirectories [ runtimeDir ])
 
     /// Resolve a top-level type by name out of `fromAssembly`, loading referenced assemblies on
     /// demand through the production loader.

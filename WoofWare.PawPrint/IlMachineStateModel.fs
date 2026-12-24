@@ -35,7 +35,7 @@ type RuntimeSetup =
         /// The factory `Logger` came from, kept so that the layers which need an `IAssemblyLoad`
         /// but are not handed one can build the production loader:
         /// `TypeResolution.directoryLoader LoggerFactory DotnetRuntimeDirs`. The state already
-        /// carries the runtime dirs for exactly that purpose; this is the other half. It is a
+        /// carries the trusted platform assemblies for exactly that purpose; this is the other half. It is a
         /// logging sink only — nothing about a run's behaviour may depend on it, on pain of
         /// making replays depend on how the host configured logging.
         LoggerFactory : ILoggerFactory
@@ -47,7 +47,8 @@ type RuntimeSetup =
         /// of the entry thread is a CoreLib method while startup runs, and absent entirely once
         /// `Main` has returned.
         EntryAssembly : AssemblyName
-        DotnetRuntimeDirs : string ImmutableArray
+        /// See `GuestConfig.Assemblies`.
+        DotnetRuntimeDirs : AssemblySource
         /// Deterministic virtual hardware capability profile. This is deliberately
         /// not derived from the host CPU running PawPrint.
         HardwareIntrinsics : HardwareIntrinsicsProfile
@@ -323,7 +324,7 @@ type IlMachineState =
     member this.Logger : ILogger = this.Setup.Logger
     member this.LoggerFactory : ILoggerFactory = this.Setup.LoggerFactory
     member this.EntryAssembly : AssemblyName = this.Setup.EntryAssembly
-    member this.DotnetRuntimeDirs : string ImmutableArray = this.Setup.DotnetRuntimeDirs
+    member this.DotnetRuntimeDirs : AssemblySource = this.Setup.DotnetRuntimeDirs
 
     member this.HardwareIntrinsics : HardwareIntrinsicsProfile =
         this.Setup.HardwareIntrinsics

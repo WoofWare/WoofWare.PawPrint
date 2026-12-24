@@ -35,7 +35,7 @@ module TestMethodHandleRegistry =
 
         let state : IlMachineState =
             let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime assembly
+                IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime assembly
 
             let state = initialState.WithLoadedAssembly corelib
 
@@ -1713,7 +1713,7 @@ public class HasNestedGeneric<TKey, TValue>
 
         let state =
             let initial =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime assembly
+                IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime assembly
 
             let state = initial.WithLoadedAssembly corelib
 

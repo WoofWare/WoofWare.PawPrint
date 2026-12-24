@@ -60,7 +60,7 @@ module TestScheduleFork =
                     ProcessorCount = 4
                 }
 
-        let dotnetRuntimes : ImmutableArray<string> =
+        let dotnetRuntimes : TrustedPlatformAssemblies =
             FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf kernel.UnixPlatform) GuestApplication.InMemory
 
         { GuestConfig.Default dotnetRuntimes with

@@ -226,7 +226,7 @@ module TestSeedForOracle =
             (Map.ofList
                 [
                     name "a-b_c.d", SeedEntry.file (bytes "x")
-                    name "Guest2.dll", SeedEntry.file (bytes "y")
+                    name "Guest2.txt", SeedEntry.file (bytes "y")
                 ])
 
         // The guest image, which the oracle must write itself — including under
@@ -236,6 +236,23 @@ module TestSeedForOracle =
 
         refused (Map.ofList [ name "guest.DLL", SeedEntry.file (bytes "a") ])
         |> shouldContainText "run the guest at all"
+
+    /// What the host reads beside a guest to decide which assemblies it can bind. In a subdirectory
+    /// it reads none of them.
+    [<TestCase "Other.dll">]
+    [<TestCase "Other.EXE">]
+    [<TestCase "Guest.deps.json">]
+    [<TestCase "Guest.runtimeconfig.dev.json">]
+    let ``the oracle refuses a seed .NET's host would read`` (file : string) : unit =
+        let reserved = [ "Guest.dll" ; "Guest.runtimeconfig.json" ]
+        let seeded = Map.ofList [ name file, SeedEntry.file (bytes "a") ]
+
+        let failure =
+            Assert.Throws (fun () -> RealRuntime.validateSeedForOracle reserved seeded)
+
+        failure.Message |> shouldContainText "bind assemblies by it"
+
+        RealRuntime.validateSeedForOracle reserved (Map.ofList [ name "d", SeedEntry.directory seeded ])
 
     /// Split out from the shape-validation test above, and Unix-only, because
     /// on Windows the validator refuses *any* non-default mode first — it has no

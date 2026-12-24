@@ -24,7 +24,7 @@ module TestSyncBlockMonitor =
     let private baseState : Lazy<IlMachineState> =
         lazy
             (let _, loggerFactory = LoggerFactory.makeTest ()
-             IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib)
+             IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime corelib)
 
     let private withThreads (threads : ThreadId list) (state : IlMachineState) : IlMachineState =
         { state with

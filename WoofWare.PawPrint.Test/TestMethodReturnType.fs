@@ -34,7 +34,7 @@ module TestMethodReturnType =
 
         let state : IlMachineState =
             let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime assembly
+                IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime assembly
 
             let state = initialState.WithLoadedAssembly corelib
 

@@ -20,7 +20,7 @@ type ExportedTypeResolution =
     /// The chain ended at a type definition, in the assembly that declares it.
     | Forwarded of DumpedAssembly * WoofWare.PawPrint.TypeInfo<TypeDefn, TypeDefn>
 
-    /// A reference in the chain names an assembly no runtime directory supplies.
+    /// A reference in the chain names an assembly the trusted platform assemblies do not supply.
     | AssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
 
     /// Every assembly in the chain bound, and none of them declares the type.
@@ -73,7 +73,7 @@ type TypeReferenceIdentity =
     /// The reference names this definition.
     | Resolved of ResolvedTypeIdentity
 
-    /// A reference on the way names an assembly no runtime directory supplies.
+    /// A reference on the way names an assembly the trusted platform assemblies do not supply.
     | AssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
 
     /// Every assembly on the way bound, and the last one does not declare the name.
@@ -105,7 +105,7 @@ type MethodImplDeclarationMiss =
 /// </remarks>
 [<RequireQualifiedAccess>]
 type TypeBindingFailure =
-    /// A reference on the way names an assembly no runtime directory supplies.
+    /// A reference on the way names an assembly the trusted platform assemblies do not supply.
     | AssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
     /// Every assembly on the way bound, and the last one does not declare the name.
     | TypeAbsent of TypeResolutionMiss
@@ -163,8 +163,8 @@ module TypeBindingFailure =
 module TypeResolution =
 
     /// <summary>
-    /// Bind an AssemblyReference to an assembly, loading it from the runtime dirs if this is the
-    /// first time we have needed it. Returns the updated load context, the assembly, and the
+    /// Bind an AssemblyReference to an assembly, loading it from the trusted platform
+    /// assemblies if this is the first time we have needed it. Returns the updated load context, the assembly, and the
     /// assembly's own *definition* identity — which is in general NOT the reference's identity,
     /// so callers must not assume the returned name is what they asked for.
     /// </summary>
@@ -189,8 +189,8 @@ module TypeResolution =
             | AssemblyBindResult.Bound (assemblies, bound) -> Some (assemblies, bound, bound.Name)
 
     /// <summary>
-    /// The interpreter's assembly loader: binds AssemblyReferences to what is loaded, and then
-    /// against <paramref name="dotnetRuntimeDirs"/>, in order.
+    /// The interpreter's assembly loader: binds AssemblyReferences to what is loaded, and then to the
+    /// files <paramref name="dotnetRuntimeDirs"/> names.
     /// </summary>
     /// <remarks>
     /// This is the one loader. Tests must use it too rather than hand-rolling an

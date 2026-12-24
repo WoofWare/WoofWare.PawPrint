@@ -20,11 +20,11 @@ type FieldReferenceTarget =
     /// The parent names no type in the assembly it is scoped to, so binding the reference throws
     /// <c>TypeLoadException</c>.
     | ParentTypeMissing of TypeResolutionMiss
-    /// CoreCLR's load of the parent reaches a type reference to an assembly no runtime directory
-    /// supplies, so binding the reference throws <c>FileNotFoundException</c>.
+    /// CoreCLR's load of the parent reaches a type reference to an assembly the trusted
+    /// platform assemblies do not supply, so binding the reference throws <c>FileNotFoundException</c>.
     | ParentAssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
-    /// Comparing the reference's signature with a candidate field's binds a type in an assembly no
-    /// runtime directory supplies, so binding the reference throws <c>FileNotFoundException</c>.
+    /// Comparing the reference's signature with a candidate field's binds a type in an assembly the
+    /// trusted platform assemblies do not supply, so binding the reference throws <c>FileNotFoundException</c>.
     | SignatureAssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
     /// The row, or its parent, is a shape PawPrint does not implement binding.
     | Unmodelled of UnmodelledBinding

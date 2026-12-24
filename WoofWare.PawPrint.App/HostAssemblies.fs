@@ -126,8 +126,8 @@ module internal HostAssemblies =
                 name, PEImageHeaders.ofReader name.FullName pe
             )
 
-    /// The simple name and culture (`None` if neutral) of the assembly at `path`, from its metadata.
-    let private entryOf (path : string) : Result<string * string option, HostAssembliesError> =
+    /// The entry assembly at `path`, as its metadata names it.
+    let private entryOf (path : string) : Result<HostPolicyEntry, HostAssembliesError> =
         reading
             path
             (fun () ->
@@ -137,11 +137,14 @@ module internal HostAssemblies =
                 let definition = metadata.GetAssemblyDefinition ()
                 let culture = metadata.GetString definition.Culture
 
-                metadata.GetString definition.Name,
-                (if AssemblyBinding.isNeutralCulture (Some culture) then
-                     None
-                 else
-                     Some culture)
+                {
+                    Name = metadata.GetString definition.Name
+                    Culture =
+                        if AssemblyBinding.isNeutralCulture (Some culture) then
+                            None
+                        else
+                            Some culture
+                }
             )
 
     /// Whether a runtimeconfig with these contents may have a member named `name`. This errs towards
@@ -370,54 +373,55 @@ module internal HostAssemblies =
             "DOTNET_DISABLE_RUNTIME_VERSIONS"
         ]
 
-    /// The trusted platform assemblies a real host would give the application at `application`, an
-    /// absolute path with its links resolved, or why PawPrint cannot say.
+    /// No setting that makes the host look beyond the application and its frameworks.
+    let noSettings : HostPolicySettings =
+        {
+            UseRidGraph = false
+            SetAppPaths = false
+            AdditionalProbingPaths = []
+            AdditionalDepsJsons = []
+            SharedStores = []
+            ServicingDirectory = None
+        }
+
+    /// An application's entry assembly, and what its directory tells the host of the others.
+    type Application =
+        {
+            /// The absolute path of the entry assembly.
+            Path : string
+            Manifest : HostPolicyAppManifest
+        }
+
+    /// What a host launches a guest with, as `resolveOn` finds it.
+    type Resolved =
+        {
+            Resolution : HostPolicyResolution
+            /// The platform of the runtime the guest runs on.
+            Platform : HostPolicyPlatform
+            /// The path of that runtime's CoreLib, which said what the runtime and its platform are.
+            CoreLib : string
+        }
+
+    /// What the host that comes with a runtime launches a guest with, under `settings`. The guest is
+    /// `application`, or, for `None`, an image held in memory, which has no files of its own. It runs
+    /// on `frameworks`, highest level first, the last being the one that holds CoreLib; or, for an
+    /// application with no frameworks, on the runtime in its own directory.
     ///
-    /// `environment` (as `NAME=value` entries) is the one it is launched in, and `properties` what
-    /// `HostRuntimeConfig.forAssembly environment application` gave.
-    /// `muxer` is the `dotnet` that launches a framework-dependent application, or `None` for the
-    /// one `DotnetRuntime.ResolveFrameworksForDll` finds. `environment` must agree with this process's own on
-    /// `variablesChoosingFrameworks`.
-    ///
-    /// Settings that may make a host look for assemblies elsewhere are refused, not followed.
-    let resolve
-        (muxer : string option)
-        (environment : string list)
-        (properties : AppContextProperties)
-        (application : string)
-        : Result<TrustedPlatformAssemblies, HostAssembliesError>
+    /// The runtime need not be able to run on this machine: a caller that needs one that can makes
+    /// the checks which `HostPolicyResolution.CoreClr` asks for.
+    let resolveOn
+        (settings : HostPolicySettings)
+        (frameworks : ResolvedFramework list)
+        (application : Application option)
+        : Result<Resolved, HostAssembliesError>
         =
-        let directory = nonNull (Path.GetDirectoryName application)
-
-        match HostRuntimeConfig.environmentVariable "DOTNET_RUNTIME_ID" environment with
-        | Some value when value <> "" -> Error (HostAssembliesError.RuntimeIdSet value)
-        | _ ->
-
-        let differing =
-            variablesChoosingFrameworks
-            |> List.filter (fun name ->
-                HostRuntimeConfig.environmentVariable name environment
-                <> Option.ofObj (Environment.GetEnvironmentVariable name)
-            )
-
-        if not differing.IsEmpty then
-            Error (HostAssembliesError.VariablesDiffer differing)
-        else
-
-        match entryOf application with
-        | Error e -> Error e
-        | Ok (entryName, entryCulture) ->
-
-        match frameworksOf muxer application with
-        | Error e -> Error e
-        | Ok frameworks ->
-
         // The host that computes the list comes with the runtime, so the runtime's CoreLib says
         // which host that is.
         let coreLibPath =
-            match List.tryLast frameworks with
-            | Some lowest -> Path.Combine (lowest.Directory, coreLibFileName)
-            | None -> Path.Combine (directory, coreLibFileName)
+            match List.tryLast frameworks, application with
+            | Some lowest, _ -> Path.Combine (lowest.Directory, coreLibFileName)
+            | None, Some application -> Path.Combine (nonNull (Path.GetDirectoryName application.Path), coreLibFileName)
+            | None, None -> failwith "logic error: an image held in memory has no runtime of its own"
 
         if not (File.Exists coreLibPath) then
             Error (HostAssembliesError.NoCoreLib coreLibPath)
@@ -460,24 +464,6 @@ module internal HostAssemblies =
         | Error e -> Error e
         | Ok (identifier, platform) ->
 
-        match settingsOf environment properties application frameworks with
-        | Error e -> Error e
-        | Ok settings ->
-
-        let depsJson = Path.ChangeExtension (application, ".deps.json")
-
-        match readIfExists depsJson with
-        | Error e -> Error e
-        | Ok None -> Error (HostAssembliesError.NoDepsJson depsJson)
-        | Ok (Some contents) ->
-
-        let appDirectory : HostPolicyAppDirectory =
-            {
-                Directory = directory
-                Manifest = HostPolicyAppManifest.DepsJson contents
-                EntryFileName = nonNull (Path.GetFileName application)
-            }
-
         let rec read
             (found : HostPolicyFramework list)
             (rest : ResolvedFramework list)
@@ -498,13 +484,31 @@ module internal HostAssemblies =
 
                     read (framework :: found) rest
 
-        let launch =
-            match read [] frameworks with
-            | Error e -> Error e
-            | Ok [] -> Ok (HostPolicyLaunch.SelfContained appDirectory)
-            | Ok read ->
-                let lowest = List.last read
+        let entry =
+            match application with
+            | None -> Ok None
+            | Some application -> entryOf application.Path |> Result.map Some
 
+        match entry, read [] frameworks with
+        | Error e, _
+        | _, Error e -> Error e
+        | Ok entry, Ok frameworks ->
+
+        let onDisk : HostPolicyAppDirectory option =
+            application
+            |> Option.map (fun application ->
+                {
+                    Directory = nonNull (Path.GetDirectoryName application.Path)
+                    Manifest = application.Manifest
+                    EntryFileName = nonNull (Path.GetFileName application.Path)
+                }
+            )
+
+        let launch =
+            match onDisk, List.rev frameworks with
+            | None, [] -> failwith "logic error: an image held in memory has no runtime of its own"
+            | Some directory, [] -> Ok (HostPolicyLaunch.SelfContained directory)
+            | _, lowest :: higher ->
                 // The host ships with the lowest framework, and was built for the same target. One not
                 // built for the portable identifier, such as a musl build, has a list of its own.
                 // `HostPolicy.resolveTpa` says what is wrong with a manifest that names no target.
@@ -512,12 +516,12 @@ module internal HostAssemblies =
                 | Some (Ok target) when not (target.EndsWith ("/" + identifier, StringComparison.Ordinal)) ->
                     Error (HostAssembliesError.NotPortable (target, identifier))
                 | _ ->
-                    HostPolicyLaunch.FrameworkDependent (
-                        HostPolicyApplication.OnDisk appDirectory,
-                        identifiersOf identifier,
-                        List.take (read.Length - 1) read,
-                        lowest
-                    )
+                    let application =
+                        match onDisk with
+                        | Some directory -> HostPolicyApplication.OnDisk directory
+                        | None -> HostPolicyApplication.InMemory
+
+                    HostPolicyLaunch.FrameworkDependent (application, identifiersOf identifier, List.rev higher, lowest)
                     |> Ok
 
         match launch with
@@ -529,9 +533,69 @@ module internal HostAssemblies =
                 Runtime = runtime
                 Platform = platform
                 Launch = launch
-                EntryAssemblyName = entryName
-                EntryAssemblyCulture = entryCulture
+                Entry = entry
                 Settings = settings
             }
         |> Result.mapError HostAssembliesError.Refused
-        |> Result.bind (checkCoreClr platform coreLibPath)
+        |> Result.map (fun resolution ->
+            {
+                Resolution = resolution
+                Platform = platform
+                CoreLib = coreLibPath
+            }
+        )
+
+    /// The trusted platform assemblies a real host would give the application at `application`, an
+    /// absolute path with its links resolved, or why PawPrint cannot say.
+    ///
+    /// `environment` (as `NAME=value` entries) is the one it is launched in, and `properties` what
+    /// `HostRuntimeConfig.forAssembly environment application` gave.
+    /// `muxer` is the `dotnet` that launches a framework-dependent application, or `None` for the
+    /// one `DotnetRuntime.ResolveFrameworksForDll` finds. `environment` must agree with this process's own on
+    /// `variablesChoosingFrameworks`.
+    ///
+    /// Settings that may make a host look for assemblies elsewhere are refused, not followed.
+    let resolve
+        (muxer : string option)
+        (environment : string list)
+        (properties : AppContextProperties)
+        (application : string)
+        : Result<TrustedPlatformAssemblies, HostAssembliesError>
+        =
+        match HostRuntimeConfig.environmentVariable "DOTNET_RUNTIME_ID" environment with
+        | Some value when value <> "" -> Error (HostAssembliesError.RuntimeIdSet value)
+        | _ ->
+
+        let differing =
+            variablesChoosingFrameworks
+            |> List.filter (fun name ->
+                HostRuntimeConfig.environmentVariable name environment
+                <> Option.ofObj (Environment.GetEnvironmentVariable name)
+            )
+
+        if not differing.IsEmpty then
+            Error (HostAssembliesError.VariablesDiffer differing)
+        else
+
+        match frameworksOf muxer application with
+        | Error e -> Error e
+        | Ok frameworks ->
+
+        match settingsOf environment properties application frameworks with
+        | Error e -> Error e
+        | Ok settings ->
+
+        let depsJson = Path.ChangeExtension (application, ".deps.json")
+
+        match readIfExists depsJson with
+        | Error e -> Error e
+        | Ok None -> Error (HostAssembliesError.NoDepsJson depsJson)
+        | Ok (Some contents) ->
+
+        {
+            Path = application
+            Manifest = HostPolicyAppManifest.DepsJson contents
+        }
+        |> Some
+        |> resolveOn settings frameworks
+        |> Result.bind (fun resolved -> checkCoreClr resolved.Platform resolved.CoreLib resolved.Resolution)

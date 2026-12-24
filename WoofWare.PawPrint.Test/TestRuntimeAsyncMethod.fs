@@ -96,6 +96,8 @@ public static class Program
             |> Array.map _.Trim()
             |> Set.ofArray
 
+        let trusted = TpaFixtures.ofDirectories [ frameworkDirectory ]
+
         let actual =
             let _, lines =
                 ((LoadedAssemblies.ofAssemblies HostImage.nativeRuntime images, []), List.zip assemblyNames images)
@@ -108,7 +110,7 @@ public static class Program
                             let assemblies, isAsync =
                                 RuntimeAsyncMethod.isAsyncCall
                                     loggerFactory
-                                    [ frameworkDirectory ]
+                                    trusted
                                     images.Head
                                     image
                                     facts
@@ -124,7 +126,7 @@ public static class Program
                             let assemblies, convention =
                                 RuntimeAsyncMethod.hasAsyncCallingConvention
                                     loggerFactory
-                                    [ frameworkDirectory ]
+                                    trusted
                                     images.Head
                                     image
                                     method
@@ -209,7 +211,7 @@ public static class Methods
                 match
                     RuntimeAsyncMethod.classifyReturn
                         loggerFactory
-                        [ frameworkDirectory ]
+                        (TpaFixtures.ofDirectories [ frameworkDirectory ])
                         coreLib
                         image
                         facts.RawSignature.ReturnType

@@ -1139,7 +1139,7 @@ public class ThingException : System.Exception { }
         let predicted =
             try
                 File.WriteAllBytes (Path.Combine (directory.FullName, "Provider.dll"), incompleteProvider)
-                let dirs = Seq.append [ directory.FullName ] HostImage.runtimeDirs |> List.ofSeq
+                let dirs = TpaFixtures.withDirectory directory.FullName HostImage.assemblies
 
                 // The exception a load meeting `miss` fails with.
                 let failureOf (miss : TypeLoad.LoadMiss option) : string option =

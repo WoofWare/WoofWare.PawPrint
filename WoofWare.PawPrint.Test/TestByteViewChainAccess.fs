@@ -62,7 +62,7 @@ module TestByteViewChainAccess =
     let private prepared : IlMachineState * Element list =
         let initial =
             let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
+                IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime corelib
 
             { initialState with
                 TypeSystem =

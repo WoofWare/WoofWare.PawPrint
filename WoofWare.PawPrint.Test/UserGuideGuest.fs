@@ -1,11 +1,11 @@
 namespace WoofWare.PawPrint.Test
 
-open System.Collections.Immutable
 open System.IO
+open WoofWare.PawPrint
 open WoofWare.PosixKernel
 
-/// Guests for the F# which `docs/user` shows, which takes the path of a DLL and the directories to
-/// load its assemblies from.
+/// Guests for the F# which `docs/user` shows, which takes the path of a DLL and the assemblies it
+/// can load.
 [<RequireQualifiedAccess>]
 module UserGuideGuest =
 
@@ -20,9 +20,9 @@ module UserGuideGuest =
         finally
             Directory.Delete (directory, true)
 
-    /// Where a guest on a machine of `platform` loads its assemblies from. Outside the Nix devshell,
+    /// The assemblies a guest on a machine of `platform` can load. Outside the Nix devshell,
     /// which alone names a pack of each platform's CoreLib, the calling test is ignored.
-    let runtimeDirs (platform : SimulatedUnixPlatform) : ImmutableArray<string> =
+    let assemblies (platform : SimulatedUnixPlatform) : TrustedPlatformAssemblies =
         FrameworkUnderTest.requireFrameworkPackDirectory (SimulatedUnixPlatform.flavour platform)
         |> ignore<string>
 

@@ -1,7 +1,6 @@
 namespace WoofWare.PawPrint.Test
 
 open System
-open System.Collections.Generic
 open System.Diagnostics
 open System.IO
 
@@ -39,26 +38,6 @@ module GuestPublish =
 
             walk AppContext.BaseDirectory
 
-    /// The files in `publishDir` whose names are also those of files in `frameworkDir`, compared
-    /// ignoring case as `AssemblyProbe` binds. PawPrint searches `publishDir` ahead of the
-    /// framework, so each such file is one it would bind in place of the framework's own.
-    let frameworkFilesIn (publishDir : string) (frameworkDir : string) : string list =
-        let frameworkFiles =
-            HashSet<string> (
-                Directory.EnumerateFiles frameworkDir |> Seq.map Path.GetFileName,
-                StringComparer.OrdinalIgnoreCase
-            )
-
-        // Guards against the comparison passing vacuously on a listing that found nothing.
-        if not (frameworkFiles.Contains "System.Private.CoreLib.dll") then
-            failwith $"logic error: the framework directory %s{frameworkDir} holds no System.Private.CoreLib.dll"
-
-        Directory.EnumerateFiles publishDir
-        |> Seq.map Path.GetFileName
-        |> Seq.filter frameworkFiles.Contains
-        |> Seq.sort
-        |> List.ofSeq
-
     /// Identifies this test host among those running from one checkout: a fixture publishes and
     /// removes its guest under this.
     let thisHost : Guid = Guid.NewGuid ()
@@ -77,8 +56,7 @@ module GuestPublish =
             Directory.Delete (directory, true)
 
     /// Publishes the project `<projectName>/<projectFileName>` below the repository's root for
-    /// `host`, and fails unless the publish holds `<assemblyName>.dll` and no file named as one in
-    /// any of `frameworkDirs`.
+    /// `host`, and fails unless the publish holds `<assemblyName>.dll`.
     ///
     /// Everything the build writes, its intermediate files included, goes below
     /// `hostDirectory host projectName`, so any number of hosts may publish one project from one
@@ -88,8 +66,7 @@ module GuestPublish =
     ///
     /// Framework-dependent, so that both PawPrint and the real-runtime oracle run the guest on the
     /// framework under test: a self-contained publish would carry a framework of its own, which is
-    /// the host SDK's runtime pack whatever framework is under test, and PawPrint would bind it
-    /// ahead of the framework's own. No apphost, since the oracle runs the DLL through the muxer of
+    /// the host SDK's runtime pack whatever framework is under test. No apphost, since the oracle runs the DLL through the muxer of
     /// the framework under test, and an apphost would find a framework by its own lookup. The
     /// publish restores the project, and so fetches whatever packages are not in NuGet's global
     /// packages folder; if all are there, it needs no network.
@@ -102,7 +79,6 @@ module GuestPublish =
         (projectName : string)
         (projectFileName : string)
         (assemblyName : string)
-        (frameworkDirs : string list)
         : PublishedGuest
         =
         let projectDir = Path.Combine (repoRoot.Force (), projectName)
@@ -158,15 +134,6 @@ module GuestPublish =
         if not (File.Exists dllPath) then
             failwith
                 $"dotnet publish completed but %s{dllPath} does not exist.\nSTDOUT:\n%s{stdout}\nSTDERR:\n%s{stderr}"
-
-        for frameworkDir in frameworkDirs do
-            match frameworkFilesIn publishDir frameworkDir with
-            | [] -> ()
-            | files ->
-                let files = String.concat ", " files
-
-                failwith
-                    $"The publish of %s{projectName} in %s{publishDir} holds files named as in the framework directory %s{frameworkDir}, which PawPrint would bind ahead of that framework's own: %s{files}. Publish framework-dependent."
 
         {
             Directory = publishDir

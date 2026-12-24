@@ -29,7 +29,7 @@ module TestThreadStateFrames =
         use _loggerFactoryResource = loggerFactory
 
         let state =
-            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
+            IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime corelib
 
         let objectToString =
             baseClassTypes.Object.Methods

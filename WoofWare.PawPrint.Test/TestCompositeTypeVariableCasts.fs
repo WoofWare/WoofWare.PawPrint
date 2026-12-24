@@ -60,7 +60,7 @@ public class V<T> where T : struct { }
 
     let private initialState : IlMachineState =
         let withAssemblies =
-            (IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime guest).WithLoadedAssembly
+            (IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime guest).WithLoadedAssembly
                 corelib
 
         { withAssemblies with

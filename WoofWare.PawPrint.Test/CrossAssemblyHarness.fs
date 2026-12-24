@@ -120,9 +120,7 @@ module CrossAssemblyHarness =
 
         // `HostConfig.Default` boots `KernelConfig.Default`, so this is its kernel's flavour.
         let dotnetRuntimeDirs =
-            FrameworkUnderTest.assembliesFor
-                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
-                application
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform) application
 
         use peImage = new MemoryStream (entryBytes)
 
@@ -154,7 +152,7 @@ module CrossAssemblyHarness =
     /// no `deps.json`.
     let executeWithPawPrint (entryPath : string) (entryBytes : byte[]) : int =
         executeWithPawPrintFrom
-            (GuestApplication.DirectoryWithoutDepsJson (Path.GetDirectoryName entryPath))
+            (GuestApplication.DirectoryWithoutDepsJson (Path.GetDirectoryName entryPath, Path.GetFileName entryPath))
             entryPath
             entryBytes
 

@@ -4,7 +4,7 @@ open System
 
 /// Why `TrustedPlatformAssemblies.tryCreate` refused a map from simple name to path.
 [<RequireQualifiedAccess>]
-type internal TpaRefusal =
+type TpaRefusal =
     /// The path does not start with `/`. CoreCLR refuses a TPA holding a relative path, and the
     /// runtime does not start.
     | RelativePath of name : string * path : string
@@ -14,6 +14,10 @@ type internal TpaRefusal =
     | HoldsPathListSeparator of name : string * path : string
     /// The path ends with a space, which CoreCLR drops from each entry of the TPA string.
     | EndsWithSpace of name : string * path : string
+    /// The path has a `..` component. CoreCLR opens the path as the operating system reads it,
+    /// climbing from a link's target, where .NET's file APIs remove `..` from the spelling first,
+    /// so PawPrint could open another file.
+    | ParentDirectoryComponent of name : string * path : string
     /// The file name holds a character outside ASCII. CoreCLR folds the case of names and
     /// extensions with its own tables (on Unix, dotless `ı` matches `I`), which PawPrint does not
     /// reproduce.
@@ -35,14 +39,14 @@ type internal TpaRefusal =
 /// The trusted platform assemblies: the map from simple name to absolute `.dll` path which the
 /// host gives CoreCLR, and from which CoreCLR binds a name. Build one with
 /// `TrustedPlatformAssemblies.tryCreate`.
-type internal TrustedPlatformAssemblies =
+type TrustedPlatformAssemblies =
     private
         {
             Paths : Map<string, string>
         }
 
 [<RequireQualifiedAccess>]
-module internal TrustedPlatformAssemblies =
+module TrustedPlatformAssemblies =
 
     /// `name` upper-cased as CoreCLR's map compares it, where the other name is ASCII: ASCII letters
     /// upper-cased, and dotless `ı` and the long s read as `I` and `S`, the only characters outside
@@ -82,6 +86,8 @@ module internal TrustedPlatformAssemblies =
             Some (TpaRefusal.HoldsPathListSeparator (name, path))
         elif path.EndsWith ' ' then
             Some (TpaRefusal.EndsWithSpace (name, path))
+        elif path.Split '/' |> Array.contains ".." then
+            Some (TpaRefusal.ParentDirectoryComponent (name, path))
         elif fileName |> Seq.exists (fun c -> c > '\u007F') then
             Some (TpaRefusal.NonAsciiFileName (name, path))
         elif not (endsWithIgnoringCase ".dll" path || endsWithIgnoringCase ".exe" path) then
@@ -96,7 +102,8 @@ module internal TrustedPlatformAssemblies =
 
     /// A TPA mapping each name of `paths` to its path, or why CoreCLR would not bind it so.
     /// Each name must be its path's file name without `.dll`, in ASCII; each path absolute, free
-    /// of `:` and NUL, not ending with a space; and no two names equal ignoring case. The entries are checked in
+    /// of `:`, NUL and `..` components, not ending with a space; and no two names equal ignoring
+    /// case. The entries are checked in
     /// ordinal order of name, and the first refusal is returned.
     let tryCreate (paths : Map<string, string>) : Result<TrustedPlatformAssemblies, TpaRefusal> =
         match paths |> Map.toSeq |> Seq.tryPick (fun (name, path) -> checkEntry name path) with

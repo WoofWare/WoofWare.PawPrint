@@ -31,7 +31,7 @@ module TestManagedHeap =
 
     let private state (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory) : IlMachineState =
         let initialState =
-            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
+            IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime corelib
 
         { initialState with
             TypeSystem =

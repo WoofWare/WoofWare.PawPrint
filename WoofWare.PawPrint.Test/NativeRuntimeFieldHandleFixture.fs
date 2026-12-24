@@ -155,7 +155,7 @@ public sealed class GenericHolder<T>
 
         let state : IlMachineState =
             let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime guestAssembly
+                IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime guestAssembly
 
             let state = initialState.WithLoadedAssembly corelib
 

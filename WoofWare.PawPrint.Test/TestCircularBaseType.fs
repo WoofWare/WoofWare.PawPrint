@@ -448,7 +448,7 @@ module TestCircularBaseType =
 
                 let assemblies, failure =
                     BaseChainLoading.tryEnsureTypeDefinitionBaseAssembliesLoaded
-                        (TypeResolution.directoryLoader loggerFactory HostImage.runtimeDirs)
+                        (TypeResolution.directoryLoader loggerFactory HostImage.assemblies)
                         assemblies
                         dumped.[c.Assembly]
                         handle
@@ -511,7 +511,7 @@ module TestCircularBaseType =
             terminates (fun () ->
                 TypeSystemState.lookupTypeDefn
                     loggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     bct
                     state
                     left
@@ -539,7 +539,7 @@ module TestCircularBaseType =
             terminates (fun () ->
                 TypeResolution.tryResolveTypeFromExport
                     loggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     facade
                     exported
                     ImmutableArray.Empty

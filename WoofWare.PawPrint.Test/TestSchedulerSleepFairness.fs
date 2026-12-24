@@ -29,7 +29,7 @@ module TestSchedulerSleepFairness =
 
     let private testAssy = typeof<Marker>.Assembly
 
-    let private dotnetRuntimes : ImmutableArray<string> =
+    let private dotnetRuntimes : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor
             (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
             GuestApplication.InMemory

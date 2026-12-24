@@ -18,7 +18,7 @@ module TestRaces =
         let source = Assembly.getEmbeddedResourceAsString sourceName assy
         Roslyn.compile [ source ]
 
-    let private dotnetRuntimes : ImmutableArray<string> =
+    let private dotnetRuntimes : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor
             (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
             GuestApplication.InMemory

@@ -261,7 +261,7 @@ static class Program
                     {
                         Image = new MemoryStream (Roslyn.compile [ crossedLocks ])
                         OriginalPath = Some "CrossedLocks.cs"
-                        DotnetRuntimeDirs = guestConfig.DotnetRuntimeDirs
+                        DotnetRuntimeDirs = guestConfig.Assemblies
                         Process = processConfig
                         Argv = []
                         AssemblyPath = None

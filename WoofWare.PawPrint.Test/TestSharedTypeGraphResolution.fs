@@ -81,7 +81,7 @@ module TestSharedTypeGraphResolution =
         match
             TypeResolution.resolveTypeFromDefn
                 fixture.LoggerFactory
-                [ runtimeDir ]
+                (TpaFixtures.ofDirectories [ runtimeDir ])
                 fixture.BaseTypes
                 ty
                 (ImmutableArray.CreateRange typeGenericArgs)

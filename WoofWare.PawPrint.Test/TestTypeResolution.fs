@@ -840,7 +840,7 @@ public class Placeholder { }
             // The host's shared framework has to be on the search path as well as the temp dir
             // holding the forwarding target: resolving `N.Outer.Inner` means loading every
             // assembly on its base-type chain, and that chain runs to System.Object.
-            let runtimeDirs = ImmutableArray.Create (tempDir, HostImage.frameworkDirectory)
+            let runtimeDirs = TpaFixtures.withDirectory tempDir HostImage.assemblies
 
             let state = IlMachineState.initial lf runtimeDirs HostImage.nativeRuntime forwarder
 
@@ -1067,7 +1067,7 @@ public class OpenBox<T> { }
 
         let state =
             let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime defining
+                IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime defining
 
             { initialState with
                 TypeSystem =
@@ -1304,67 +1304,6 @@ public class Outer<T>
 
         Assert.That (ex.Message, Does.Contain "missing type definition handle")
 
-    /// `loadAssembly` binds by simple name against the runtime dirs "in turn", taking the
-    /// first hit. Directories after that hit must not be read at all: a runtime dir list
-    /// routinely holds more than one framework, and a later directory containing an
-    /// unreadable `<name>.dll` (a native DLL, a truncated file, a foreign-RID pack) must
-    /// not break a load the earlier directory already satisfied.
-    [<Test>]
-    let ``loadAssembly does not read runtime dirs past the first hit`` () : unit =
-        let targetBytes =
-            compileLibrary "Probe.Target" [] [ "namespace N; public class T { }" ]
-
-        let referencingBytes =
-            compileLibrary
-                "Probe.Referencing"
-                [ metadataReferenceFromImage targetBytes ]
-                [ "namespace N; public class C { public static T M() => new T(); }" ]
-
-        let referencing = dumpedAssembly (Some "Probe.Referencing.dll") referencingBytes
-
-        let handle =
-            referencing.AssemblyReferences
-            |> Seq.choose (fun (KeyValue (handle, assemblyRef)) ->
-                if assemblyRef.Name.Name = "Probe.Target" then
-                    Some handle
-                else
-                    None
-            )
-            |> Seq.exactlyOne
-
-        // A fresh directory per run: `Assembly.readFile` memoises by path for the lifetime of
-        // the process, so a fixed path would let one run's parse answer another's.
-        let root = Path.Combine (Path.GetTempPath (), Path.GetRandomFileName ())
-        let firstDir = Path.Combine (root, "first")
-        let secondDir = Path.Combine (root, "second")
-        Directory.CreateDirectory firstDir |> ignore<DirectoryInfo>
-        Directory.CreateDirectory secondDir |> ignore<DirectoryInfo>
-
-        try
-            let firstPath = Path.Combine (firstDir, "Probe.Target.dll")
-            File.WriteAllBytes (firstPath, targetBytes)
-
-            // Not a PE image at all, so reading it throws something other than
-            // FileNotFoundException: a loader that probes past the first hit fails the load.
-            File.WriteAllBytes (Path.Combine (secondDir, "Probe.Target.dll"), "not a PE image"B)
-
-            let _, loggerFactory = LoggerFactory.makeTest ()
-            use _loggerFactoryResource = loggerFactory
-
-            let _, loaded, name =
-                TypeResolution.tryLoadAssembly
-                    loggerFactory
-                    [ firstDir ; secondDir ]
-                    referencing
-                    handle
-                    (loadedAssemblies [])
-                |> Option.defaultWith (fun () -> failwith "Probe.Target did not bind")
-
-            name.Name |> shouldEqual "Probe.Target"
-            loaded.OriginalPath |> shouldEqual (Some firstPath)
-        finally
-            Directory.Delete (root, true)
-
     /// An entry assembly is loaded without being found by name, so no file need hold it. A library
     /// compiled against an older build of it still binds the loaded one, but one compiled against a
     /// newer build does not.
@@ -1402,7 +1341,12 @@ public class Outer<T>
         use _loggerFactoryResource = loggerFactory
 
         let bound =
-            TypeResolution.tryLoadAssembly loggerFactory [] referencing handle (loadedAssemblies [ target ])
+            TypeResolution.tryLoadAssembly
+                loggerFactory
+                TpaFixtures.empty
+                referencing
+                handle
+                (loadedAssemblies [ target ])
 
         match bound with
         | None -> binds |> shouldEqual false
@@ -1447,7 +1391,7 @@ public class Outer<T>
 
         let ex =
             Assert.Throws<System.Exception> (fun () ->
-                TypeResolution.tryLoadAssembly loggerFactory [] referencing handle (loadedAssemblies [])
+                TypeResolution.tryLoadAssembly loggerFactory TpaFixtures.empty referencing handle (loadedAssemblies [])
                 |> ignore
             )
 

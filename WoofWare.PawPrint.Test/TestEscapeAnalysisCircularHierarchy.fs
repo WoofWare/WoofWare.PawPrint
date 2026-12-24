@@ -325,7 +325,7 @@ module TestEscapeAnalysisCircularHierarchy =
         fixture,
         EscapeAnalysis.create
             loggerFactory
-            []
+            TpaFixtures.empty
             target
             HardwareIntrinsicsProfile.ScalarOnly
             Assumption.all

@@ -43,7 +43,7 @@ module TypeLoad =
     type LoadMiss =
         /// A type reference names no type in the assembly it is scoped to.
         | TypeAbsent of TypeResolutionMiss
-        /// A type reference is to an assembly no runtime directory supplies.
+        /// A type reference is to an assembly the trusted platform assemblies do not supply.
         | AssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
         /// The load reaches a shape PawPrint does not implement loading.
         | Unmodelled of UnmodelledBinding
@@ -352,7 +352,7 @@ module TypeLoad =
     /// value-type field, spelled in `spellingAssembly`: whether it names an enum, decided from
     /// metadata without loading it. That resolves the reference naming its definition (an
     /// instantiation's generic definition), and a base class referred to by the name `System.Enum`,
-    /// and throws where either needs an assembly no runtime directory supplies. A type the assembly
+    /// and throws where either needs an assembly the trusted platform assemblies do not supply. A type the assembly
     /// lacks it leaves to `DoFullyLoad`. The approximate load it tries first swallows every failure,
     /// so it reaches no miss.
     let private staticFieldReference

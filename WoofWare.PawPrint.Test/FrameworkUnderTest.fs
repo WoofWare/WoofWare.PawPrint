@@ -61,11 +61,9 @@ type SelectedFramework =
 /// Which `Microsoft.NETCore.App` a guest runs on, for `FrameworkUnderTest.assembliesFor`.
 [<RequireQualifiedAccess>]
 type GuestFramework =
-    /// The runtime under test's pinned runtime pack of `platform`'s CoreLib flavour, ahead of the
-    /// framework under test, which serves what the pack does not carry (ASP.NET Core). A guest
-    /// whose emulated kernel is `platform` runs on this, and `BoundedRun` holds it to the pack.
-    /// Outside the Nix devshell, which alone names the packs, this is the framework under test
-    /// alone, as `Located` is.
+    /// The runtime under test's pinned runtime pack of `platform`'s CoreLib flavour. A guest whose
+    /// emulated kernel is `platform` runs on this, and `BoundedRun` holds it to the pack. Outside
+    /// the Nix devshell, which alone names the packs, this is `Located`.
     | PinnedPackOf of platform : SimulatedUnixPlatform
     /// The framework under test as `FrameworkUnderTest` locates it. Its CoreLib is the host's
     /// flavour, whatever the guest's kernel, so it is for a fixture that binds or analyses the
@@ -76,13 +74,12 @@ type GuestFramework =
 /// Where a guest's own assemblies are, beside the framework, for `FrameworkUnderTest.assembliesFor`.
 [<RequireQualifiedAccess>]
 type GuestApplication =
-    /// An image held in memory, with no directory: `assembliesFor` adds no directory of the
-    /// guest's ahead of the framework's. The framework's directories can still hold more than the
-    /// framework: on .NET 10 `runtimeDirs ()` includes the test host's own `bin` directory, so a
-    /// guest can bind FSharp.Core or NUnit from it.
+    /// An image held in memory, with no directory, so that it binds only the framework's assemblies.
     | InMemory
-    /// A directory with no `deps.json`, holding assemblies the guest references.
-    | DirectoryWithoutDepsJson of directory : string
+    /// A directory with no `deps.json`, holding the guest, in the file `entryFileName`, and the
+    /// assemblies it references. The host trusts every assembly there, but prefers the framework's
+    /// of the same name.
+    | DirectoryWithoutDepsJson of directory : string * entryFileName : string
     /// A publish: a directory holding the guest, its `deps.json`, and the assemblies it depends on
     /// beyond the shared framework.
     | Publish of guest : PublishedGuest
@@ -389,14 +386,12 @@ module FrameworkUnderTest =
             (runtimeSourceVariable runtime)
             $"check against %s{name runtime}'s pinned upstream sources"
 
-    /// The directories of the framework under test, as located. `assembliesFor GuestFramework.Located`
-    /// is these behind the guest's own directory.
+    /// The directories of the framework under test, as located, for a test that reads the framework's
+    /// images. A guest binds from `assembliesFor`.
     let runtimeDirs () : ImmutableArray<string> = (selected ()).FrameworkDirectories
 
     /// Fails unless the pinned runtime pack `pack` holds a CoreLib that can be opened, which every
-    /// pack does: binding takes the first directory holding an assembly, so without one a guest
-    /// run along the pack would run on a later directory's CoreLib while its framework names the
-    /// pack.
+    /// pack does.
     let assertPackHoldsCoreLib (pack : string) : unit =
         let coreLib = Path.Combine (pack, "System.Private.CoreLib.dll")
 
@@ -412,50 +407,17 @@ module FrameworkUnderTest =
 
         if not opens then
             failwith
-                $"The pinned runtime pack %s{pack} holds no System.Private.CoreLib.dll, so a guest run along it would bind the CoreLib of a later directory, the host's flavour. The devshell names the pack; re-enter it (`nix develop`), which rebuilds a pack the Nix store has collected."
+                $"The pinned runtime pack %s{pack} holds no System.Private.CoreLib.dll. The devshell names the pack; re-enter it (`nix develop`), which rebuilds a pack the Nix store has collected."
 
-    /// The directories of the framework a guest whose emulated kernel is `platform` runs on: the
-    /// runtime under test's pinned runtime pack of `platform`'s flavour, ahead of `runtimeDirs ()`.
-    /// A guest runs along `assembliesFor (GuestFramework.PinnedPackOf platform)`, which is these
-    /// behind the guest's own directory.
-    ///
-    /// CoreLib is compiled per target, so a process on a Linux kernel runs Linux's CoreLib and one
-    /// on Darwin's runs Darwin's, and a guest has to as well: on a kernel of the other flavour, a
-    /// host's own framework runs code that kernel never meets (Linux's `LowLevelLock` waits on a
-    /// futex, which Darwin has no counterpart of). The pack heads the list on every host, so that
-    /// a guest runs the same CoreLib wherever the suite runs, and `BoundedRun` holds every run to
-    /// it (`assertFlavourServes`). Binding takes the first directory holding an assembly, so the
-    /// pack serves every framework assembly it carries, and `runtimeDirs ()` the rest (ASP.NET
-    /// Core).
-    ///
-    /// Outside the Nix devshell, which alone names the packs, this is `runtimeDirs ()`, and the
-    /// guest runs on the host's framework whatever its kernel's flavour, unchecked: a non-Nix
-    /// checkout runs its guests as it always could, on the host's flavour of CoreLib. Inside it, a
-    /// named pack that holds no CoreLib fails rather than letting binding pass over it
-    /// (`assertPackHoldsCoreLib`).
+    /// The directories that hold the images of the framework a guest whose emulated kernel is
+    /// `platform` runs on, for a test that reads them: the runtime under test's pinned runtime pack of
+    /// `platform`'s flavour, then `runtimeDirs ()`. Outside the Nix devshell, `runtimeDirs ()`.
     let runtimeDirsFor (platform : SimulatedUnixPlatform) : ImmutableArray<string> =
         match devshellDirectory (frameworkPackVariable (SimulatedUnixPlatform.flavour platform) (runtime ())) with
         | Some pack ->
             assertPackHoldsCoreLib pack
             (runtimeDirs ()).Insert (0, pack)
         | None -> runtimeDirs ()
-
-    /// The `DotnetRuntimeDirs` to run a guest of `application` along, on `framework`: the
-    /// application's directory, when it has one, ahead of the framework's directories
-    /// (`runtimeDirsFor` for a pinned pack, `runtimeDirs ()` as located). Binding takes the first
-    /// directory holding an assembly, so an assembly in the application's directory shadows the
-    /// framework's of the same name. If that directory holds a CoreLib, the guest runs on it, and
-    /// `assertServes` is what checks it is still the runtime under test's.
-    let assembliesFor (framework : GuestFramework) (application : GuestApplication) : ImmutableArray<string> =
-        let frameworkDirs =
-            match framework with
-            | GuestFramework.PinnedPackOf platform -> runtimeDirsFor platform
-            | GuestFramework.Located -> runtimeDirs ()
-
-        match application with
-        | GuestApplication.InMemory -> frameworkDirs
-        | GuestApplication.DirectoryWithoutDepsJson directory -> frameworkDirs.Insert (0, directory)
-        | GuestApplication.Publish guest -> frameworkDirs.Insert (0, guest.Directory)
 
     /// The shared framework directory the `RealRuntime` oracle runs guests on.
     let sharedFrameworkDirectory () : string = (selected ()).SharedFrameworkDirectory
@@ -507,7 +469,109 @@ module FrameworkUnderTest =
 
             dir
 
-    /// The selected runtime's CoreLib, which a guest binds along `runtimeDirs ()`. A fixture that
+    /// The trusted platform assemblies of `application` on `framework`, with ASP.NET Core above
+    /// `Microsoft.NETCore.App` if `aspNetCore`.
+    let private computeAssemblies
+        (aspNetCore : bool)
+        (framework : GuestFramework)
+        (application : GuestApplication)
+        : TrustedPlatformAssemblies
+        =
+        let netCoreApp =
+            match framework with
+            | GuestFramework.Located -> sharedFrameworkDirectory ()
+            | GuestFramework.PinnedPackOf platform ->
+                match
+                    devshellDirectory (frameworkPackVariable (SimulatedUnixPlatform.flavour platform) (runtime ()))
+                with
+                | Some pack ->
+                    assertPackHoldsCoreLib pack
+                    pack
+                | None -> sharedFrameworkDirectory ()
+
+        // The version is that of the framework under test. Only the directories matter here.
+        let version = Path.GetFileName (sharedFrameworkDirectory ())
+
+        let frameworks =
+            [
+                if aspNetCore then
+                    ResolvedFramework ("Microsoft.AspNetCore.App", version, aspNetCoreFrameworkDirectory ())
+                ResolvedFramework ("Microsoft.NETCore.App", version, netCoreApp)
+            ]
+
+        let onDisk : HostAssemblies.Application option =
+            match application with
+            | GuestApplication.InMemory -> None
+            | GuestApplication.DirectoryWithoutDepsJson (directory, entryFileName) ->
+                // What the host lists there, since these directories hold only files the tests wrote.
+                let names =
+                    Directory.EnumerateFiles directory |> Seq.map Path.GetFileName |> List.ofSeq
+
+                Some
+                    {
+                        Path = Path.Combine (directory, entryFileName)
+                        Manifest = HostPolicyAppManifest.Listing (names, false)
+                    }
+            | GuestApplication.Publish guest ->
+                let depsJson = Path.ChangeExtension (guest.Dll, ".deps.json")
+
+                Some
+                    {
+                        Path = guest.Dll
+                        Manifest = HostPolicyAppManifest.DepsJson (File.ReadAllBytes depsJson)
+                    }
+
+        match HostAssemblies.resolveOn HostAssemblies.noSettings frameworks onDisk with
+        | Ok resolved -> resolved.Resolution.Tpa
+        | Error e -> failwith $"%A{application} cannot be launched on %A{framework}: %s{HostAssemblies.describe e}"
+
+    let private inMemoryAssemblies =
+        System.Collections.Concurrent.ConcurrentDictionary<struct (bool * string), Lazy<TrustedPlatformAssemblies>> ()
+
+    /// `computeAssemblies`, computed once for an image held in memory, whose answer depends on the
+    /// frameworks alone.
+    let private assembliesOn
+        (aspNetCore : bool)
+        (framework : GuestFramework)
+        (application : GuestApplication)
+        : TrustedPlatformAssemblies
+        =
+        match application with
+        | GuestApplication.DirectoryWithoutDepsJson _
+        | GuestApplication.Publish _ -> computeAssemblies aspNetCore framework application
+        | GuestApplication.InMemory ->
+            let key =
+                match framework with
+                | GuestFramework.Located -> "located"
+                | GuestFramework.PinnedPackOf platform -> $"%A{SimulatedUnixPlatform.flavour platform}"
+
+            inMemoryAssemblies
+                .GetOrAdd(struct (aspNetCore, key), fun _ -> lazy (computeAssemblies aspNetCore framework application))
+                .Force ()
+
+    /// The trusted platform assemblies to run a guest of `application` with: those a real host would
+    /// give it on `framework` alone, which is what `RealRuntime` runs a guest on. Fails, saying why, if
+    /// PawPrint cannot say what they are.
+    ///
+    /// CoreLib is compiled per target, so a process on a Linux kernel runs Linux's CoreLib and one on
+    /// Darwin's runs Darwin's, and a guest has to as well: on a kernel of the other flavour, a host's
+    /// own framework runs code that kernel never meets (Linux's `LowLevelLock` waits on a futex, which
+    /// Darwin has no counterpart of). `BoundedRun` holds every run to its kernel's flavour
+    /// (`assertFlavourServes`). Outside the Nix devshell, which alone names the packs, a guest runs on
+    /// the host's framework whatever its kernel's flavour, unchecked.
+    let assembliesFor (framework : GuestFramework) (application : GuestApplication) : TrustedPlatformAssemblies =
+        assembliesOn false framework application
+
+    /// `assembliesFor` with the shared ASP.NET Core as well, for a guest whose oracle runs it on that
+    /// (`OracleFrameworks.NetCoreAppAndAspNetCoreApp`).
+    let assembliesWithAspNetCoreFor
+        (framework : GuestFramework)
+        (application : GuestApplication)
+        : TrustedPlatformAssemblies
+        =
+        assembliesOn true framework application
+
+    /// The selected runtime's CoreLib, as located. A fixture that
     /// asserts a shape of the runtime's CoreLib reads this image, not `HostImage`'s.
     let coreLibPath () : string = (selected ()).CoreLibPath
 
@@ -560,7 +624,7 @@ module FrameworkUnderTest =
 
         if not fromPack then
             failwith
-                $"The run's kernel is %A{flavour}, so its CoreLib must be the pinned pack at %s{pack}, but it loaded %A{path}. Run the guest along `FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform)`, which puts that pack ahead of the rest of the framework, and check that the guest's own directory holds no System.Private.CoreLib.dll, since that directory comes ahead of the pack."
+                $"The run's kernel is %A{flavour}, so its CoreLib must be the pinned pack at %s{pack}, but it loaded %A{path}. Run the guest on `FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform)`."
 
     /// `assertServes` and `assertFlavourServes` on the final state of `runEnd`, the latter for the
     /// platform of the kernel the run booted: fails unless the run's CoreLib is the runtime under

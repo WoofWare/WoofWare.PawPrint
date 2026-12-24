@@ -107,8 +107,7 @@ module TestMarshalFixedStringFields =
         System.Reflection.Assembly.Load corpusBytes
 
     let private baseState : IlMachineState =
-        let dirs =
-            ImmutableArray.CreateRange [ Path.GetDirectoryName HostImage.coreLibPath ]
+        let dirs = TpaFixtures.ofDirectories [ Path.GetDirectoryName HostImage.coreLibPath ]
 
         let state =
             IlMachineState.initial loggerFactory dirs HostImage.nativeRuntime corelib

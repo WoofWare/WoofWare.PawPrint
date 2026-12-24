@@ -339,7 +339,7 @@ public static class Outer<U>
         match
             TypeSystemState.concretizeType
                 loggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 bct
                 state
                 corpus.DefinitionFullName
@@ -370,7 +370,7 @@ public static class Outer<U>
         match
             ConstraintSatisfaction.satisfiesClosed
                 loggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 bct
                 state
                 corpus.DefinitionFullName
@@ -400,7 +400,7 @@ public static class Outer<U>
         match
             ConstraintSatisfaction.satisfiesClosed
                 loggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 bct
                 state
                 corpus.DefinitionFullName
@@ -578,7 +578,7 @@ public static class Outer<U>
                     match
                         ConstraintSatisfaction.satisfiesClosed
                             loggerFactory
-                            HostImage.runtimeDirs
+                            HostImage.assemblies
                             bct
                             next
                             assembly.DefinitionFullName
@@ -604,7 +604,7 @@ public static class Outer<U>
             match
                 TypeSystemState.concretizeType
                     loggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     bct
                     state
                     corelib.DefinitionFullName
@@ -777,7 +777,7 @@ public static class Outer<U>
                         match
                             TypeSystemState.concretizeType
                                 loggerFactory
-                                HostImage.runtimeDirs
+                                HostImage.assemblies
                                 bct
                                 state
                                 assembly.DefinitionFullName
@@ -794,7 +794,7 @@ public static class Outer<U>
                     match
                         ConstraintSatisfaction.satisfiesClosed
                             loggerFactory
-                            HostImage.runtimeDirs
+                            HostImage.assemblies
                             bct
                             next
                             corpus.DefinitionFullName
@@ -888,7 +888,7 @@ public static class Outer<U>
                     let next, handle =
                         TypeSystemState.concretizeType
                             loggerFactory
-                            HostImage.runtimeDirs
+                            HostImage.assemblies
                             bct
                             state
                             assembly.DefinitionFullName
@@ -900,7 +900,7 @@ public static class Outer<U>
                     match
                         ConstraintSatisfaction.satisfiesClosed
                             loggerFactory
-                            HostImage.runtimeDirs
+                            HostImage.assemblies
                             bct
                             next
                             assembly.DefinitionFullName
@@ -999,7 +999,7 @@ public static class Outer<U>
             match
                 TypeSystemState.concretizeType
                     loggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     bct
                     (initialState.WithLoadedAssembly assembly)
                     assembly.DefinitionFullName
@@ -1014,7 +1014,7 @@ public static class Outer<U>
             match
                 ConstraintSatisfaction.satisfiesClosed
                     loggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     bct
                     state
                     assembly.DefinitionFullName

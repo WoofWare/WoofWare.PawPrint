@@ -78,7 +78,7 @@ module TestGenericEnvironmentCycles =
         let _, (_, resolved) =
             TypeResolution.resolveTypeFromDefn
                 fixture.LoggerFactory
-                [ runtimeDir ]
+                (TpaFixtures.ofDirectories [ runtimeDir ])
                 fixture.BaseTypes
                 ty
                 (ImmutableArray.CreateRange typeGenericArgs)

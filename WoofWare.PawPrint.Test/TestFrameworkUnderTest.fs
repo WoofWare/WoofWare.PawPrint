@@ -262,8 +262,8 @@ module TestFrameworkUnderTest =
         | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode |> shouldEqual 3
         | other -> failwith $"expected the guest to exit normally, got %O{other}"
 
-    /// A guest returning 3, run along `dirs` on a kernel of `platform`.
-    let private runTrivialOn (platform : SimulatedUnixPlatform) (dirs : ImmutableArray<string>) : RunEnd =
+    /// A guest returning 3, run on `assemblies` on a kernel of `platform`.
+    let private runTrivialOn (platform : SimulatedUnixPlatform) (assemblies : TrustedPlatformAssemblies) : RunEnd =
         let image =
             Roslyn.compile [ "public static class Program { public static int Main() { return 3; } }" ]
 
@@ -276,9 +276,9 @@ module TestFrameworkUnderTest =
             "Trivial.cs"
             (Some "Trivial.cs")
             peImage
-            { HostConfig.Default dirs with
+            { HostConfig.Default assemblies with
                 Guest =
-                    { GuestConfig.Default dirs with
+                    { GuestConfig.Default assemblies with
                         Kernel =
                             { KernelConfig.Default with
                                 UnixPlatform = platform
@@ -294,12 +294,11 @@ module TestFrameworkUnderTest =
     let ``A guest runs on the pinned CoreLib of its kernel's flavour`` (flavour : SimulatedUnixFlavour) : unit =
         let pack = FrameworkUnderTest.requireFrameworkPackDirectory flavour
         let platform = HostPlatform.platformOf flavour
-        let dirs = FrameworkUnderTest.runtimeDirsFor platform
 
-        List.ofSeq dirs
-        |> shouldEqual (pack :: List.ofSeq (FrameworkUnderTest.runtimeDirs ()))
+        let assemblies =
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
 
-        match ExpectRun.ended (runTrivialOn platform dirs) with
+        match ExpectRun.ended (runTrivialOn platform assemblies) with
         | RunOutcome.NormalExit (state, _, _) ->
             state.LatchedExitCode |> shouldEqual 3
 
@@ -324,19 +323,26 @@ module TestFrameworkUnderTest =
         FrameworkUnderTest.requireFrameworkPackDirectory flavour |> ignore<string>
         FrameworkUnderTest.requireFrameworkPackDirectory other |> ignore<string>
 
-        for dirs in
+        for framework in
             [
-                FrameworkUnderTest.runtimeDirs ()
-                FrameworkUnderTest.runtimeDirsFor (HostPlatform.platformOf other)
+                GuestFramework.Located
+                GuestFramework.PinnedPackOf (HostPlatform.platformOf other)
             ] do
+            let assemblies =
+                FrameworkUnderTest.assembliesFor framework GuestApplication.InMemory
+
             let e =
-                Assert.Throws<Exception> (fun () -> runTrivialOn platform dirs |> ignore<RunEnd>)
+                Assert.Throws<Exception> (fun () -> runTrivialOn platform assemblies |> ignore<RunEnd>)
 
             e.Message |> shouldContainText "FrameworkUnderTest.assembliesFor"
 
     /// A guest returning 3, run by `Program.run`, which unlike `BoundedRun` does not check the
-    /// framework before it starts, along `dirs` on a kernel of `platform`.
-    let private runTrivialUncheckedOn (platform : SimulatedUnixPlatform) (dirs : ImmutableArray<string>) : RunEnd =
+    /// framework before it starts, on `assemblies` on a kernel of `platform`.
+    let private runTrivialUncheckedOn
+        (platform : SimulatedUnixPlatform)
+        (assemblies : TrustedPlatformAssemblies)
+        : RunEnd
+        =
         let image =
             Roslyn.compile [ "public static class Program { public static int Main() { return 3; } }" ]
 
@@ -348,9 +354,9 @@ module TestFrameworkUnderTest =
             loggerFactory
             (Some "Trivial.cs")
             peImage
-            { HostConfig.Default dirs with
+            { HostConfig.Default assemblies with
                 Guest =
-                    { GuestConfig.Default dirs with
+                    { GuestConfig.Default assemblies with
                         Kernel =
                             { KernelConfig.Default with
                                 UnixPlatform = platform
@@ -397,60 +403,38 @@ module TestFrameworkUnderTest =
 
             e.Message |> shouldContainText "FrameworkUnderTest.assembliesFor"
 
-    /// Every `GuestFramework`:the framework as located, and the pinned pack of each platform's
-    /// flavour.
-    let private guestFrameworks : GuestFramework list =
-        GuestFramework.Located
-        :: ([
-                SimulatedUnixPlatform.linuxX64
-                SimulatedUnixPlatform.linuxArm64
-                SimulatedUnixPlatform.macOsArm64
-            ]
-            |> List.map GuestFramework.PinnedPackOf)
-
-    /// Every `GuestApplication`, with directories that need not exist: `assembliesFor` reads no file.
-    let private guestApplications : GuestApplication list =
-        let root = Path.Combine (Path.GetTempPath (), "assembliesFor")
-
-        [
-            GuestApplication.InMemory
-            GuestApplication.DirectoryWithoutDepsJson (Path.Combine (root, "siblings"))
-            GuestApplication.Publish
-                {
-                    Directory = Path.Combine (root, "publish")
-                    Dll = Path.Combine (root, "publish", "Guest.dll")
-                }
-        ]
-
-    /// The directory list a guest of `application` runs along on `framework`, spelled from
-    /// `runtimeDirsFor` and `runtimeDirs ()` as the harness's guest runners spell it: an image in
-    /// memory runs along the framework's directories alone; a directory of siblings, or a publish,
-    /// is searched ahead of them.
-    let private expectedAssemblies (framework : GuestFramework) (application : GuestApplication) : string list =
-        let frameworkDirs =
-            match framework with
-            | GuestFramework.PinnedPackOf platform -> FrameworkUnderTest.runtimeDirsFor platform
-            | GuestFramework.Located -> FrameworkUnderTest.runtimeDirs ()
-
-        match application with
-        | GuestApplication.InMemory -> List.ofSeq frameworkDirs
-        | GuestApplication.DirectoryWithoutDepsJson directory ->
-            seq {
-                yield directory
-                yield! frameworkDirs
-            }
-            |> List.ofSeq
-        | GuestApplication.Publish guest -> List.ofSeq (frameworkDirs.Insert (0, guest.Directory))
-
+    /// The images an image in memory may bind are those of the pack or the framework alone, and
+    /// ASP.NET Core's as well when asked for.
     [<Test>]
-    let ``assembliesFor is the directory list the harness runs each application along`` () : unit =
-        for framework in guestFrameworks do
-            for application in guestApplications do
-                let actual = FrameworkUnderTest.assembliesFor framework application |> List.ofSeq
+    let ``assembliesFor names files of the framework it was asked for, and no other`` () : unit =
+        let directoriesOf (assemblies : TrustedPlatformAssemblies) : Set<string> =
+            TrustedPlatformAssemblies.toMap assemblies
+            |> Map.values
+            |> Seq.map Path.GetDirectoryName
+            |> Set.ofSeq
 
-                if actual <> expectedAssemblies framework application then
-                    failwith
-                        $"assembliesFor %A{framework} %A{application} is %A{actual}, expected %A{expectedAssemblies framework application}"
+        FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+        |> directoriesOf
+        |> shouldEqual (Set.singleton (FrameworkUnderTest.sharedFrameworkDirectory ()))
+
+        FrameworkUnderTest.assembliesWithAspNetCoreFor GuestFramework.Located GuestApplication.InMemory
+        |> directoriesOf
+        |> shouldEqual (
+            Set.ofList
+                [
+                    FrameworkUnderTest.sharedFrameworkDirectory ()
+                    FrameworkUnderTest.aspNetCoreFrameworkDirectory ()
+                ]
+        )
+
+        for flavour in [ SimulatedUnixFlavour.Linux ; SimulatedUnixFlavour.Darwin ] do
+            let pack = FrameworkUnderTest.requireFrameworkPackDirectory flavour
+
+            FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf (HostPlatform.platformOf flavour))
+                GuestApplication.InMemory
+            |> directoriesOf
+            |> shouldEqual (Set.singleton pack)
 
     [<TestCase 9us>]
     [<TestCase 12us>]

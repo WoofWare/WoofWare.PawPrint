@@ -1421,7 +1421,7 @@ public static class SR
     type private CoreLibAnalysisKey =
         {
             CoreLib : Guid
-            RuntimeDirs : string list
+            RuntimeDirs : TrustedPlatformAssemblies
             Target : JitTarget
             Profile : HardwareIntrinsicsProfile
             Assumptions : Set<Assumption>
@@ -1432,7 +1432,7 @@ public static class SR
     /// `profile` describes, allowed `assumptions`.
     let private freshAnalysisOf
         (corelib : DumpedAssembly)
-        (runtimeDirs : string seq)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (target : JitTarget)
         (profile : HardwareIntrinsicsProfile)
         (assumptions : Set<Assumption>)
@@ -1471,7 +1471,7 @@ public static class SR
     /// constructors of the other exceptions the runtime makes by itself.
     let private coreLibAnalysisOf
         (corelib : DumpedAssembly)
-        (runtimeDirs : string seq)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (target : JitTarget)
         (profile : HardwareIntrinsicsProfile)
         (assumptions : Set<Assumption>)
@@ -1480,7 +1480,7 @@ public static class SR
         let key =
             {
                 CoreLib = corelib.ModuleVersionId
-                RuntimeDirs = List.ofSeq runtimeDirs
+                RuntimeDirs = runtimeDirs
                 Target = target
                 Profile = profile
                 Assumptions = assumptions
@@ -1510,7 +1510,7 @@ public static class SR
     /// context then holds; otherwise it is new (`freshAnalysisOf`).
     let private analysisOf
         (corelib : DumpedAssembly)
-        (runtimeDirs : string seq)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (target : JitTarget)
         (profile : HardwareIntrinsicsProfile)
         (assumptions : Set<Assumption>)
@@ -4716,13 +4716,15 @@ public static class Cases
 
         try
             File.WriteAllBytes (Path.Combine (directory.FullName, "Provider.dll"), providerImage false)
+            // The analysed assembly sits beside the provider, as an application's assemblies do.
+            File.WriteAllBytes (Path.Combine (directory.FullName, "Client.dll"), clientImage)
 
             let analysis =
                 analysisOf
                     (hostCoreLib ())
                     (FrameworkUnderTest.assembliesFor
                         GuestFramework.Located
-                        (GuestApplication.DirectoryWithoutDepsJson directory.FullName))
+                        (GuestApplication.DirectoryWithoutDepsJson (directory.FullName, "Client.dll")))
                     (hostTarget ())
                     HardwareIntrinsicsProfile.ScalarOnly
                     Assumption.all
@@ -6032,13 +6034,15 @@ public static class Cases
 
         try
             File.WriteAllBytes (Path.Combine (directory.FullName, "Provider.dll"), providerImage)
+            // The analysed assembly sits beside the provider, as an application's assemblies do.
+            File.WriteAllBytes (Path.Combine (directory.FullName, "Client.dll"), clientImage)
 
             let analysis =
                 analysisOf
                     (hostCoreLib ())
                     (FrameworkUnderTest.assembliesFor
                         GuestFramework.Located
-                        (GuestApplication.DirectoryWithoutDepsJson directory.FullName))
+                        (GuestApplication.DirectoryWithoutDepsJson (directory.FullName, "Client.dll")))
                     (hostTarget ())
                     HardwareIntrinsicsProfile.ScalarOnly
                     Assumption.all
@@ -6166,17 +6170,19 @@ public static class Cases
 
     /// A CoreLib the CoreLib-wide tests read, where to load the rest of its framework from, and the
     /// JIT target it was built for.
-    let private coreLibNamed (name : string) : DumpedAssembly * string list * JitTarget =
+    let private coreLibNamed (name : string) : DumpedAssembly * TrustedPlatformAssemblies * JitTarget =
         match name with
         | "host" ->
             hostCoreLib (),
-            List.ofSeq (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory),
+            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory,
             hostTarget ()
         | "linux-x64" ->
             let dir = FrameworkUnderTest.requireLinuxFrameworkDirectory ()
             let _, loggerFactory = LoggerFactory.makeTest ()
 
-            Assembly.readFile loggerFactory (Path.Combine (dir, "System.Private.CoreLib.dll")), [ dir ], JitTarget.X64
+            Assembly.readFile loggerFactory (Path.Combine (dir, "System.Private.CoreLib.dll")),
+            TpaFixtures.ofDirectories [ dir ],
+            JitTarget.X64
         | other -> failwith $"unknown CoreLib %s{other}"
 
     /// Whether `method`'s IL calls, constructs and throws nothing but through its calls to itself, so
@@ -7550,7 +7556,7 @@ public static unsafe class Probe
         =
         analysisOf
             (hostImageCoreLib ())
-            HostImage.runtimeDirs
+            HostImage.assemblies
             (hostTarget ())
             HardwareIntrinsicsProfile.ScalarOnly
             Assumption.all
@@ -14867,12 +14873,12 @@ public static class Runners
                 loggerFactory
                 (Path.Combine (FrameworkUnderTest.sharedFrameworkDirectory (), "System.Net.Http.dll"))
 
-        // No runtime directories, so System.Runtime, through which System.Net.Http names `Task`, is
-        // not found.
+        // No trusted platform assemblies, so System.Runtime, through which System.Net.Http names
+        // `Task`, is not found.
         let analysis =
             analysisOf
                 (hostCoreLib ())
-                []
+                TpaFixtures.empty
                 (hostTarget ())
                 HardwareIntrinsicsProfile.ScalarOnly
                 Assumption.all

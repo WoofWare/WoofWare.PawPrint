@@ -70,7 +70,7 @@ module TestMachineSpecificImages =
         | Refused of message : string
 
     /// Run `entry` on `kernel` and the pinned pack of its flavour, binding its other assemblies from
-    /// `dir` ahead of the framework.
+    /// `dir`, which holds it as `Entry.dll`.
     let private run
         (kernel : SimulatedUnixPlatform)
         (flavour : SimulatedUnixFlavour)
@@ -88,7 +88,7 @@ module TestMachineSpecificImages =
         let runtimeDirs =
             FrameworkUnderTest.assembliesFor
                 (GuestFramework.PinnedPackOf kernel)
-                (GuestApplication.DirectoryWithoutDepsJson dir)
+                (GuestApplication.DirectoryWithoutDepsJson (dir, "Entry.dll"))
 
         use peImage = new MemoryStream (entry)
 

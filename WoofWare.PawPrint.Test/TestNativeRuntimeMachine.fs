@@ -223,7 +223,7 @@ module TestNativeRuntimeMachine =
     /// that holds one, skipping a dir that does not exist and one that holds no CoreLib, as the probe
     /// binds any assembly.
     [<TestCaseSource(nameof orders)>]
-    let ``the CoreLib read ahead is the one the runtime dirs bind``
+    let ``the CoreLib read ahead is the one a reference binds``
         (first : SimulatedUnixFlavour)
         (second : SimulatedUnixFlavour)
         : unit
@@ -232,13 +232,7 @@ module TestNativeRuntimeMachine =
         let empty = Directory.CreateTempSubdirectory "pawprint-native-runtime"
 
         try
-            let dirs =
-                [
-                    Path.Combine (empty.FullName, "absent")
-                    empty.FullName
-                    packDirectory first
-                    packDirectory second
-                ]
+            let dirs = TpaFixtures.ofDirectories [ packDirectory first ; packDirectory second ]
 
             let ahead =
                 AssemblyProbe.tryReadCoreLib loggerFactory dirs
@@ -248,12 +242,8 @@ module TestNativeRuntimeMachine =
             |> shouldEqual (architectureOf first)
 
             let bound =
-                AssemblyProbe.tryReadFromRuntimeDirs
-                    loggerFactory
-                    (NativeRuntimeMachine.ofCoreLib ahead)
-                    dirs
-                    "System.Private.CoreLib"
-                |> Option.defaultWith (fun () -> failwith "the runtime dirs bind no CoreLib")
+                AssemblyProbe.tryRead loggerFactory (NativeRuntimeMachine.ofCoreLib ahead) dirs "System.Private.CoreLib"
+                |> Option.defaultWith (fun () -> failwith "the trusted platform assemblies bind no CoreLib")
 
             ahead.OriginalPath |> shouldEqual bound.OriginalPath
         finally
@@ -315,28 +305,27 @@ module TestNativeRuntimeMachine =
         |> shouldEqual (LanguagePrimitives.EnumOfValue<uint16, Machine> (uint16 native ^^^ osOverride))
 
     [<Test>]
-    let ``startup refuses runtime dirs that bind no CoreLib`` () : unit =
+    let ``startup refuses trusted platform assemblies that bind no CoreLib`` () : unit =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
-        let empty = Directory.CreateTempSubdirectory "pawprint-native-runtime"
+        let missing = "/pawprint/no/such/directory/System.Private.CoreLib.dll"
 
-        try
-            AssemblyProbe.tryReadCoreLib loggerFactory [ empty.FullName ]
+        for assemblies, expected in
+            [
+                TpaFixtures.empty, "name no System.Private.CoreLib"
+                TpaFixtures.withEntry "System.Private.CoreLib" missing TpaFixtures.empty, missing
+            ] do
+            AssemblyProbe.tryReadCoreLib loggerFactory assemblies
             |> Option.isNone
             |> shouldEqual true
-
-            let runtimeDirs = System.Collections.Immutable.ImmutableArray.Create empty.FullName
 
             use peImage =
                 new MemoryStream (Roslyn.compile [ "public static class Program { public static void Main() { } }" ])
 
             let e =
                 Assert.Throws<Exception> (fun () ->
-                    Program.beginStartup loggerFactory (Some "Trivial.cs") peImage (HostConfig.Default runtimeDirs)
+                    Program.beginStartup loggerFactory (Some "Trivial.cs") peImage (HostConfig.Default assemblies)
                     |> ignore<Program.Startup>
                 )
 
-            e.Message |> shouldContainText "no runtime dir holds System.Private.CoreLib.dll"
-            e.Message |> shouldContainText empty.FullName
-        finally
-            empty.Delete true
+            e.Message |> shouldContainText expected

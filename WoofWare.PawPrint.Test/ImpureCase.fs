@@ -72,11 +72,11 @@ module ImpureCase =
             $"%s{name}, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null"
         |> Option.defaultWith (fun () -> failwith $"the guest's dynamic assembly %s{name} is not loaded")
 
-    /// Run `case` under PawPrint with its framework assemblies bound from `dotnetRuntimes`, the
+    /// Run `case` under PawPrint with its framework assemblies bound from `assemblies`, the
     /// first directory holding an assembly's name winning, and on the real runtime too where the
     /// case's `Oracle` compares on this host. The real run binds from the host's own framework
-    /// whatever `dotnetRuntimes` says.
-    let runOn (dotnetRuntimes : ImmutableArray<string>) (case : EndToEndTestCase) : unit =
+    /// whatever `assemblies` says.
+    let runOn (assemblies : TrustedPlatformAssemblies) (case : EndToEndTestCase) : unit =
         // This fixture ends by reading an exit code off the terminating thread's
         // evaluation stack, which a guest that died of an escaping exception never
         // reaches -- so `ExpectsUnhandledException` has no meaning here, and a case
@@ -116,9 +116,9 @@ module ImpureCase =
                     case.FileName
                     (Some case.FileName)
                     peImage
-                    { HostConfig.Default dotnetRuntimes with
+                    { HostConfig.Default assemblies with
                         Guest =
-                            { GuestConfig.Default dotnetRuntimes with
+                            { GuestConfig.Default assemblies with
                                 Kernel = case.KernelConfig
                                 AppContext = case.AppContext
                             }
