@@ -42,6 +42,7 @@
     <Compile Include="SignalFrames.fs" />
     <Compile Include="TestAssemblyReadCache.fs" />
     <Compile Include="TestParseSharing.fs" />
+    <Compile Include="UnopenedFifo.fs" />
     <Compile Include="TestSequencePoints.fs" />
     <Compile Include="TestCustomAttributeBlob.fs" />
     <Compile Include="TestRuntimeCompatibility.fs" />

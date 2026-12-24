@@ -84,18 +84,23 @@ module internal HostAssemblies =
     let private reading (path : string) (read : unit -> 'a) : Result<'a, HostAssembliesError> =
         // Asked of the path before anything opens it: opening a pipe waits for a writer, and a device
         // may have no end. Each says it holds nothing, as an empty file does, and no file read here
-        // can be empty.
-        let holdsNothing =
-            match HostPath.realPath path with
-            | Ok target -> File.Exists target && FileInfo(target).Length = 0L
-            | Error _ -> false
+        // can be empty. A file whose target has no name to ask by is not opened either. Where there is
+        // no file, `read` decides what that means.
+        let target =
+            if HostPath.exists path then
+                HostPath.realPath path |> Result.map Some
+            else
+                Ok None
 
-        if holdsNothing then
-            Error (HostAssembliesError.Unreadable (path, "it is empty, or is not a regular file"))
-        else
+        match target with
+        | Error reason -> Error (HostAssembliesError.Unreadable (path, reason))
+        | Ok target ->
 
         try
-            Ok (read ())
+            match target with
+            | Some target when File.Exists target && FileInfo(target).Length = 0L ->
+                Error (HostAssembliesError.Unreadable (path, "it is empty, or is not a regular file"))
+            | _ -> Ok (read ())
         with e ->
             Error (HostAssembliesError.Unreadable (path, e.Message))
 

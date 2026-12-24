@@ -184,7 +184,10 @@ module TestNoHostReads =
                     pdbFile
                     [
                         "System.IO.Path::GetFullPath"
-                        "System.IO.File::Exists"
+                        "System.IO.FileInfo::.ctor"
+                        "System.IO.FileInfo::get_Length"
+                        "System.IO.FileSystemInfo::get_Exists"
+                        "System.IO.FileSystemInfo::ResolveLinkTarget"
                         "System.IO.File::OpenRead"
                     ]
             yield!

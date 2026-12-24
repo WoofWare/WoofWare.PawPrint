@@ -164,6 +164,18 @@ module PortablePdb =
         | :? NotSupportedException
         | :? PathTooLongException -> None
 
+    /// Whether `path` is a file worth opening for symbols. Opening a named pipe waits for a writer, and
+    /// reading a device may never end; the filesystem says that each has no length, as it does of an
+    /// empty file, which is no PDB either.
+    let private mayHoldSymbols (path : string) : bool =
+        let file = FileInfo path
+
+        // A link has a length of its own, so ask the file at the end of it.
+        match file.ResolveLinkTarget true with
+        | null -> file.Exists && file.Length > 0L
+        | :? FileInfo as target -> target.Exists && target.Length > 0L
+        | _ -> false
+
     /// <summary>
     /// Open this image's portable PDB, if it has one: a PDB embedded in the PE itself, or —
     /// when we know where the image was read from — the side-by-side <c>.pdb</c> beside it.
@@ -205,7 +217,7 @@ module PortablePdb =
         let opener =
             Func<string, Stream> (fun _candidate ->
                 try
-                    if File.Exists wanted then
+                    if mayHoldSymbols wanted then
                         File.OpenRead wanted :> Stream
                     else
                         null

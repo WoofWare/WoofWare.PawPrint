@@ -313,6 +313,50 @@ module TestHostAssemblies =
                 | other -> failwith $"expected Unreadable, got %A{other}"
             )
 
+    /// A link's target can have a name the App cannot ask about: here, a path longer than `realpath`
+    /// gives, which can still be opened through links along the way. What the App cannot tell is a
+    /// regular file, it does not open.
+    [<Test>]
+    let ``A deps.json whose target cannot be named is refused`` () : unit =
+        withLaunch
+            ""
+            (fun launch ->
+                let deps = Path.ChangeExtension (launch.Application, ".deps.json")
+
+                // Each layer is a directory 449 characters below the last, and a short link to it. Both
+                // platforms refuse a path of more than 4096 characters, and macOS one that passes 1024
+                // while a link in it is followed.
+                let segments = List.init 3 (fun i -> String.replicate 149 (string<int> i))
+                let below = String.concat "/" segments
+
+                let layers =
+                    ((launch.Elsewhere, []), [ 1..10 ])
+                    ||> List.fold (fun (directory, made) _ ->
+                        Directory.CreateDirectory (Path.Combine (directory, below))
+                        |> ignore<DirectoryInfo>
+
+                        let link = Path.Combine (directory, "l")
+                        File.CreateSymbolicLink (link, below) |> ignore<FileSystemInfo>
+                        link, directory :: made
+                    )
+
+                let deepest, made = layers
+
+                try
+                    let target = Path.Combine (deepest, "target.json")
+                    File.Move (deps, target)
+                    File.CreateSymbolicLink (deps, target) |> ignore<FileSystemInfo>
+                    File.ReadAllText deps |> shouldEqual (depsJson [] None)
+
+                    match resolve [] launch with
+                    | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual deps
+                    | other -> failwith $"expected Unreadable, got %A{other}"
+                finally
+                    // From the deepest up, since the paths from the top are too long to delete by.
+                    for directory in made do
+                        Directory.Delete (Path.Combine (directory, segments.[0]), true)
+            )
+
     /// The frameworks are resolved in this process's environment.
     [<Test>]
     let ``Variables that choose frameworks must be as this process has them`` () : unit =
@@ -415,6 +459,26 @@ module TestHostAssemblies =
                         |> Map.forall (fun _ path -> Path.GetDirectoryName path = directory)
                         |> shouldEqual true
                 )
+
+    /// The CoreLib is read to say what the runtime is, which its symbols have no part in.
+    [<Test>]
+    let ``A named pipe where CoreLib's symbols would be does not stop an application resolving`` () : unit =
+        let pack =
+            FrameworkUnderTest.requireFrameworkPackDirectory WoofWare.PosixKernel.SimulatedUnixFlavour.Linux
+
+        withLaunch
+            ""
+            (fun launch ->
+                let directory = Path.GetDirectoryName launch.Application
+                containPack pack "libcoreclr.so" launch
+                File.WriteAllBytes (Path.Combine (directory, "libcoreclr.so"), [||])
+
+                let pipe = Path.Combine (directory, "System.Private.CoreLib.pdb")
+
+                match UnopenedFifo.during pipe (fun () -> resolve [] launch) with
+                | Error e -> failwith (HostAssemblies.describe e)
+                | Ok _ -> ()
+            )
 
     /// Text, an empty file, an image that holds no metadata, and one whose entry point is native code,
     /// each of which is refused by a different exception as it is read.
@@ -688,6 +752,13 @@ module TestHostAssemblies =
                 match resolveThrough muxer [] launch with
                 | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual config
                 | other -> failwith $"expected Unreadable, got %A{other}"
+
+                // A framework need have no runtimeconfig.
+                File.Delete config
+
+                match resolveThrough muxer [] launch with
+                | Error e -> failwith (HostAssemblies.describe e)
+                | Ok _ -> ()
 
                 // A build for one distribution, whose host prefers that distribution's assets.
                 File.WriteAllText (config, """{"runtimeOptions":{}}""")

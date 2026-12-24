@@ -357,6 +357,43 @@ module TestSequencePoints =
         assy.Methods.Count |> shouldBeGreaterThan 0
         shouldHaveReportedUnusableSymbols logs
 
+    /// Whatever stands where the PDB would be, reading the assembly finishes.
+    [<Test>]
+    let ``a named pipe where the pdb would be is not opened`` () : unit =
+        let image, _ = Roslyn.compileWithSidecarSymbols [ source ]
+
+        let check (dll : string) (pipe : string) : unit =
+            let assy = UnopenedFifo.during pipe (fun () -> readFile dll)
+            assy.SequencePoints.Count |> shouldEqual 0
+            assy.Methods.Count |> shouldBeGreaterThan 0
+
+        let direct = writeTempAssembly image None
+        check direct (Path.ChangeExtension (direct, ".pdb"))
+
+        let linked = writeTempAssembly image None
+        let pipe = Path.Combine (nonNull (Path.GetDirectoryName linked), "pipe")
+        let link = pipe + "-link"
+        File.CreateSymbolicLink (link, "pipe") |> ignore<FileSystemInfo>
+
+        File.CreateSymbolicLink (Path.ChangeExtension (linked, ".pdb"), link)
+        |> ignore<FileSystemInfo>
+
+        check linked pipe
+
+    [<Test>]
+    let ``a pdb behind links supplies sequence points`` () : unit =
+        let image, pdb = Roslyn.compileWithSidecarSymbols [ source ]
+        let dll = writeTempAssembly image None
+        let real = Path.Combine (nonNull (Path.GetDirectoryName dll), "real")
+        let link = real + "-link"
+        File.WriteAllBytes (real, pdb)
+        File.CreateSymbolicLink (link, "real") |> ignore<FileSystemInfo>
+
+        File.CreateSymbolicLink (Path.ChangeExtension (dll, ".pdb"), link)
+        |> ignore<FileSystemInfo>
+
+        (readFile dll).SequencePoints.Count |> shouldBeGreaterThan 0
+
     /// Files that hold one image share its parse, but each is told of damage to the symbols in it. The
     /// damage here is to the signature at the front of the embedded blob, so that it fails as it is
     /// opened.
