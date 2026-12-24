@@ -408,7 +408,7 @@ module IlMachineThreadState =
 
     let initial
         (lf : ILoggerFactory)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (dotnetRuntimeDirs : AssemblySource)
         (native : NativeRuntimeMachine)
         (entryAssembly : DumpedAssembly)
         : IlMachineState

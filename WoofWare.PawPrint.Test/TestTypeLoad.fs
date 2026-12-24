@@ -143,12 +143,12 @@ public struct ThingStruct { }
         |> Seq.exactlyOne
         |> fun ty -> ty.TypeDefHandle
 
-    /// `body` over the client read from `client`, the directories the loader looks for assemblies in,
-    /// where the provider is but not loaded, and the assemblies loaded so far: CoreLib and the client.
+    /// `body` over the client read from `client`, the assemblies the loader can load, among which the
+    /// provider is but not loaded, and the assemblies loaded so far: CoreLib and the client.
     let private overClient<'a>
         (corelib : DumpedAssembly)
         (client : byte[])
-        (body : DumpedAssembly -> string list -> LoadedAssemblies -> 'a)
+        (body : DumpedAssembly -> TrustedPlatformAssemblies -> LoadedAssemblies -> 'a)
         : 'a
         =
         let _, loggerFactory = LoggerFactory.makeTest ()
@@ -160,7 +160,7 @@ public struct ThingStruct { }
 
         try
             File.WriteAllBytes (Path.Combine (directory.FullName, "Provider.dll"), incompleteProvider.Value)
-            let dirs = Seq.append [ directory.FullName ] HostImage.runtimeDirs |> List.ofSeq
+            let dirs = TpaFixtures.withDirectory directory.FullName HostImage.assemblies
 
             body
                 client

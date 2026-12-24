@@ -34,7 +34,7 @@ module TestUnmodelledBinding =
         match
             TypeResolution.resolveTypeFromRef
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.Analysed
                 target
                 ImmutableArray.Empty
@@ -51,7 +51,7 @@ module TestUnmodelledBinding =
         match
             TypeResolution.resolveTypeFromRef
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.Analysed
                 f.Analysed.TypeRefs.[f.Shapes.Absent]
                 ImmutableArray.Empty
@@ -64,7 +64,7 @@ module TestUnmodelledBinding =
         match
             TypeResolution.resolveTypeFromRef
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.Analysed
                 f.Analysed.TypeRefs.[f.Shapes.Unbound]
                 ImmutableArray.Empty
@@ -80,7 +80,7 @@ module TestUnmodelledBinding =
         match
             TypeResolution.tryResolveTypeFromExport
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.Analysed
                 f.Analysed.ExportedTypes.[f.Shapes.FileExport]
                 ImmutableArray.Empty
@@ -97,7 +97,7 @@ module TestUnmodelledBinding =
         match
             MemberReferenceParent.resolve
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.BaseClassTypes
                 f.Assemblies
                 f.Analysed
@@ -114,7 +114,7 @@ module TestUnmodelledBinding =
         let resolve (reference : MemberReferenceHandle) =
             FieldReferenceResolution.resolve
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.BaseClassTypes
                 f.Assemblies
                 f.Analysed
@@ -149,7 +149,7 @@ module TestUnmodelledBinding =
             match
                 TypeResolution.resolveTypeFromDefn
                     f.LoggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     f.BaseClassTypes
                     instantiation
                     ImmutableArray.Empty
@@ -170,7 +170,7 @@ module TestUnmodelledBinding =
         match
             TypeResolution.resolveTypeFromDefn
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.BaseClassTypes
                 (TypeDefn.FromDefinition (derived.Identity, SignatureTypeKind.Class))
                 ImmutableArray.Empty

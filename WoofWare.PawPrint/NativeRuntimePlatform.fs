@@ -8,28 +8,27 @@ open WoofWare.PosixKernel
 [<RequireQualifiedAccess>]
 module NativeRuntimePlatform =
     /// <summary>
-    /// The native runtime of a run binding along <paramref name="dotnetRuntimeDirs"/>: the one the
+    /// The native runtime of a run binding from <paramref name="assemblies"/>: the one the
     /// CoreLib they bind names (<see cref="AssemblyProbe.tryReadCoreLib"/>,
     /// <see cref="NativeRuntimeMachine.ofCoreLib"/>). Raises <c>UnsupportedRuntimeException</c> if
     /// that CoreLib's <c>AssemblyVersion</c> major is not in <c>EmulatedRuntime.supported</c>, and
-    /// fails if no dir holds a CoreLib or the CoreLib names no native runtime.
+    /// fails if they name no CoreLib that is there, or if the CoreLib names no native runtime.
     /// </summary>
-    let ofRuntimeDirs
-        (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
-        : NativeRuntimeMachine
-        =
-        match AssemblyProbe.tryReadCoreLib loggerFactory dotnetRuntimeDirs with
+    let ofAssemblies (loggerFactory : ILoggerFactory) (assemblies : AssemblySource) : NativeRuntimeMachine =
+        match AssemblyProbe.tryReadCoreLib loggerFactory assemblies with
         | None ->
-            let dirs = dotnetRuntimeDirs |> String.concat " ; "
+            let named =
+                match TrustedPlatformAssemblies.tryFindIgnoringCase "System.Private.CoreLib" assemblies with
+                | Some (_, path) -> $"name %s{path} for System.Private.CoreLib, which is not there"
+                | None -> "name no System.Private.CoreLib"
 
             failwith
-                $"no runtime dir holds System.Private.CoreLib.dll (runtime dirs: %s{dirs}), so PawPrint cannot tell which native runtime executes the run"
+                $"the trusted platform assemblies %s{named}, so PawPrint cannot tell which native runtime executes the run"
         | Some corelib ->
             // A CoreLib of an unsupported runtime may describe its native runtime in a way this
             // one does not, so its major is the reason to give.
             match EmulatedRuntime.classify corelib with
-            | Error unsupported -> raise (UnsupportedRuntimeException (unsupported, dotnetRuntimeDirs))
+            | Error unsupported -> raise (UnsupportedRuntimeException unsupported)
             | Ok _ -> NativeRuntimeMachine.ofCoreLib corelib
 
     /// <summary>

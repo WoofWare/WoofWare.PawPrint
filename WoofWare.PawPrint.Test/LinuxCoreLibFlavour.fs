@@ -1,7 +1,6 @@
 namespace WoofWare.PawPrint.Test
 
 open System
-open System.Collections.Immutable
 open System.IO
 open NUnit.Framework
 open WoofWare.PawPrint
@@ -15,23 +14,33 @@ module LinuxCoreLibFlavour =
     let corelibPath (frameworkDir : string) : string =
         Path.Combine (frameworkDir, "System.Private.CoreLib.dll")
 
-    /// Runtime dirs with the pinned linux-x64 framework first: `FrameworkUnderTest.assembliesFor`
-    /// of an image in memory on the linux-x64 platform's pinned pack. Assembly binding takes the
-    /// first directory that has a `<simple name>.dll`, so every framework assembly resolves from
-    /// the pack; the framework under test's dirs stay on the list only to bind anything the pack
-    /// does not carry. Fails unless `frameworkDir` is that pack, as
-    /// `FrameworkUnderTest.requireLinuxFrameworkDirectory` names it.
-    let runtimeDirsPreferringLinux (frameworkDir : string) : ImmutableArray<string> =
-        let dirs =
-            FrameworkUnderTest.assembliesFor
-                (GuestFramework.PinnedPackOf SimulatedUnixPlatform.linuxX64)
-                GuestApplication.InMemory
-
-        if dirs.IsEmpty || dirs.[0] <> frameworkDir then
+    /// `assemblies`, failing unless its CoreLib is the one in `frameworkDir`.
+    let private requireCoreLibIn
+        (frameworkDir : string)
+        (assemblies : TrustedPlatformAssemblies)
+        : TrustedPlatformAssemblies
+        =
+        match TrustedPlatformAssemblies.tryFindIgnoringCase "System.Private.CoreLib" assemblies with
+        | Some (_, path) when path = corelibPath frameworkDir -> assemblies
+        | found ->
             failwith
-                $"The linux-x64 runtime dirs must start with the pinned linux-x64 framework %s{frameworkDir}, but they are %A{List.ofSeq dirs}."
+                $"The linux-x64 guests must bind the CoreLib of the pinned linux-x64 framework %s{frameworkDir}, but would bind %A{found}."
 
-        dirs
+    /// The assemblies of an image in memory on the linux-x64 platform's pinned pack
+    /// (`FrameworkUnderTest.assembliesFor`). Fails unless `frameworkDir` is that pack, as
+    /// `FrameworkUnderTest.requireLinuxFrameworkDirectory` names it.
+    let linuxAssemblies (frameworkDir : string) : TrustedPlatformAssemblies =
+        FrameworkUnderTest.assembliesFor
+            (GuestFramework.PinnedPackOf SimulatedUnixPlatform.linuxX64)
+            GuestApplication.InMemory
+        |> requireCoreLibIn frameworkDir
+
+    /// `linuxAssemblies` with the shared ASP.NET Core as well, for a guest whose oracle runs it on that.
+    let linuxAssembliesWithAspNetCore (frameworkDir : string) : TrustedPlatformAssemblies =
+        FrameworkUnderTest.assembliesWithAspNetCoreFor
+            (GuestFramework.PinnedPackOf SimulatedUnixPlatform.linuxX64)
+            GuestApplication.InMemory
+        |> requireCoreLibIn frameworkDir
 
     /// As `runOnLinuxFramework`, on the default kernel as `configure` changes it.
     let runOnLinuxFrameworkWith
@@ -46,7 +55,7 @@ module LinuxCoreLibFlavour =
         use _loggerFactoryResource = loggerFactory
         use peImage = new MemoryStream (image)
 
-        let host = HostConfig.Default (runtimeDirsPreferringLinux frameworkDir)
+        let host = HostConfig.Default (linuxAssemblies frameworkDir)
 
         let host =
             { host with

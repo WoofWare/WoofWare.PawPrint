@@ -11,7 +11,7 @@ open System.Text.Json
 /// Compare two with `DepsVersion.compare`, never structurally: `Empty` is below every parsed
 /// version, and a missing component is below zero.
 [<RequireQualifiedAccess ; NoComparison>]
-type internal DepsVersion =
+type DepsVersion =
     /// No version, or one which `version_t::parse` does not accept. The host stores
     /// `-1.-1.-1.-1`.
     | Empty
@@ -21,14 +21,14 @@ type internal DepsVersion =
 
 /// Which of a `deps.json` asset lists an entry came from.
 [<RequireQualifiedAccess>]
-type internal DepsAssetType =
+type DepsAssetType =
     | Runtime
     | Resources
     | Native
 
 /// A `libraries` entry's `type`, as far as `hostpolicy` distinguishes it.
 [<RequireQualifiedAccess>]
-type internal DepsLibraryType =
+type DepsLibraryType =
     /// `runtimepack`, in any ASCII casing.
     | RuntimePack
     /// Any other type, as written.
@@ -36,7 +36,7 @@ type internal DepsLibraryType =
 
 /// How the host reads a `deps.json`.
 [<RequireQualifiedAccess>]
-type internal DepsJsonMode =
+type DepsJsonMode =
     /// Reads `runtimeTargets` as well as `targets`. A library's RID-specific assets of one type,
     /// for the first of `rids` that has any, replace its other assets of that type. The host
     /// reads the application's file this way unless the application is self-contained, and
@@ -48,7 +48,7 @@ type internal DepsJsonMode =
 
 /// One asset of a `deps.json`, as the host's `deps_entry_t` holds it.
 [<NoComparison>]
-type internal DepsEntry =
+type DepsEntry =
     {
         /// The `libraries` key up to its first `/`, or the whole key if it has none.
         LibraryName : string
@@ -72,7 +72,7 @@ type internal DepsEntry =
 
 /// What the host reads from one `deps.json`.
 [<NoComparison>]
-type internal DepsManifest =
+type DepsManifest =
     {
         /// The entries, in the host's order: each `libraries` member in order, and within one
         /// library its runtime, then resources, then native assets, each in the order of the
@@ -87,13 +87,13 @@ type internal DepsManifest =
 
 /// One step into a JSON value, for naming where a `deps.json` was refused.
 [<RequireQualifiedAccess>]
-type internal DepsJsonPathSegment =
+type DepsJsonPathSegment =
     | Member of name : string
     | Element of index : int
 
 /// The kind of JSON value which the host requires at a place it reads without checking.
 [<RequireQualifiedAccess>]
-type internal DepsJsonKind =
+type DepsJsonKind =
     | Object
     | String
     | Bool
@@ -101,7 +101,7 @@ type internal DepsJsonKind =
 
 /// Why `DepsJson.parse` refused a `deps.json`. Each path runs from the document's root.
 [<RequireQualifiedAccess>]
-type internal DepsJsonError =
+type DepsJsonError =
     /// The bytes after any UTF-8 byte order mark are not valid UTF-8.
     | InvalidUtf8
     /// System.Text.Json does not read the document as one strict JSON value: for instance it
@@ -126,7 +126,7 @@ type internal DepsJsonError =
     | VersionComponentOutOfRange of path : DepsJsonPathSegment list * text : string
 
 [<RequireQualifiedAccess>]
-module internal DepsVersion =
+module DepsVersion =
 
     /// The host's four `int` fields, `-1` for each one not read.
     let private fields (v : DepsVersion) : int * int * int * int =
@@ -255,7 +255,7 @@ module private HostStrings =
             path + "/" + component'
 
 [<RequireQualifiedAccess>]
-module internal DepsEntry =
+module DepsEntry =
 
     /// Whether the host treats the entry as a placeholder, which adds nothing to the TPA.
     let isPlaceholder (entry : DepsEntry) : bool =
@@ -288,7 +288,7 @@ module internal DepsEntry =
             | DepsAssetType.Native -> fileName
 
 [<RequireQualifiedAccess>]
-module internal DepsManifest =
+module DepsManifest =
 
     /// `deps_json_t::has_package`: whether the manifest has the package `name/version`. A
     /// framework's entry is found in that framework's directory only if the framework's own
@@ -297,7 +297,7 @@ module internal DepsManifest =
         manifest.Packages.Contains (name + "/" + version)
 
 [<RequireQualifiedAccess>]
-module internal DepsJson =
+module DepsJson =
 
     type private Path = DepsJsonPathSegment list
 

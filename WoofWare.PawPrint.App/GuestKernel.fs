@@ -1,6 +1,5 @@
 namespace WoofWare.PawPrint
 
-open System.Collections.Immutable
 open Microsoft.Extensions.Logging
 
 /// The kernel the App boots a guest on.
@@ -8,7 +7,7 @@ open Microsoft.Extensions.Logging
 module internal GuestKernel =
     /// <summary>
     /// <c>KernelConfig.Default</c> with <paramref name="environment"/>, on the platform the native
-    /// runtime of a run binding along <paramref name="dotnetRuntimeDirs"/> runs on
+    /// runtime of a run binding from <paramref name="assemblies"/> runs on
     /// (<c>NativeRuntimePlatform.platform</c>), or an error naming that runtime if it runs on no
     /// platform the emulated kernel provides. A CoreLib is compiled for one native runtime, and a
     /// native runtime for one OS and architecture, so no real process runs the guest's CoreLib on
@@ -21,13 +20,13 @@ module internal GuestKernel =
     /// this machine's clock, so a run recorded here replays identically elsewhere, and at the same
     /// times.
     /// </remarks>
-    let forRuntimeDirs
+    let forAssemblies
         (loggerFactory : ILoggerFactory)
         (environment : string list)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (assemblies : TrustedPlatformAssemblies)
         : Result<KernelConfig, string>
         =
-        let native = NativeRuntimePlatform.ofRuntimeDirs loggerFactory dotnetRuntimeDirs
+        let native = NativeRuntimePlatform.ofAssemblies loggerFactory assemblies
 
         NativeRuntimePlatform.platform native
         |> Result.map (fun platform ->

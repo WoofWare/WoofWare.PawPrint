@@ -117,7 +117,7 @@ module TestNativeRuntimePlatform =
                 .SetArgDisplayNames ("osx-arm64 pack")
         ]
 
-    /// The App boots a guest whose runtime dirs bind a pinned pack's CoreLib on that pack's
+    /// The App boots a guest that binds a pinned pack's CoreLib on that pack's
     /// platform, keeping the host's environment.
     [<TestCaseSource(nameof packPlatforms)>]
     let ``the App boots the platform of the CoreLib the guest binds``
@@ -127,14 +127,14 @@ module TestNativeRuntimePlatform =
         =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
 
-        let dirs =
-            ImmutableArray.Create (
-                FrameworkUnderTest.requireFrameworkPackDirectoryOf flavour (FrameworkUnderTest.runtime ())
-            )
+        FrameworkUnderTest.requireFrameworkPackDirectory flavour |> ignore<string>
+
+        let assemblies =
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
 
         let environment = [ "PAWPRINT_PROBE=1" ]
 
-        match GuestKernel.forRuntimeDirs loggerFactory environment dirs with
+        match GuestKernel.forAssemblies loggerFactory environment assemblies with
         | Error message -> failwith message
         | Ok config ->
             config.UnixPlatform |> shouldEqual platform

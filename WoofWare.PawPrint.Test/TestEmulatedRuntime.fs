@@ -28,17 +28,16 @@ public static class Program
 }
 """
 
-    /// The CoreLib PawPrint binds when it begins starting a trivial guest along `runtimeDirs`.
-    /// No guest code runs, so `runtimeDirs` need not be the pinned pack of the default kernel's
-    /// flavour.
-    let private resolvedCoreLib (runtimeDirs : ImmutableArray<string>) : DumpedAssembly =
+    /// The CoreLib PawPrint binds when it begins starting a trivial guest on `assemblies`. No guest
+    /// code runs, so they need not be the pinned pack of the default kernel's flavour.
+    let private resolvedCoreLib (assemblies : TrustedPlatformAssemblies) : DumpedAssembly =
         let image = Roslyn.compile [ trivialGuest ]
         let _, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
         use peImage = new MemoryStream (image)
 
         let startup =
-            Program.beginStartup loggerFactory (Some "TrivialGuest.cs") peImage (HostConfig.Default runtimeDirs)
+            Program.beginStartup loggerFactory (Some "TrivialGuest.cs") peImage (HostConfig.Default assemblies)
 
         FrameworkUnderTest.loadedCoreLib startup.State
 
@@ -112,8 +111,7 @@ public static class Program
     let ``The pinned linux-x64 CoreLib is the build EmulatedRuntime pins for the runtime under test`` () =
         let frameworkDir = FrameworkUnderTest.requireLinuxFrameworkDirectory ()
 
-        let corelib =
-            resolvedCoreLib (LinuxCoreLibFlavour.runtimeDirsPreferringLinux frameworkDir)
+        let corelib = resolvedCoreLib (LinuxCoreLibFlavour.linuxAssemblies frameworkDir)
 
         // Otherwise this would silently re-check the host's CoreLib.
         corelib.OriginalPath
@@ -179,8 +177,9 @@ public static class Program
         try
             let stub = StubCoreLib.write major dir
 
-            let runtimeDirs =
-                FrameworkUnderTest.assembliesFor GuestFramework.Located (GuestApplication.DirectoryWithoutDepsJson dir)
+            let assemblies =
+                FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                |> TpaFixtures.withEntry "System.Private.CoreLib" stub
 
             let image = Roslyn.compile [ trivialGuest ]
             let _, loggerFactory = LoggerFactory.makeTest ()
@@ -189,7 +188,7 @@ public static class Program
 
             let refusal =
                 try
-                    Program.beginStartup loggerFactory (Some "TrivialGuest.cs") peImage (HostConfig.Default runtimeDirs)
+                    Program.beginStartup loggerFactory (Some "TrivialGuest.cs") peImage (HostConfig.Default assemblies)
                     |> ignore<Program.Startup>
 
                     None
@@ -201,7 +200,6 @@ public static class Program
             | Some refusal ->
                 refusal.Unsupported.FoundMajor |> shouldEqual (int major)
                 refusal.Unsupported.CoreLibPath |> shouldEqual (Some stub)
-                refusal.DotnetRuntimeDirs |> shouldEqual runtimeDirs
                 refusal.Message |> shouldContainText $"is .NET major %d{major}"
 
                 refusal.Message

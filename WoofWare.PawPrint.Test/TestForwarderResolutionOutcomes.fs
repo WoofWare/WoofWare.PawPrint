@@ -115,7 +115,7 @@ public class Stranger
     /// step that fails in the `NotPresent` layout.
     let private withLayout
         (layout : LibLayout)
-        (body : ILoggerFactory -> string list -> DumpedAssembly -> ExportedType -> LoadedAssemblies -> 'a)
+        (body : ILoggerFactory -> TrustedPlatformAssemblies -> DumpedAssembly -> ExportedType -> LoadedAssemblies -> 'a)
         : 'a
         =
         let _, loggerFactory = LoggerFactory.makeTest ()
@@ -189,7 +189,7 @@ public class Stranger
 
             body
                 loggerFactory
-                [ tempDir ; runtimeDir ]
+                (TpaFixtures.ofDirectories [ tempDir ; runtimeDir ])
                 facade
                 exported
                 (LoadedAssemblies.ofAssemblies HostImage.nativeRuntime [ facade ])
@@ -333,5 +333,5 @@ public class Stranger
             message |> shouldContainText "does not arrive"
             message |> shouldContainText "is not declared in"
         else
-            message |> shouldContainText "Could not find a readable DLL"
+            message |> shouldContainText "name no readable file"
             message |> shouldContainText libName

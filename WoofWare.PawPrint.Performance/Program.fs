@@ -268,12 +268,11 @@ public static class Program
 
 [<RequireQualifiedAccess>]
 module private Harness =
-    /// Names this assembly, whose location `DotnetRuntime.SelectForDll` needs to pick the shared
-    /// framework the guests resolve against.
+    /// Names this assembly, on whose frameworks the guests run.
     type private Marker = class end
 
     /// Interpret `image` to completion and return the guest's latched exit code.
-    let runPawPrint (sourceName : string) (image : byte array) (dotnetRuntimeDirs : ImmutableArray<string>) : int =
+    let runPawPrint (sourceName : string) (image : byte array) (assemblies : TrustedPlatformAssemblies) : int =
         use peImage = new MemoryStream (image)
 
         match
@@ -281,7 +280,7 @@ module private Harness =
                 NullLoggerFactory.Instance
                 (Some sourceName)
                 peImage
-                (HostConfig.Default dotnetRuntimeDirs)
+                (HostConfig.Default assemblies)
         with
         | RunEnd.Ended (RunOutcome.NormalExit (terminalState, _, _))
         | RunEnd.Ended (RunOutcome.ProcessExit (terminalState, _, _)) -> terminalState.LatchedExitCode
@@ -298,7 +297,7 @@ module private Harness =
 
     /// Compile `source`, establish the expected exit code on real .NET, and check PawPrint agrees
     /// before any timing is taken.
-    let setUp (sourceName : string) (source : string) : byte array * int * ImmutableArray<string> =
+    let setUp (sourceName : string) (source : string) : byte array * int * TrustedPlatformAssemblies =
         let image = Roslyn.compile [ source ]
 
         let expectedExitCode =
@@ -307,16 +306,21 @@ module private Harness =
             | RealRuntimeResult.UnhandledException exn ->
                 failwith $"Real runtime threw unexpectedly while establishing perf baseline oracle: %O{exn}"
 
-        let dotnetRuntimeDirs =
-            DotnetRuntime.SelectForDll (typeof<Marker>.Assembly.Location)
-            |> ImmutableArray.CreateRange
+        let frameworks =
+            DotnetRuntime.ResolveFrameworksForDll (typeof<Marker>.Assembly.Location)
+            |> List.ofSeq
 
-        let actualExitCode = runPawPrint sourceName image dotnetRuntimeDirs
+        let assemblies =
+            match HostAssemblies.resolveOn HostAssemblies.noSettings frameworks None with
+            | Ok resolved -> resolved.Resolution.Tpa
+            | Error e -> failwith $"The guests' assemblies cannot be found: %s{HostAssemblies.describe e}"
+
+        let actualExitCode = runPawPrint sourceName image assemblies
 
         if actualExitCode <> expectedExitCode then
             failwith $"PawPrint returned %d{actualExitCode}, but real runtime returned %d{expectedExitCode}"
 
-        image, expectedExitCode, dotnetRuntimeDirs
+        image, expectedExitCode, assemblies
 
 [<MemoryDiagnoser>]
 type StackHeavyProgramBenchmarks () =
@@ -324,23 +328,23 @@ type StackHeavyProgramBenchmarks () =
 
     let mutable image : byte array = Array.empty
     let mutable expectedExitCode : int = 0
-    let mutable dotnetRuntimeDirs : ImmutableArray<string> = ImmutableArray.Empty
+    let mutable assemblies : TrustedPlatformAssemblies option = None
 
     [<Params(4096)>]
     member val GuestIterations : int = 4096 with get, set
 
     [<GlobalSetup>]
     member this.GlobalSetup () : unit =
-        let img, expected, dirs =
+        let img, expected, trusted =
             Harness.setUp sourceName (GuestPrograms.stackHeavy this.GuestIterations)
 
         image <- img
         expectedExitCode <- expected
-        dotnetRuntimeDirs <- dirs
+        assemblies <- Some trusted
 
     [<Benchmark(Description = "Run stack-heavy guest program")>]
     member _.RunStackHeavyGuestProgram () : int =
-        let actualExitCode = Harness.runPawPrint sourceName image dotnetRuntimeDirs
+        let actualExitCode = Harness.runPawPrint sourceName image assemblies.Value
 
         if actualExitCode <> expectedExitCode then
             failwith $"PawPrint returned %d{actualExitCode}, but real runtime returned %d{expectedExitCode}"
@@ -356,23 +360,23 @@ type ReferenceArgProgramBenchmarks () =
 
     let mutable image : byte array = Array.empty
     let mutable expectedExitCode : int = 0
-    let mutable dotnetRuntimeDirs : ImmutableArray<string> = ImmutableArray.Empty
+    let mutable assemblies : TrustedPlatformAssemblies option = None
 
     [<Params(4096)>]
     member val GuestIterations : int = 4096 with get, set
 
     [<GlobalSetup>]
     member this.GlobalSetup () : unit =
-        let img, expected, dirs =
+        let img, expected, trusted =
             Harness.setUp sourceName (GuestPrograms.referenceArgHeavy this.GuestIterations)
 
         image <- img
         expectedExitCode <- expected
-        dotnetRuntimeDirs <- dirs
+        assemblies <- Some trusted
 
     [<Benchmark(Description = "Run reference-argument-heavy guest program")>]
     member _.RunReferenceArgGuestProgram () : int =
-        let actualExitCode = Harness.runPawPrint sourceName image dotnetRuntimeDirs
+        let actualExitCode = Harness.runPawPrint sourceName image assemblies.Value
 
         if actualExitCode <> expectedExitCode then
             failwith $"PawPrint returned %d{actualExitCode}, but real runtime returned %d{expectedExitCode}"
@@ -388,23 +392,23 @@ type VirtualDispatchProgramBenchmarks () =
 
     let mutable image : byte array = Array.empty
     let mutable expectedExitCode : int = 0
-    let mutable dotnetRuntimeDirs : ImmutableArray<string> = ImmutableArray.Empty
+    let mutable assemblies : TrustedPlatformAssemblies option = None
 
     [<Params(4096)>]
     member val GuestIterations : int = 4096 with get, set
 
     [<GlobalSetup>]
     member this.GlobalSetup () : unit =
-        let img, expected, dirs =
+        let img, expected, trusted =
             Harness.setUp sourceName (GuestPrograms.virtualDispatchHeavy this.GuestIterations)
 
         image <- img
         expectedExitCode <- expected
-        dotnetRuntimeDirs <- dirs
+        assemblies <- Some trusted
 
     [<Benchmark(Description = "Run virtual-dispatch-heavy guest program")>]
     member _.RunVirtualDispatchGuestProgram () : int =
-        let actualExitCode = Harness.runPawPrint sourceName image dotnetRuntimeDirs
+        let actualExitCode = Harness.runPawPrint sourceName image assemblies.Value
 
         if actualExitCode <> expectedExitCode then
             failwith $"PawPrint returned %d{actualExitCode}, but real runtime returned %d{expectedExitCode}"

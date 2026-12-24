@@ -660,7 +660,7 @@ type EscapeAnalysisState =
     private
         {
             LoggerFactory : ILoggerFactory
-            RuntimeDirs : string list
+            RuntimeDirs : AssemblySource
             /// The architecture the JIT compiles for, and the CPU it compiles for: what a capability
             /// query answers, and whether a hardware instruction is emitted or throws.
             Target : JitTarget
@@ -877,7 +877,7 @@ module EscapeAnalysis =
 
         {
             LoggerFactory = loggerFactory
-            RuntimeDirs = List.ofSeq runtimeDirs
+            RuntimeDirs = runtimeDirs
             Target = target
             Profile = profile
             Runtime = runtime

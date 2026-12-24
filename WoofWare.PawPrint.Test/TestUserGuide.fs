@@ -56,7 +56,7 @@ class Guest
         let ending, log =
             UserGuideGuest.withDll
                 source
-                (fun dll -> UserGuide.runGuest (UserGuideGuest.runtimeDirs platform) dll [ "one" ; "two" ])
+                (fun dll -> UserGuide.runGuest (UserGuideGuest.assemblies platform) dll [ "one" ; "two" ])
 
         written FileDescriptorRole.StandardOutput log |> shouldEqual "one,two\n"
 
@@ -94,7 +94,7 @@ class Guest
         let ending, log =
             UserGuideGuest.withDll
                 source
-                (fun dll -> UserGuide.runGuest (UserGuideGuest.runtimeDirs SimulatedUnixPlatform.linuxX64) dll [])
+                (fun dll -> UserGuide.runGuest (UserGuideGuest.assemblies SimulatedUnixPlatform.linuxX64) dll [])
 
         match ending with
         | Ok exitCode -> failwith $"the guest threw, but runGuest returned the exit code %d{exitCode}"
@@ -124,7 +124,7 @@ class Guest
         let ending, log =
             UserGuideGuest.withDll
                 source
-                (fun dll -> UserGuide.runGuest (UserGuideGuest.runtimeDirs SimulatedUnixPlatform.linuxX64) dll [])
+                (fun dll -> UserGuide.runGuest (UserGuideGuest.assemblies SimulatedUnixPlatform.linuxX64) dll [])
 
         match ending with
         | Ok exitCode -> failwith $"the guest deadlocked, but runGuest returned the exit code %d{exitCode}"
@@ -141,12 +141,12 @@ class Guest
         : unit
         =
         let guestConfig =
-            UserGuide.guestConfig NullLoggerFactory.Instance (UserGuideGuest.runtimeDirs platform) []
+            UserGuide.guestConfig NullLoggerFactory.Instance (UserGuideGuest.assemblies platform) []
 
         guestConfig.Kernel.UnixPlatform |> shouldEqual platform
 
     [<Test>]
-    let ``findRuntimeDirs finds the installed framework a program names`` () : unit =
+    let ``findAssemblies finds the installed framework a program names`` () : unit =
         UserGuideGuest.withDll
             "class Guest { static void Main() { } }"
             (fun dll ->
@@ -160,12 +160,10 @@ class Guest
                     } }"""
                 )
 
-                let coreLib =
-                    UserGuide.findRuntimeDirs dll
-                    |> Seq.map (fun directory -> Path.Combine (directory, "System.Private.CoreLib.dll"))
-                    |> Seq.find File.Exists
+                let assemblies = UserGuide.findAssemblies dll |> TrustedPlatformAssemblies.toMap
+                Path.GetFileName assemblies.["Guest"] |> shouldEqual "Guest.dll"
 
-                FrameworkUnderTest.resolveLinks coreLib
+                FrameworkUnderTest.resolveLinks assemblies.["System.Private.CoreLib"]
                 |> shouldEqual (FrameworkUnderTest.resolveLinks (FrameworkUnderTest.coreLibPath ()))
             )
 

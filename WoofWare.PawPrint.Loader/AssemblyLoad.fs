@@ -16,7 +16,7 @@ type AssemblyLoadFailure =
     override this.ToString () : string =
         match this with
         | AssemblyLoadFailure.NoSuchAssembly reference ->
-            $"Could not find a readable DLL in any runtime dir with name %s{reference.Name.Name}.dll"
+            $"The trusted platform assemblies name no readable file for %s{reference.Name.Name}"
         | AssemblyLoadFailure.LoadingNotPermitted reference ->
             let referencedIn = snd reference.Handle
 

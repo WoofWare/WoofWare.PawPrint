@@ -6,7 +6,6 @@ open System.IO
 open System.Runtime.InteropServices
 open Microsoft.Extensions.Logging
 open Microsoft.Extensions.Logging.Console
-open WoofWare.DotnetRuntimeLocator
 open WoofWare.PawPrint.Logging
 open WoofWare.PosixKernel
 
@@ -137,7 +136,7 @@ module AppProgram =
         // machine whose `environ` held the same variables in another order.
         //
         // Environment variables are the *only* thing the CLI takes from the host's
-        // kernel (`GuestKernel.forRuntimeDirs` says what the rest of the guest's
+        // kernel (`GuestKernel.forAssemblies` says what the rest of the guest's
         // kernel is). Env vars don't break replay: unlike the core count, they are
         // visible in, and reproducible from, the recorded kernel state.
         let hostEnvironment : string list =
@@ -149,6 +148,14 @@ module AppProgram =
             |> List.sortWith (fun (left, _) (right, _) -> System.String.CompareOrdinal (left, right))
             |> List.map (fun (name, value) -> EnvironmentPal.nameValueEntry name value)
 
+        let assembliesFor
+            (launch : GuestLaunch)
+            (appContext : AppContextProperties)
+            : Result<TrustedPlatformAssemblies, string>
+            =
+            HostAssemblies.resolve None hostEnvironment appContext launch.Image
+            |> Result.mapError (fun e -> $"%s{launch.Image} cannot be launched: %s{HostAssemblies.describe e}")
+
         let runNormal (launch : GuestLaunch) (pctSeed : uint64 option) (args : string list) : int =
             // Echo the active seed to stderr (so it doesn't pollute the
             // guest's stdout) before any guest output. Hex is the canonical
@@ -158,10 +165,15 @@ module AppProgram =
             | Some seed -> eprintfn "PCT seed: 0x%016X" seed
             | None -> ()
 
-            let dotnetRuntimes =
-                DotnetRuntime.SelectForDll launch.Image |> ImmutableArray.CreateRange
+            let appContext = HostRuntimeConfig.forAssembly hostEnvironment launch.Image
 
-            match GuestKernel.forRuntimeDirs loggerFactory hostEnvironment dotnetRuntimes with
+            match assembliesFor launch appContext with
+            | Error message ->
+                logger.LogCritical ("{Message}", message)
+                1
+            | Ok assemblies ->
+
+            match GuestKernel.forAssemblies loggerFactory hostEnvironment assemblies with
             | Error message ->
                 logger.LogCritical ("{Message}", message)
                 1
@@ -328,11 +340,11 @@ module AppProgram =
                     fileStream
                     {
                         Guest =
-                            { GuestConfig.Default dotnetRuntimes with
+                            { GuestConfig.Default assemblies with
                                 Kernel = kernelConfig
                                 Argv = args
                                 AssemblyPath = launch.AssemblyPath
-                                AppContext = HostRuntimeConfig.forAssembly hostEnvironment launch.Image
+                                AppContext = appContext
                             }
                         PctSeed = pctSeed
                     }
@@ -344,20 +356,23 @@ module AppProgram =
             | Ok () -> pumpStartup startup
 
         let runDebugger (launch : GuestLaunch) (pctSeed : uint64 option) (args : string list) : int =
-            let dotnetRuntimes =
-                DotnetRuntime.SelectForDll launch.Image |> ImmutableArray.CreateRange
-
             match pctSeed with
             | Some seed -> eprintfn "PCT seed: 0x%016X" seed
             | None -> ()
 
-            // Each debugger session chooses its kernel afresh; this refuses an unsupported runtime
-            // before the server starts, rather than as a failure of its first session.
-            match GuestKernel.forRuntimeDirs loggerFactory hostEnvironment dotnetRuntimes with
+            match assembliesFor launch (HostRuntimeConfig.forAssembly hostEnvironment launch.Image) with
             | Error message ->
                 logger.LogCritical ("{Message}", message)
                 1
-            | Ok _ -> DebuggerServer.run loggerFactory launch dotnetRuntimes hostEnvironment pctSeed args
+            | Ok assemblies ->
+
+            // Each debugger session chooses its kernel afresh; this refuses an unsupported runtime
+            // before the server starts, rather than as a failure of its first session.
+            match GuestKernel.forAssemblies loggerFactory hostEnvironment assemblies with
+            | Error message ->
+                logger.LogCritical ("{Message}", message)
+                1
+            | Ok _ -> DebuggerServer.run loggerFactory launch assemblies hostEnvironment pctSeed args
 
         match mode, launch with
         | AppMode.RunGuest (_, pctSeed, args), Some (Ok launch) -> runNormal launch pctSeed args

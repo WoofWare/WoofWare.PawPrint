@@ -30,7 +30,7 @@ module TestSocketEventsWaitReason =
 
     let private baseState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
+        IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime corelib
 
     /// Frame-less stub: these tests only read `Status`, so a frameless stub with
     /// no live frames is right — anything reaching for a frame crashes

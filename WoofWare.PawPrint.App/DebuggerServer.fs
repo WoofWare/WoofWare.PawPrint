@@ -661,8 +661,8 @@ module DebuggerServer =
         | SessionState.Finished (outcome, _) -> RunOutcome.state outcome
         | SessionState.Deadlocked (prepared, _, _) -> prepared.State
 
-    /// A fresh session of the guest, on the kernel `GuestKernel.forRuntimeDirs` gives for the
-    /// CoreLib `dotnetRuntimeDirs` bind now: each session reads the guest and its framework
+    /// A fresh session of the guest, on the kernel `GuestKernel.forAssemblies` gives for the
+    /// CoreLib `assemblies` name now: each session reads the guest and its framework
     /// afresh, so each chooses its kernel afresh too. Fails, naming the native runtime, if that
     /// CoreLib's runtime runs on no platform the emulated kernel provides, or, before any guest code
     /// runs, if the CoreLib startup admits is not the one the kernel was chosen for
@@ -670,14 +670,14 @@ module DebuggerServer =
     let private prepareSession
         (loggerFactory : ILoggerFactory)
         (launch : GuestLaunch)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (assemblies : TrustedPlatformAssemblies)
         (environment : string list)
         (pctSeed : uint64 option)
         (argv : string list)
         : SessionState
         =
         let kernelConfig =
-            match GuestKernel.forRuntimeDirs loggerFactory environment dotnetRuntimeDirs with
+            match GuestKernel.forAssemblies loggerFactory environment assemblies with
             | Ok kernelConfig -> kernelConfig
             | Error message -> failwith message
 
@@ -690,7 +690,7 @@ module DebuggerServer =
                 fileStream
                 {
                     Guest =
-                        { GuestConfig.Default dotnetRuntimeDirs with
+                        { GuestConfig.Default assemblies with
                             Kernel = kernelConfig
                             Argv = argv
                             AssemblyPath = launch.AssemblyPath
@@ -2595,7 +2595,7 @@ module DebuggerServer =
     let internal createApp
         (loggerFactory : ILoggerFactory)
         (launch : GuestLaunch)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (assemblies : TrustedPlatformAssemblies)
         (environment : string list)
         (pctSeed : uint64 option)
         (argv : string list)
@@ -2606,7 +2606,7 @@ module DebuggerServer =
         let logger = loggerFactory.CreateLogger "WoofWare.PawPrint.App.DebuggerServer"
 
         let mutable session =
-            prepareSession loggerFactory launch dotnetRuntimeDirs environment pctSeed argv
+            prepareSession loggerFactory launch assemblies environment pctSeed argv
 
         let sessionLock = obj ()
         let stopStateLock = obj ()
@@ -2956,13 +2956,7 @@ module DebuggerServer =
                                         | _ -> responseOnly (textResponse 400 $"Invalid heap address: %s{rawAddress}")
                                     | "POST", [ "reset" ] ->
                                         session <-
-                                            prepareSession
-                                                loggerFactory
-                                                launch
-                                                dotnetRuntimeDirs
-                                                environment
-                                                pctSeed
-                                                argv
+                                            prepareSession loggerFactory launch assemblies environment pctSeed argv
 
                                         jsonResponse
                                             200
@@ -3003,7 +2997,7 @@ module DebuggerServer =
     let internal run
         (loggerFactory : ILoggerFactory)
         (launch : GuestLaunch)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (assemblies : TrustedPlatformAssemblies)
         (environment : string list)
         (pctSeed : uint64 option)
         (argv : string list)
@@ -3012,15 +3006,7 @@ module DebuggerServer =
         let token = generateBearerToken ()
 
         let app, stopCts =
-            createApp
-                loggerFactory
-                launch
-                dotnetRuntimeDirs
-                environment
-                pctSeed
-                argv
-                token
-                configureLoopbackEphemeralPort
+            createApp loggerFactory launch assemblies environment pctSeed argv token configureLoopbackEphemeralPort
 
         use _stopCts = stopCts
 

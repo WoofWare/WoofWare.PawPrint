@@ -17,10 +17,17 @@ open System.Collections.Immutable
 /// Every field here is part of a run's replay contract, as is `HostConfig.PctSeed`.
 type GuestConfig =
     {
-        /// Directories on the real host machine searched, in order, for framework assemblies. Binding is
-        /// by simple name and takes the first hit, so putting a runtime pack at
-        /// the head of this list selects that pack's CoreLib flavour.
-        DotnetRuntimeDirs : ImmutableArray<string>
+        /// The trusted platform assemblies: the map from simple name to file on the real host
+        /// machine which the host gives the runtime, as `HostPolicy.resolveTpa` computes it from
+        /// the `deps.json` files of the application and its frameworks. An assembly reference binds
+        /// by simple name, ignoring case, to the file this names, CoreLib's included; a name it does
+        /// not hold does not bind, nor does one whose file is missing.
+        ///
+        /// Refused when the run starts if it names, for the entry assembly's simple name, a file that
+        /// is not the entry image or cannot be opened to check, since CoreCLR would run that file. So
+        /// a caller that passes a publish's image as a stream on its file opens it with
+        /// `FileShare.Read`.
+        Assemblies : TrustedPlatformAssemblies
         /// The simulated process's kernel-visible state: environment, processor
         /// count, virtual clock, platform identity.
         Kernel : KernelConfig
@@ -89,14 +96,14 @@ type GuestConfig =
         AppContext : AppContextProperties
     }
 
-    /// A host that expresses no preference beyond where to find the framework:
+    /// A host that expresses no preference beyond which assemblies the guest binds:
     /// default kernel state, no guest arguments, and no AppContext properties of
     /// its own. Such a guest is still seeded with
     /// `AppContextProperties.runtimeBaseline`, which is PawPrint's rather than
     /// the host's.
-    static member Default (dotnetRuntimeDirs : ImmutableArray<string>) : GuestConfig =
+    static member Default (assemblies : TrustedPlatformAssemblies) : GuestConfig =
         {
-            DotnetRuntimeDirs = dotnetRuntimeDirs
+            Assemblies = assemblies
             Kernel = KernelConfig.Default
             Argv = []
             AssemblyPath = None
@@ -116,17 +123,17 @@ type GuestConfig =
 /// name a seed in the part that is shared. See `GuestConfig`.
 type HostConfig =
     {
-        /// The simulated process: framework, kernel, arguments, AppContext.
+        /// The simulated process: assemblies, kernel, arguments, AppContext.
         Guest : GuestConfig
         /// Seed for the PCT scheduler. `None` runs the deterministic default
         /// schedule; `Some` explores a randomised-but-reproducible interleaving.
         PctSeed : uint64 option
     }
 
-    /// A host that expresses no preference beyond where to find the framework:
+    /// A host that expresses no preference beyond which assemblies the guest binds:
     /// `GuestConfig.Default`, run under the deterministic default schedule.
-    static member Default (dotnetRuntimeDirs : ImmutableArray<string>) : HostConfig =
+    static member Default (assemblies : TrustedPlatformAssemblies) : HostConfig =
         {
-            Guest = GuestConfig.Default dotnetRuntimeDirs
+            Guest = GuestConfig.Default assemblies
             PctSeed = None
         }

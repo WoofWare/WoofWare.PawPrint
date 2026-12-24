@@ -29,7 +29,7 @@ module TestSharedFrameworkForwardSweep =
 
     let private loader () : IAssemblyLoad =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        TypeResolution.directoryLoader loggerFactory [ runtimeDir ]
+        TypeResolution.directoryLoader loggerFactory (TpaFixtures.ofDirectories [ runtimeDir ])
 
     /// The .NET Framework compatibility facades. These are the assemblies whose AssemblyReferences
     /// carry `Version=0.0.0.0`, and they are almost entirely type-forwards.
@@ -96,6 +96,7 @@ module TestSharedFrameworkForwardSweep =
             // something, or crashing. These are the rows the sweep below cannot use, and without
             // this they would be the rows nothing checks at all.
             use loggerFactory = loggerFactoryForResolution ()
+            let tpa = TpaFixtures.ofDirectories [ runtimeDir ]
 
             for exported in skippedForMissingTarget do
                 let expectedTarget =
@@ -106,7 +107,7 @@ module TestSharedFrameworkForwardSweep =
                 match
                     TypeResolution.tryResolveTypeFromExport
                         loggerFactory
-                        [ runtimeDir ]
+                        tpa
                         facade
                         exported
                         ImmutableArray.Empty

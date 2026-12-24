@@ -69,7 +69,7 @@ static class Out
     let private processConfig : ProcessConfig =
         snd (KernelConfig.split KernelConfig.Default)
 
-    let private launchOn (runtimeDirs : ImmutableArray<string>) (name : string) (image : byte[]) : ProgramLaunch =
+    let private launchOn (runtimeDirs : TrustedPlatformAssemblies) (name : string) (image : byte[]) : ProgramLaunch =
         {
             Image = new MemoryStream (image)
             OriginalPath = Some name

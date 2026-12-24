@@ -19,12 +19,7 @@ module TestGuestPublish =
     let private projectName = "WoofWare.PawPrint.Test.ConsumerCases"
 
     let private publish (host : Guid) : PublishedGuest =
-        GuestPublish.publish
-            host
-            projectName
-            $"%s{projectName}.csproj"
-            projectName
-            [ FrameworkUnderTest.sharedFrameworkDirectory () ]
+        GuestPublish.publish host projectName $"%s{projectName}.csproj" projectName
 
     /// Every file below `directory`, by its path relative to `directory`, with its last write time
     /// and a hash of its contents.

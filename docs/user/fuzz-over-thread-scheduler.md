@@ -141,7 +141,7 @@ For example, this runs the guest with 100 seeds on four processors:
 ```fsharp
 let hundredSeeds (loggerFactory : ILoggerFactory) (dllPath : string) : (uint64 * Result<int, string>) list =
     let guest =
-        guestConfig loggerFactory (findRuntimeDirs dllPath) [] |> withProcessors 4
+        guestConfig loggerFactory (findAssemblies dllPath) [] |> withProcessors 4
 
     sweep loggerFactory dllPath guest [ 0uL .. 99uL ]
 ```

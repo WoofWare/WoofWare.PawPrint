@@ -15,7 +15,7 @@ module TestInterpreterBindingFailure =
 
     let private machine (f : UnmodelledImage.Fixture) : IlMachineState =
         let state =
-            IlMachineState.initial f.LoggerFactory HostImage.runtimeDirs HostImage.nativeRuntime f.Analysed
+            IlMachineState.initial f.LoggerFactory HostImage.assemblies HostImage.nativeRuntime f.Analysed
 
         { state with
             TypeSystem =
@@ -79,7 +79,7 @@ module TestInterpreterBindingFailure =
     let ``every type token of an image resolves in the interpreter as in the type system`` () : unit =
         let f = UnmodelledImage.fixture ()
         let state = machine f
-        let dirs = HostImage.runtimeDirs
+        let dirs = HostImage.assemblies
 
         let tokens =
             [
@@ -172,7 +172,7 @@ module TestInterpreterBindingFailure =
     let ``every type reference of an image resolves in the interpreter as in the type system`` () : unit =
         let f = UnmodelledImage.fixture ()
         let state = machine f
-        let dirs = HostImage.runtimeDirs
+        let dirs = HostImage.assemblies
 
         [
             for handle in f.Analysed.TypeRefs.Keys do
@@ -256,7 +256,7 @@ module TestInterpreterBindingFailure =
         =
         let f = UnmodelledImage.fixture ()
         let state = machine f
-        let dirs = HostImage.runtimeDirs
+        let dirs = HostImage.assemblies
 
         let specs =
             [
@@ -368,7 +368,7 @@ module TestInterpreterBindingFailure =
     let ``every member reference of an image binds in the interpreter as in the type system`` () : unit =
         let f = UnmodelledImage.fixture ()
         let state = machine f
-        let dirs = HostImage.runtimeDirs
+        let dirs = HostImage.assemblies
 
         let memberOutcome
             (handle : MemberReferenceHandle)
@@ -448,7 +448,7 @@ module TestInterpreterBindingFailure =
     let ``every method of an image concretises in the interpreter as in the type system`` () : unit =
         let f = UnmodelledImage.fixture ()
         let state = machine f
-        let dirs = HostImage.runtimeDirs
+        let dirs = HostImage.assemblies
 
         let methodOutcome
             (result :

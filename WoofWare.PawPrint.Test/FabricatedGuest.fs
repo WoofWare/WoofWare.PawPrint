@@ -59,16 +59,16 @@ module FabricatedGuest =
             | :? IOException
             | :? UnauthorizedAccessException -> ()
 
-    /// PawPrint's runtime directories for a driver laid out in `tempDir`, on `platform`: that
-    /// directory first, so the fabricated assembly resolves from it, then the framework under test.
-    let private runtimeDirsOn (platform : SimulatedUnixPlatform) (tempDir : string) : ImmutableArray<string> =
+    /// What the driver at `driverPath` binds from on `platform`: the framework under test, and the
+    /// fabricated assembly beside it.
+    let private assembliesOn (platform : SimulatedUnixPlatform) (driverPath : string) : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor
             (GuestFramework.PinnedPackOf platform)
-            (GuestApplication.DirectoryWithoutDepsJson tempDir)
+            (GuestApplication.DirectoryWithoutDepsJson (Path.GetDirectoryName driverPath, Path.GetFileName driverPath))
 
-    /// PawPrint's runtime directories for a driver laid out in `tempDir`, on the default platform.
-    let private runtimeDirs (tempDir : string) : ImmutableArray<string> =
-        runtimeDirsOn KernelConfig.Default.UnixPlatform tempDir
+    /// `assembliesOn` the default platform.
+    let private assemblies (driverPath : string) : TrustedPlatformAssemblies =
+        assembliesOn KernelConfig.Default.UnixPlatform driverPath
 
     /// PawPrint's final state for a run that exited, or the failure of one that did not, with the
     /// captured log written to the test's output when there is one.
@@ -135,7 +135,7 @@ module FabricatedGuest =
                                 loggerFactory
                                 (Some driverPath)
                                 peImage
-                                (let host = HostConfig.Default (runtimeDirs tempDir)
+                                (let host = HostConfig.Default (assemblies driverPath)
 
                                  { host with
                                      Guest =
@@ -183,7 +183,7 @@ module FabricatedGuest =
 
                 use _loggerFactoryResource = loggerFactory
                 use peImage = new MemoryStream (driver)
-                let dirs = runtimeDirsOn platform tempDir
+                let trusted = assembliesOn platform driverPath
 
                 onPawPrint
                     messages
@@ -192,9 +192,9 @@ module FabricatedGuest =
                             loggerFactory
                             (Some driverPath)
                             peImage
-                            { HostConfig.Default dirs with
+                            { HostConfig.Default trusted with
                                 Guest =
-                                    { GuestConfig.Default dirs with
+                                    { GuestConfig.Default trusted with
                                         Kernel =
                                             { KernelConfig.Default with
                                                 UnixPlatform = platform
@@ -235,7 +235,7 @@ module FabricatedGuest =
                             driverName
                             (Some driverPath)
                             peImage
-                            (HostConfig.Default (runtimeDirs tempDir))
+                            (HostConfig.Default (assemblies driverPath))
                     )
             )
 
@@ -268,7 +268,7 @@ module FabricatedGuest =
                                 loggerFactory
                                 (Some driverPath)
                                 peImage
-                                (HostConfig.Default (runtimeDirs tempDir))
+                                (HostConfig.Default (assemblies driverPath))
                         )
 
                 match exited with

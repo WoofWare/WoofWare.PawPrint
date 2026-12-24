@@ -422,7 +422,7 @@ module TestImpureCases =
             LoggerFactory.makeTestWithProperties [ "source_file", "CopyFileWiringLinuxSeeded.cs" ]
 
         use _loggerFactoryResource = loggerFactory
-        let dotnetRuntimes = LinuxCoreLibFlavour.runtimeDirsPreferringLinux frameworkDir
+        let dotnetRuntimes = LinuxCoreLibFlavour.linuxAssemblies frameworkDir
         use peImage = new MemoryStream (image)
 
         let terminalState =
@@ -459,9 +459,7 @@ module TestImpureCases =
         // FileSystemWatcher is FSEvents; production and CI run the Linux one, over inotify.
         let frameworkDir = FrameworkUnderTest.requireLinuxFrameworkDirectory ()
 
-        ImpureCase.runOn
-            (LinuxCoreLibFlavour.runtimeDirsPreferringLinux frameworkDir)
-            (fileSystemWatcherLinuxCase frameworkDir)
+        ImpureCase.runOn (LinuxCoreLibFlavour.linuxAssemblies frameworkDir) (fileSystemWatcherLinuxCase frameworkDir)
 
     [<TestCaseSource(nameof unimplemented)>]
     [<Explicit>]

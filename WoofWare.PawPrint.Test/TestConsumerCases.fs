@@ -60,8 +60,8 @@ type ConsumerGuest =
 /// .NET, with the two runs compared.
 ///
 /// The guest is published framework-dependent once per test run (`GuestPublish`), and each
-/// scenario runs under `BoundedRun` on the pack of the default kernel's flavour, with the publish
-/// at the head of the runtime-dir list, and alongside it on real .NET through
+/// scenario runs under `BoundedRun` on the pack of the default kernel's flavour, binding
+/// as a host launches the publish, and alongside it on real .NET through
 /// `RealRuntime.captureAssemblyInPlace`. A scenario passes when both runs end as the scenario's
 /// expected ending says, both print the same lines to standard output, and, for a scenario that
 /// exits 0, neither writes to standard error. The real runtime's output reaches the oracle as
@@ -184,23 +184,10 @@ module ConsumerGuest =
                 failwith
                     $"The fixture gives the AppContext property %s{name} the value %s{value}, but the guest project declares %A{declaredValue} in %s{runtimeConfigPath}. Make the guest project's MSBuild agree with the fixture."
 
-    /// `guest`'s publish, checked by `checkPublish`, and against every framework directory PawPrint
-    /// or the oracle runs it on. Each fixture calls this once, under a `lazy`.
+    /// `guest`'s publish, checked by `checkPublish`. Each fixture calls this once, under a `lazy`.
     let publish (guest : ConsumerGuest) : PublishedGuest =
-        let shared = FrameworkUnderTest.sharedFrameworkDirectory ()
-
-        let packs =
-            FrameworkUnderTest.runtimeDirsFor kernel.UnixPlatform
-            |> Seq.except (FrameworkUnderTest.runtimeDirs ())
-            |> List.ofSeq
-
         let published =
-            GuestPublish.publish
-                GuestPublish.thisHost
-                guest.ProjectName
-                guest.ProjectFile
-                guest.ProjectName
-                (shared :: packs)
+            GuestPublish.publish GuestPublish.thisHost guest.ProjectName guest.ProjectFile guest.ProjectName
 
         checkPublish guest published
         published

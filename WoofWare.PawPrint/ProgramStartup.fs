@@ -16,8 +16,8 @@ type ProgramLaunch =
         /// Where the host read `Image` from, used only to find a sidecar PDB: see
         /// `Program.prepare`.
         OriginalPath : string option
-        /// See `GuestConfig.DotnetRuntimeDirs`.
-        DotnetRuntimeDirs : ImmutableArray<string>
+        /// See `GuestConfig.Assemblies`.
+        DotnetRuntimeDirs : AssemblySource
         /// How the program's process starts on the machine.
         Process : ProcessConfig
         /// See `GuestConfig.Argv`.
@@ -39,8 +39,8 @@ type internal EntryImage =
         /// Whether `Main` takes a `string[]`; otherwise it takes nothing.
         TakesArguments : bool
         Returns : MainReturn
-        /// The native runtime of the process that runs it: the one the CoreLib its runtime dirs
-        /// bind names (<see cref="AssemblyProbe.tryReadCoreLib"/>).
+        /// The native runtime of the process that runs it: the one named by the CoreLib
+        /// it binds (<see cref="AssemblyProbe.tryReadCoreLib"/>).
         NativeRuntime : NativeRuntimeMachine
     }
 
@@ -48,22 +48,22 @@ type internal EntryImage =
 /// driver (`MultiProgram`) then runs tick by tick as it runs `Main`.
 [<RequireQualifiedAccess>]
 module internal ProgramStartup =
-    /// Read the guest assembly from `image`, to run in a process binding along `dotnetRuntimeDirs`,
+    /// Read the guest assembly from `image`, to run in a process binding from `dotnetRuntimeDirs`,
     /// and check that CoreCLR would load it for execution (`ImageAdmission.refusal`) and that its
     /// entry point is one PawPrint can run: a non-generic `Main` taking nothing or a `string[]`,
-    /// returning `void` or `int`. Fails loudly otherwise, and if no CoreLib along
-    /// `dotnetRuntimeDirs` names a native runtime (`NativeRuntimePlatform.ofRuntimeDirs`).
+    /// returning `void` or `int`. Fails loudly otherwise, and if no CoreLib of
+    /// `dotnetRuntimeDirs` names a native runtime (`NativeRuntimePlatform.ofAssemblies`).
     ///
     /// Raises `UnsupportedRuntimeException` first if that CoreLib's `AssemblyVersion` major is not
     /// in `EmulatedRuntime.supported`.
     let read
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (dotnetRuntimeDirs : AssemblySource)
         (originalPath : string option)
         (image : Stream)
         : EntryImage
         =
-        let native = NativeRuntimePlatform.ofRuntimeDirs loggerFactory dotnetRuntimeDirs
+        let native = NativeRuntimePlatform.ofAssemblies loggerFactory dotnetRuntimeDirs
 
         let dumped = Assembly.read loggerFactory originalPath image
 
@@ -115,20 +115,55 @@ module internal ProgramStartup =
             NativeRuntime = native
         }
 
+    /// Why CoreCLR, given `assemblies`, would run something other than the entry image `dumped`, or
+    /// `None` if it would run that. The file `assemblies` names for the entry, if any, is read as it
+    /// is now.
+    let private entryRefusal (assemblies : AssemblySource) (dumped : DumpedAssembly) : string option =
+        if not (AssemblyBinding.isNeutralCulture (Some dumped.CultureName)) then
+            // Bound through the satellite directories under the resource roots.
+            Some
+                $"the entry assembly %s{dumped.DefinitionFullName} has the culture %s{dumped.CultureName}, and PawPrint does not model how CoreCLR binds such an entry assembly"
+        else
+
+        // CoreCLR runs the file listed under the entry assembly's simple name in place of the image it
+        // was given (measured on .NET 10 and 11).
+        match TrustedPlatformAssemblies.tryFindIgnoringCase dumped.Name.Name assemblies with
+        | None -> None
+        | Some (_, path) ->
+
+        let listed =
+            try
+                use file = File.OpenRead path
+                Ok (System.Security.Cryptography.SHA256.HashData file)
+            with
+            | :? IOException
+            | :? System.UnauthorizedAccessException as e -> Error e.Message
+
+        match listed with
+        | Ok hash when System.MemoryExtensions.SequenceEqual (System.ReadOnlySpan hash, dumped.ContentHash.AsSpan ()) ->
+            None
+        | Ok _ ->
+            Some
+                $"the trusted platform assemblies name %s{path} for the entry assembly's simple name, %s{dumped.Name.Name}, and CoreCLR would run that file instead of the entry image, which differs from it"
+        | Error reason ->
+            Some
+                $"the trusted platform assemblies name %s{path} for the entry assembly's simple name, %s{dumped.Name.Name}, and CoreCLR would run that file instead of the entry image; it cannot be read to check that the two are the same (%s{reason})"
+
     /// The program `entry` starts, as `launch` describes it, in a process whose kernel is
     /// `kernel`: its entry thread holds the first call of startup, and its interpreter state
     /// the setup that needs no guest code.
     ///
     /// Raises `UnsupportedRuntimeException`, before any guest code runs, if the CoreLib the guest
-    /// resolves along `launch.DotnetRuntimeDirs` has an `AssemblyVersion` major that is not in
+    /// binds from `launch.DotnetRuntimeDirs` has an `AssemblyVersion` major that is not in
     /// `EmulatedRuntime.supported`. The run then serves the runtime `EmulatedRuntime.ofCoreLib`
     /// reads from that CoreLib.
     ///
     /// Fails loudly, before any guest code runs, if `launch.Argv` or `launch.AssemblyPath`
     /// contains a NUL (`CommandLineArgsInit.validate`), if `launch.AppContext` sets
     /// `APP_PATHS` (`AppContextProperties.appPathsRefusal`), if `launch.AssemblyPath` is a
-    /// path `AppContextProperties.baseDirectoryOf` refuses, or if it is a path and
-    /// `launch.AppContext` sets `APP_CONTEXT_BASE_DIRECTORY` too.
+    /// path `AppContextProperties.baseDirectoryOf` refuses, if it is a path and
+    /// `launch.AppContext` sets `APP_CONTEXT_BASE_DIRECTORY` too, or if CoreCLR would not run the
+    /// entry image given `launch.DotnetRuntimeDirs` (`entryRefusal`).
     ///
     /// `launch.PctSeed = Some s` selects the PCT scheduling policy seeded with `s`; `None` keeps
     /// the default round-robin policy. Applied before any cctor frame is pushed so the very first
@@ -167,6 +202,10 @@ module internal ProgramStartup =
         | Some reason ->
             failwith
                 $"the launch's AppContext properties (GuestConfig.AppContext, or ProgramLaunch.AppContext under MultiProgram) cannot be seeded: %s{reason}"
+
+        match entryRefusal dotnetRuntimeDirs dumped with
+        | None -> ()
+        | Some reason -> failwith reason
 
         // What hostpolicy populates before it reads any configured property. A host that names
         // no path is not a launch through hostfxr, so it gets nothing here.
@@ -269,9 +308,9 @@ module internal ProgramStartup =
         // unusable.
         let coreLibBaseTypes (corelib : DumpedAssembly) : BaseClassTypes<DumpedAssembly> =
             match EmulatedRuntime.classify corelib with
-            | Error unsupported -> raise (UnsupportedRuntimeException (unsupported, dotnetRuntimeDirs))
+            | Error unsupported -> raise (UnsupportedRuntimeException unsupported)
             | Ok _ ->
-                // The process's native runtime was read from the CoreLib the runtime dirs bind, before
+                // The process's native runtime was read from the CoreLib the run binds, before
                 // any image was admitted; the CoreLib the base types reach must be that one's.
                 let found = NativeRuntimeMachine.ofCoreLib corelib
 
@@ -279,7 +318,7 @@ module internal ProgramStartup =
                     let path = corelib.OriginalPath |> Option.defaultValue "read from no file"
 
                     failwith
-                        $"the entry image's base types reach CoreLib %s{corelib.DefinitionFullName} (%s{path}), whose native runtime is %O{found}, but the CoreLib along the runtime dirs names %O{entry.NativeRuntime}"
+                        $"the entry image's base types reach CoreLib %s{corelib.DefinitionFullName} (%s{path}), whose native runtime is %O{found}, but the CoreLib the trusted platform assemblies name is for %O{entry.NativeRuntime}"
 
                 BaseClassTypes.ofCorelib corelib
 

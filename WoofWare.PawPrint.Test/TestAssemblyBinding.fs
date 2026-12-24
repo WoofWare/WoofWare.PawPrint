@@ -12,7 +12,7 @@ open NUnit.Framework
 open WoofWare.PawPrint
 
 /// The default-context binder's version and request rules, and its binding and image refusals
-/// against temporary runtime directories, independently of the interpreter's native-call handlers.
+/// against trusted platform assemblies naming temporary files, independently of the interpreter's native-call handlers.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestAssemblyBinding =
@@ -212,7 +212,7 @@ module TestAssemblyBinding =
                 match
                     AssemblyBinding.tryBind
                         loggerFactory
-                        [ root ]
+                        (TpaFixtures.ofDirectories [ root ])
                         request
                         (LoadedAssemblies.empty HostImage.nativeRuntime)
                 with
@@ -238,7 +238,7 @@ module TestAssemblyBinding =
                 match
                     AssemblyBinding.tryBind
                         loggerFactory
-                        [ root ]
+                        (TpaFixtures.ofDirectories [ root ])
                         (request 999us)
                         (LoadedAssemblies.empty HostImage.nativeRuntime)
                 with
@@ -249,7 +249,7 @@ module TestAssemblyBinding =
                     match
                         AssemblyBinding.tryBind
                             loggerFactory
-                            [ root ]
+                            (TpaFixtures.ofDirectories [ root ])
                             (request unspecified)
                             (LoadedAssemblies.empty HostImage.nativeRuntime)
                     with
@@ -264,7 +264,13 @@ module TestAssemblyBinding =
                 Directory.Delete (root, true)
                 Directory.CreateDirectory root |> ignore<DirectoryInfo>
 
-                match AssemblyBinding.tryBind loggerFactory [ root ] (request unspecified) assemblies with
+                match
+                    AssemblyBinding.tryBind
+                        loggerFactory
+                        (TpaFixtures.ofDirectories [ root ])
+                        (request unspecified)
+                        assemblies
+                with
                 | AssemblyBindResult.Bound (again, second) ->
                     Object.ReferenceEquals (first, second) |> shouldEqual true
 
@@ -274,7 +280,13 @@ module TestAssemblyBinding =
                 | AssemblyBindResult.NotFound -> failwith "expected Bound from the load context"
 
                 // A version the loaded one cannot satisfy is a miss even though it is loaded.
-                match AssemblyBinding.tryBind loggerFactory [ root ] (request 999us) assemblies with
+                match
+                    AssemblyBinding.tryBind
+                        loggerFactory
+                        (TpaFixtures.ofDirectories [ root ])
+                        (request 999us)
+                        assemblies
+                with
                 | AssemblyBindResult.NotFound -> ()
                 | AssemblyBindResult.Bound _ -> failwith "expected NotFound against the loaded version"
             )
@@ -324,10 +336,10 @@ module TestAssemblyBinding =
 
             let assemblies, directories =
                 if alreadyLoaded then
-                    (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly candidate, []
+                    (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly candidate, TpaFixtures.empty
                 else
                     File.WriteAllBytes (Path.Combine (root, name + ".dll"), image)
-                    (LoadedAssemblies.empty HostImage.nativeRuntime), [ root ]
+                    (LoadedAssemblies.empty HostImage.nativeRuntime), TpaFixtures.ofDirectories [ root ]
 
             match AssemblyBinding.tryBind loggerFactory directories (plainRequest name) assemblies with
             | AssemblyBindResult.NotFound -> shouldBind |> shouldEqual false
@@ -494,7 +506,7 @@ module TestAssemblyBinding =
 
                 for assemblies in [ empty ; empty.WithLoadedAssembly candidate ] do
                     let bind (request : AssemblyLoadRequest) : AssemblyBindResult =
-                        AssemblyBinding.tryBind loggerFactory [ root ] request assemblies
+                        AssemblyBinding.tryBind loggerFactory (TpaFixtures.ofDirectories [ root ]) request assemblies
 
                     let tooHigh =
                         { plainRequest name with
@@ -539,24 +551,24 @@ module TestAssemblyBinding =
             finally
                 Directory.Delete (root, true)
 
-    /// Measured on .NET 10: `/tmp/target`, `../target` and `a/b` are each reported not found.
-    /// Enumerating the runtime directories fails: a miss alone would not establish that
-    /// the path-like request was rejected before probing.
+    /// Measured on .NET 10: `/tmp/target`, `../target` and `a/b` are each reported not found. A Unix
+    /// file name may hold a backslash, so trusted platform assemblies can name `sub\target`; the
+    /// request is still a path, and misses.
     [<Test>]
-    let ``a name with a separator, or a rooted one, is a miss without a probe`` () : unit =
+    let ``a name with a separator, or a rooted one, is a miss`` () : unit =
         withRuntimeDir
-            "target.dll"
+            "sub\\target.dll"
             (fun root ->
                 let _messages, loggerFactory = LoggerFactory.makeTest ()
 
-                let directories : seq<string> =
-                    Seq.delay (fun () -> failwith "a path-like request must not enumerate runtime directories")
+                let tpa =
+                    TpaFixtures.ofMap (Map.ofList [ "sub\\target", Path.Combine (root, "sub\\target.dll") ])
 
                 for name in [ Path.Combine (root, "target") ; "../target" ; "a/b" ; "sub\\target" ] do
                     match
                         AssemblyBinding.tryBind
                             loggerFactory
-                            directories
+                            tpa
                             (plainRequest name)
                             (LoadedAssemblies.empty HostImage.nativeRuntime)
                     with
@@ -608,7 +620,7 @@ module TestAssemblyBinding =
             match
                 AssemblyBinding.tryBind
                     loggerFactory
-                    [ root ]
+                    (TpaFixtures.ofDirectories [ root ])
                     (plainRequest imageSimpleName)
                     (LoadedAssemblies.empty HostImage.nativeRuntime)
             with
@@ -623,7 +635,7 @@ module TestAssemblyBinding =
             match
                 AssemblyBinding.tryBind
                     loggerFactory
-                    [ root ]
+                    (TpaFixtures.ofDirectories [ root ])
                     versioned
                     (LoadedAssemblies.empty HostImage.nativeRuntime)
             with
@@ -675,7 +687,7 @@ module TestAssemblyBinding =
                 (fun () ->
                     AssemblyBinding.tryBind
                         loggerFactory
-                        [ root ]
+                        (TpaFixtures.ofDirectories [ root ])
                         (plainRequest requested)
                         (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
@@ -713,7 +725,7 @@ module TestAssemblyBinding =
                 (fun () ->
                     AssemblyBinding.tryBind
                         loggerFactory
-                        [ root ]
+                        (TpaFixtures.ofDirectories [ root ])
                         (plainRequest imageSimpleName)
                         (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
@@ -757,7 +769,7 @@ module TestAssemblyBinding =
                 try
                     AssemblyBinding.tryBind
                         loggerFactory
-                        [ root ]
+                        (TpaFixtures.ofDirectories [ root ])
                         (plainRequest imageSimpleName)
                         (LoadedAssemblies.empty HostImage.nativeRuntime)
                     |> ignore<AssemblyBindResult>
@@ -786,7 +798,7 @@ module TestAssemblyBinding =
             | Ok (assemblies, _) -> assemblies
             | Error existing -> failwith $"unexpected collision with %s{existing.DefinitionFullName}"
 
-        match AssemblyBinding.tryBind loggerFactory [] (plainRequest imageSimpleName) assemblies with
+        match AssemblyBinding.tryBind loggerFactory TpaFixtures.empty (plainRequest imageSimpleName) assemblies with
         | AssemblyBindResult.NotFound -> ()
         | AssemblyBindResult.Bound (_, bound) -> failwith $"expected NotFound, bound %s{bound.Name.FullName}"
 
@@ -818,7 +830,7 @@ module TestAssemblyBinding =
                 (fun () ->
                     AssemblyBinding.tryBind
                         loggerFactory
-                        [ root ]
+                        (TpaFixtures.ofDirectories [ root ])
                         (plainRequest "RefOnly")
                         (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
@@ -846,7 +858,7 @@ module TestAssemblyBinding =
 
         expectRefusal
             "reference assembly"
-            (fun () -> AssemblyBinding.tryBind loggerFactory [] (plainRequest "RefLoaded") assemblies)
+            (fun () -> AssemblyBinding.tryBind loggerFactory TpaFixtures.empty (plainRequest "RefLoaded") assemblies)
 
     /// `PEAssembly::ValidateForExecution` refuses a manifest whose processor-architecture field is
     /// `afPA_NoPlatform` (0x70), raising `BadImageFormatException`, which PawPrint does not report.
@@ -866,7 +878,7 @@ module TestAssemblyBinding =
                 (fun () ->
                     AssemblyBinding.tryBind
                         loggerFactory
-                        [ root ]
+                        (TpaFixtures.ofDirectories [ root ])
                         (plainRequest imageSimpleName)
                         (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
@@ -901,33 +913,12 @@ module TestAssemblyBinding =
                 (fun () ->
                     AssemblyBinding.tryBind
                         loggerFactory
-                        [ root ]
+                        (TpaFixtures.ofDirectories [ root ])
                         (plainRequest imageSimpleName)
                         (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
         finally
             Directory.Delete (root, true)
-
-    /// A file named with a dotless i where the request has `i`: CoreCLR's map of trusted platform
-    /// assemblies may fold the two together, where an ordinal comparison of file names does not,
-    /// so neither "not found" nor a bind is known to be right.
-    [<Test>]
-    let ``a runtime-dir file whose non-ASCII name may fold to the request is refused`` () : unit =
-        withRuntimeDir
-            "BındProbe.dll"
-            (fun root ->
-                let _messages, loggerFactory = LoggerFactory.makeTest ()
-
-                expectRefusal
-                    "not ASCII"
-                    (fun () ->
-                        AssemblyBinding.tryBind
-                            loggerFactory
-                            [ root ]
-                            (plainRequest "BindProbe")
-                            (LoadedAssemblies.empty HostImage.nativeRuntime)
-                    )
-            )
 
     /// An I386 image that is not IL-only holds native code, which CoreCLR does not run on Unix and
     /// PawPrint cannot run at all.
@@ -958,7 +949,7 @@ module TestAssemblyBinding =
                 (fun () ->
                     AssemblyBinding.tryBind
                         loggerFactory
-                        [ root ]
+                        (TpaFixtures.ofDirectories [ root ])
                         (plainRequest imageSimpleName)
                         (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
@@ -986,58 +977,10 @@ module TestAssemblyBinding =
                 expectRefusal
                     "dynamic assembly"
                     (fun () ->
-                        AssemblyBinding.tryBind loggerFactory [ root ] (plainRequest imageSimpleName) assemblies
-                    )
-            )
-
-    /// A dangling ASCII entry does not answer the probe, so the binder must check non-ASCII
-    /// names in subsequent directories before deciding whether the request binds or misses.
-    [<Test>]
-    let ``a dangling ASCII match does not hide a later non-ASCII candidate`` () : unit =
-        withRuntimeDir
-            (Path.Combine ("second", "BındProbe.dll"))
-            (fun root ->
-                let _messages, loggerFactory = LoggerFactory.makeTest ()
-                let first = Path.Combine (root, "first")
-                let second = Path.Combine (root, "second")
-                Directory.CreateDirectory first |> ignore<DirectoryInfo>
-
-                File.CreateSymbolicLink (Path.Combine (first, "BindProbe.dll"), Path.Combine (root, "absent.dll"))
-                |> ignore<FileSystemInfo>
-
-                expectRefusal
-                    "not ASCII"
-                    (fun () ->
                         AssemblyBinding.tryBind
                             loggerFactory
-                            [ first ; second ]
-                            (plainRequest "BindProbe")
-                            (LoadedAssemblies.empty HostImage.nativeRuntime)
+                            (TpaFixtures.ofDirectories [ root ])
+                            (plainRequest imageSimpleName)
+                            assemblies
                     )
-            )
-
-    /// A successful first bind must stop enumerating runtime directories, in both the
-    /// name check and the image probe.
-    [<Test>]
-    let ``a bound image leaves later runtime directories unread`` () : unit =
-        withRuntimeDir
-            (imageSimpleName + ".dll")
-            (fun root ->
-                let _messages, loggerFactory = LoggerFactory.makeTest ()
-
-                let directories : seq<string> =
-                    seq {
-                        yield root
-                        failwith "a successful bind must not enumerate later runtime directories"
-                    }
-
-                match
-                    AssemblyBinding.tryBind
-                        loggerFactory
-                        directories
-                        (plainRequest imageSimpleName)
-                        (LoadedAssemblies.empty HostImage.nativeRuntime)
-                with
-                | AssemblyBindResult.Bound (_, bound) -> bound.Name.Name |> shouldEqual imageSimpleName
-                | AssemblyBindResult.NotFound -> failwith "expected the first directory's image to bind"
             )

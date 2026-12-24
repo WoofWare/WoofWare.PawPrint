@@ -19,7 +19,7 @@ module TestUserGuideSweeps =
 
     /// The guest configuration which the documents would make for a Linux machine.
     let private linux () : GuestConfig =
-        UserGuide.guestConfig NullLoggerFactory.Instance (UserGuideGuest.runtimeDirs SimulatedUnixPlatform.linuxX64) []
+        UserGuide.guestConfig NullLoggerFactory.Instance (UserGuideGuest.assemblies SimulatedUnixPlatform.linuxX64) []
 
     /// How the guest `source` ends with each of `seeds`, on the machine that `configure` makes.
     let private sweep

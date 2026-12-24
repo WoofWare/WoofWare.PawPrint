@@ -28,7 +28,7 @@ module TestLowLevelMonitor =
 
     let private baseState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
+        IlMachineState.initial loggerFactory TpaFixtures.empty HostImage.nativeRuntime corelib
 
     /// ThreadState placeholder: monitor transitions only touch `Status`,
     /// so a frameless stub is sufficient. Any code path that tries to

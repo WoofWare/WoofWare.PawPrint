@@ -19,17 +19,9 @@ module TestFSharpPureCases =
 
     let private projectName = "WoofWare.PawPrint.Test.FSharpPureCases"
 
-    /// The cases' publish. Checked against the shared framework only, not against every directory
-    /// the guest runs along: that list also holds the test assembly's own directory, whose
-    /// FSharp.Core the publish's is meant to shadow.
+    /// The cases' publish.
     let private published : Lazy<PublishedGuest> =
-        lazy
-            GuestPublish.publish
-                GuestPublish.thisHost
-                projectName
-                $"%s{projectName}.fsproj"
-                projectName
-                [ FrameworkUnderTest.sharedFrameworkDirectory () ]
+        lazy GuestPublish.publish GuestPublish.thisHost projectName $"%s{projectName}.fsproj" projectName
 
     [<OneTimeTearDown>]
     let removePublish () : unit =

@@ -558,7 +558,7 @@ class Program
         let journey =
             journey
                 "LowLevelFutexThreadPool.cs"
-                (HostConfig.Default (runtimeDirsPreferringLinux frameworkDir))
+                (HostConfig.Default (linuxAssemblies frameworkDir))
                 (Roslyn.compile [ source ])
 
         match journey.Outcome with

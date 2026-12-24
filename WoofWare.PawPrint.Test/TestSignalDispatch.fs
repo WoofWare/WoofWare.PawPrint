@@ -66,7 +66,7 @@ module TestSignalDispatch =
         let initialState =
             IlMachineState.initial
                 loggerFactory
-                ImmutableArray.Empty
+                TpaFixtures.empty
                 (NativeRuntimeMachine.ofCoreLib fixture.CoreLib)
                 fixture.CoreLib
 
