@@ -7354,16 +7354,18 @@ module NativeSystemNative =
             // not on an Apple platform, where they throw instead.
             let operation = "SystemNative_LockFileRegion"
             let offset = NativeCall.int64Argument operation instruction.Arguments.[1]
-            let length = NativeCall.int64Argument operation instruction.Arguments.[2]
+            let length = lazy (NativeCall.int64Argument operation instruction.Arguments.[2])
 
-            // Ahead of the descriptor, which the C has not looked at yet.
-            if offset < 0L || length < 0L then
+            // Ahead of the descriptor, which the C has not looked at yet, as it has not at the length
+            // when the offset is negative.
+            if offset < 0L || length.Force () < 0L then
                 withErrnoOnly ctx UnixError.EINVAL state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
             else
 
             let fd = fdArgument operation instruction.Arguments.[0]
+            let length = length.Force ()
 
             let lock =
                 {

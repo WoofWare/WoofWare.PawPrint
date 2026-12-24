@@ -70,6 +70,9 @@ unsafe class Program
         check = 6;
         // No descriptor at all, which the shim has not looked at.
         if (Lock(typeof(int).TypeHandle.Value, -1, 1, LockType.F_WRLCK) != -EINVAL) return check;
+        check = 7;
+        // Nor any length, which a negative offset stops it from looking at.
+        if (Lock(-1, -1, (long)typeof(int).TypeHandle.Value, LockType.F_WRLCK) != -EINVAL) return check;
 
         if (!linux)
         {
