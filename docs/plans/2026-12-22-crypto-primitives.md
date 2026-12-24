@@ -144,7 +144,7 @@ One PR each, unless a stage says otherwise.
    OpenSSL's versions differ.
 9. **The OpenSSL version** (`KernelConfig.OpenSslVersion`, done), then SHA-3, SHAKE, HKDF, ChaCha20-Poly1305 and
    KBKDF (done).
-10. **RSA, then elliptic curves.** Needs a plan of its own.
+10. **RSA, then elliptic curves.** `docs/plans/2026-12-23-public-key-crypto.md` is the plan.
 11. **The Apple shim** for the same algorithms. A guest reaches it only on an emulated Darwin kernel, and the
     implementations are shared, so each part can follow its OpenSSL counterpart whenever a guest needs it.
 
