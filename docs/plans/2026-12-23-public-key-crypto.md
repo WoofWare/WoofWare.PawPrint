@@ -114,9 +114,9 @@ One PR each.
    two smaller ones, and takes the private exponent modulo the least common multiple. 3.0.2 does not put the greater
    prime first. PawPrint does the same.
 6. **EC keys**, in three PRs, because .NET 11's shim replaced the natives. First the **arithmetic** of the three curves
-   (done). Then named curves, import, export and generation **on .NET 10**, over `EC_KEY`, `BIGNUM` and the `EVP_PKEY`
-   that CoreLib wraps a key in, with `CryptoNative_ErrClearError`, which an import calls. Then the same **on .NET 11**,
-   whose CoreLib has only the `EVP_PKEY`, from natives such as `CryptoNative_EvpPKeyCreateByEcParameters`.
+   (done). Then named curves, import, export and generation **on .NET 10** (done), over `EC_KEY`, `BIGNUM` and the
+   `EVP_PKEY` that CoreLib wraps a key in, with `CryptoNative_ErrClearError`, which an import calls. Then the same **on
+   .NET 11**, whose CoreLib has only the `EVP_PKEY`, from natives such as `CryptoNative_EvpPKeyCreateByEcParameters`.
 7. **ECDSA**, then **ECDH**.
 
 Not planned: explicitly parameterised curves, keys held by an OpenSSL engine or provider, DSA, the post-quantum
