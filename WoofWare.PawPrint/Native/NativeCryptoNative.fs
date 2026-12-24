@@ -9,8 +9,8 @@ open System.Text
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
 /// `Interop.EVP.DigestAlgs.cs`), the HMAC ones (`Interop.Hmac.cs`), `CryptoNative_Pbkdf2`, the
 /// `EVP_KDF` ones for HKDF and KBKDF (`Interop.EVP.Kdf.cs`), the `EVP_PKEY` ones that read, write and
-/// count references to an RSA key (`Interop.EvpPkey.cs`), or sign, verify, encrypt or
-/// decrypt with one (`Interop.EvpPkey.Rsa.cs`), and the
+/// count references to an RSA key (`Interop.EvpPkey.cs`), or make, sign, verify,
+/// encrypt or decrypt with one (`Interop.EvpPkey.Rsa.cs`), and the
 /// EVP cipher ones for AES, triple DES and ChaCha20-Poly1305 (`Interop.EVP.Cipher.cs`). Also
 /// the `CryptoNative_EnsureOpenSslInitialized` call that `Interop.CryptoInitializer`'s class
 /// constructor makes before any of them (every other `Interop.Crypto` member is preceded by that
@@ -2404,6 +2404,20 @@ module NativeCryptoNative =
     [<Literal>]
     let private rsaAlgorithmId = 6
 
+    /// Answers an `EVP_PKEY*` for `key`, to which the guest then has the one reference.
+    let private answerNewPkey (key : RsaKey) (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult =
+        let handle, registry =
+            OpenSslObjectTable.add
+                EvpPkeyHandle
+                {
+                    Key = key
+                    References = 1
+                }
+                state.EvpPkeys
+
+        withPkeys registry state
+        |> pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.EvpPkey handle)) ctx
+
     /// `EVP_PKEY* CryptoNative_Decode<Format>(const uint8_t* buf, int32_t len, int32_t algId)`: OpenSSL's
     /// reader for that format, and then the shim's own check of the key. `operation` is the entry point,
     /// `format` its format's name, and `tryRead` finds the key in it.
@@ -2451,18 +2465,49 @@ module NativeCryptoNative =
                 |> pushNativeInt (NativeIntSource.Verbatim 0L) ctx
             | Ok () ->
 
-            let handle, registry =
-                OpenSslObjectTable.add
-                    EvpPkeyHandle
-                    {
-                        Key = key
-                        References = 1
-                    }
-                    state.EvpPkeys
-
-            withPkeys registry state
-            |> pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.EvpPkey handle)) ctx
+            answerNewPkey key ctx state
         | _ -> NativeCall.refuseDeclaration ctx "nint (byte*, int, int)"
+
+    let private rsaGenerateKey (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `EVP_PKEY* CryptoNative_RsaGenerateKey(int keySize)`: `EVP_PKEY_keygen`. A key is not the one that
+        // OpenSSL would make from the same random bytes, but one that it could make from some.
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            let operation = "CryptoNative_RsaGenerateKey"
+            let bits = NativeCall.int32Argument operation instruction.Arguments.[0]
+
+            if bits < 512 || bits > 16384 || bits % 8 <> 0 then
+                failwith
+                    $"%s{operation}: keySize is %d{bits}. CoreLib asks only for a multiple of 8 from 512 to 16384, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+            let method = OpenSslVersion.rsaKeyGeneration bits state.Kernel.OpenSslVersion
+
+            let rec prime (kernel : EmulatedKernel) : System.Numerics.BigInteger * EmulatedKernel =
+                let seed, kernel =
+                    LinuxGetRandom.fill operation ctx.Thread (RsaKeyGeneration.seedLength bits) 0u kernel
+
+                match RsaKeyGeneration.tryPrime method bits seed with
+                | Some prime -> prime, kernel
+                | None -> prime kernel
+
+            let first, kernel = prime state.Kernel
+
+            let rec key (kernel : EmulatedKernel) : RsaKey * EmulatedKernel =
+                let second, kernel = prime kernel
+
+                match RsaKeyGeneration.tryKey method bits first second with
+                | Some key -> key, kernel
+                | None -> key kernel
+
+            let key, kernel = key kernel
+
+            state.MapKernel (fun _ -> kernel) |> answerNewPkey key ctx
+        | _ -> NativeCall.refuseDeclaration ctx "nint (int)"
 
     let private evpPkeyDestroy (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -3264,6 +3309,8 @@ module NativeCryptoNative =
                 "CryptoNative_DecodePkcs8PrivateKey"
             ),
             decodePkey "CryptoNative_DecodePkcs8PrivateKey" "PKCS#8 PrivateKeyInfo" RsaKey.tryOfPkcs8
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_RsaGenerateKey"),
+            rsaGenerateKey
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpPkeyDestroy"),
             evpPkeyDestroy
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_UpRefEvpPkey"),

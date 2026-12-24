@@ -76,6 +76,19 @@ module OpenSslVersion =
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 -> false
 
+    /// How it makes an RSA key of `bits` bits.
+    let rsaKeyGeneration (bits : int) (version : OpenSslVersion) : RsaKeyGenerationMethod =
+        match version with
+        | OpenSslVersion.V1_1_1w -> RsaKeyGenerationMethod.Traditional
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 when bits < 2048 -> RsaKeyGenerationMethod.Traditional
+        | OpenSslVersion.V3_0_2 -> RsaKeyGenerationMethod.Sp80056B false
+        | OpenSslVersion.V3_0_22
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 -> RsaKeyGenerationMethod.Sp80056B true
+
     /// Whether its HKDF takes an info of `length` bytes. False where it has no HKDF. Throws for a length
     /// on which the version has not been measured.
     let hkdfAcceptsInfo (length : int) (version : OpenSslVersion) : bool =
