@@ -7236,6 +7236,216 @@ module NativeSystemNative =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
+    /// The guest's answer to a call that returns what the system call did, or -1 and an errno.
+    let private completeSyscall
+        (ctx : NativeCallContext)
+        (answer : SyscallAnswer)
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+        (state : IlMachineState)
+        : NativeHandlerResult
+        =
+        let code, state =
+            match answer with
+            | SyscallAnswer.Completed code -> Checked.int32<int64> code, withAnswered system state
+            | SyscallAnswer.Failed error -> -1, withErrno ctx error system state
+
+        state
+        |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim code)) ctx.Thread
+        |> NativeHandlerResult.completed
+
+    let private fSync (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `int32_t SystemNative_FSync(intptr_t fd)` (pal_io.c): an EINTR-retrying `fsync(2)`,
+            // which on Darwin is only what follows an `fcntl(F_FULLFSYNC)` that failed. If the
+            // `fsync` then succeeds, errno still holds the first call's failure.
+            let operation = "SystemNative_FSync"
+            let fd = fdArgument operation instruction.Arguments.[0]
+            let caller = state.Kernel.Caller ctx.Thread
+
+            let answer, system, state =
+                try
+                    let fsync
+                        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+                        (state : IlMachineState)
+                        =
+                        UnixDescriptor.fsync caller fd system, system, state
+
+                    match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+                    | SimulatedUnixFlavour.Linux -> fsync state.Kernel.System state
+                    | SimulatedUnixFlavour.Darwin ->
+                        match UnixDescriptor.fcntl caller fd FcntlNumbering.DarwinFullSync 0 state.Kernel.System with
+                        | SyscallAnswer.Completed _ as answer, system -> answer, system, state
+                        | SyscallAnswer.Failed error, system -> withErrno ctx error system state |> fsync system
+                with :? UnmodelledException as e ->
+                    KernelRefusal.fail $"%s{operation}: fd %d{fd}" e
+
+            completeSyscall ctx answer system state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private sync (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Void ->
+            // `void SystemNative_Sync(void)` (pal_io.c): `sync(2)`, which cannot fail and reports
+            // nothing. This machine never loses power, so there is nothing for it to save.
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void ()"
+
+    let private fAllocate (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `int32_t SystemNative_FAllocate(intptr_t fd, int64_t offset, int64_t length)`
+            // (pal_io.c): on Linux `fallocate(FALLOC_FL_KEEP_SIZE)`, and on Darwin
+            // `fcntl(F_PREALLOCATE)`, each behind an EINTR retry. The shipped release build
+            // compiles out its assertion that `offset` is 0. `SafeFileHandle.Init` calls it for a
+            // file created with a preallocation size.
+            let operation = "SystemNative_FAllocate"
+            let fd = fdArgument operation instruction.Arguments.[0]
+            let offset = NativeCall.int64Argument operation instruction.Arguments.[1]
+            let length = NativeCall.int64Argument operation instruction.Arguments.[2]
+            let caller = state.Kernel.Caller ctx.Thread
+
+            let answer, system =
+                try
+                    match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+                    | SimulatedUnixFlavour.Linux ->
+                        let keepSize = 1
+                        UnixDescriptor.fallocate caller fd keepSize offset length state.Kernel.System
+                    | SimulatedUnixFlavour.Darwin when offset <> 0L ->
+                        failwith
+                            $"%s{operation}: offset %d{offset}: PawPrint does not know what Darwin's F_PREALLOCATE makes of an offset other than 0 from the end of the file's storage"
+                    | SimulatedUnixFlavour.Darwin -> UnixDescriptor.preallocate caller fd length state.Kernel.System
+                with :? UnmodelledException as e ->
+                    KernelRefusal.fail $"%s{operation}: fd %d{fd}, offset %d{offset}, length %d{length}" e
+
+            completeSyscall ctx answer system state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint fd, long offset, long length)"
+
+    let private lockFileRegion (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int16 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `int32_t SystemNative_LockFileRegion(intptr_t fd, int64_t offset, int64_t length,
+            // int16_t lockType)` (pal_io.c): an EINTR-retrying `fcntl(F_SETLK)` of bytes counted
+            // from the start of the file. `FileStream.Lock` and `FileStream.Unlock` call it, but
+            // not on an Apple platform, where they throw instead.
+            let operation = "SystemNative_LockFileRegion"
+            let offset = NativeCall.int64Argument operation instruction.Arguments.[1]
+            let length = lazy (NativeCall.int64Argument operation instruction.Arguments.[2])
+
+            // Ahead of the descriptor, which the C has not looked at yet, as it has not at the length
+            // when the offset is negative.
+            if offset < 0L || length.Force () < 0L then
+                withErrnoOnly ctx UnixError.EINVAL state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+                |> NativeHandlerResult.completed
+            else
+
+            let fd = fdArgument operation instruction.Arguments.[0]
+            let length = length.Force ()
+
+            let lock =
+                {
+                    Type =
+                        NativeCall.int16Argument operation instruction.Arguments.[3]
+                        |> RecordLockPal.toPlatform (SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform)
+                    Whence = 0s
+                    Start = offset
+                    Length = length
+                }
+
+            let answer, system =
+                try
+                    UnixDescriptor.setRecordLock
+                        (state.Kernel.Caller ctx.Thread)
+                        fd
+                        (RecordLockPointer.Readable lock)
+                        state.Kernel.System
+                with
+                | :? UnmodelledException
+                | :? PlatformNotSupportedException as e ->
+                    KernelRefusal.fail $"%s{operation}: fd %d{fd}, offset %d{offset}, length %d{length}" e
+
+            completeSyscall ctx answer system state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (nint fd, long offset, long length, short lockType), where lockType may be an enum over short"
+
+    /// `SystemNative_FcntlGetPipeSz` and `SystemNative_FcntlSetPipeSz` (pal_io.c): an
+    /// EINTR-retrying `fcntl(2)` of Linux's `command`, for which Darwin's headers have no name, so
+    /// its shim answers `ENOTSUP` whatever the descriptor.
+    let private pipeSizeCall
+        (ctx : NativeCallContext)
+        (operation : string)
+        (command : int)
+        (argument : int)
+        : NativeHandlerResult
+        =
+        let state = ctx.State
+
+        let answer, system =
+            match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+            | SimulatedUnixFlavour.Darwin -> SyscallAnswer.Failed UnixError.ENOTSUP, state.Kernel.System
+            | SimulatedUnixFlavour.Linux ->
+                let fd = fdArgument operation ctx.Instruction.Arguments.[0]
+
+                try
+                    UnixDescriptor.fcntl (state.Kernel.Caller ctx.Thread) fd command argument state.Kernel.System
+                with :? UnmodelledException as e ->
+                    KernelRefusal.fail $"%s{operation}: fd %d{fd}, argument %d{argument}" e
+
+        completeSyscall ctx answer system state
+
+    let private fcntlGetPipeSz (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            pipeSizeCall ctx "SystemNative_FcntlGetPipeSz" FcntlNumbering.LinuxGetPipeSize 0
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private fcntlSetPipeSz (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "SystemNative_FcntlSetPipeSz"
+
+            NativeCall.int32Argument operation instruction.Arguments.[1]
+            |> pipeSizeCall ctx operation FcntlNumbering.LinuxSetPipeSize
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint fd, int size)"
+
     let private fcntlSetIsNonBlocking (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -12200,6 +12410,12 @@ module NativeSystemNative =
             fileSystemSupportsLocking
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CopyFile"), copyFileNative
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FTruncate"), fTruncate
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FSync"), fSync
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Sync"), sync
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FAllocate"), fAllocate
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LockFileRegion"), lockFileRegion
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FcntlGetPipeSz"), fcntlGetPipeSz
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FcntlSetPipeSz"), fcntlSetPipeSz
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FChMod"), fChMod
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_UTimensat"), uTimensat
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FUTimens"), fUTimens
