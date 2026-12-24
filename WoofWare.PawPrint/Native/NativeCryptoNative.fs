@@ -4239,6 +4239,78 @@ module NativeCryptoNative =
             state |> emptiedErrorQueue ctx |> pushInt32 1 ctx
         | _ -> pushInt32 0 ctx state
 
+    let private evpPKeyDeriveSecretAgreement (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpPKeyDeriveSecretAgreement(EVP_PKEY* pkey, void* extraHandle, EVP_PKEY* peerKey,
+        // uint8_t* secret, uint32_t secretLength)`: how many bytes it wrote, which is as much of the secret as there
+        // is room for, or 0.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EvpPKeyDeriveSecretAgreement"
+            let args = instruction.Arguments
+
+            let secretLength = NativeCall.uint32Argument operation args.[4]
+
+            let isNullPkey (index : int) (name : string) : bool =
+                openSslPointerArgument operation name args.[index] = OpenSslPointerArgument.Null
+
+            if
+                isNullPkey 0 "pkey"
+                || isNullPkey 2 "peerKey"
+                || secretLength = 0u
+                || argumentIsNull operation 3 "secret" args
+            then
+                // The C looks for these before it touches the error queue.
+                pushInt32 0 ctx state
+            else
+
+            requireNoExtraHandle operation args.[1]
+            let state = emptiedErrorQueue ctx state
+            let key = ecPkeyNumbersArgument operation "pkey" args.[0] state
+            let peer = ecPkeyNumbersArgument operation "peerKey" args.[2] state
+
+            let fail (failure : EcAgreementFailure) : NativeHandlerResult =
+                state |> failedWith (OpenSslError.EcAgreement failure) ctx |> pushInt32 0 ctx
+
+            // In OpenSSL's order.
+            if key.Curve <> peer.Curve then
+                fail EcAgreementFailure.DifferentCurves
+            elif
+                secretLength > uint32<int> System.Int32.MaxValue
+                && not (OpenSslVersion.hasProviders state.Kernel.OpenSslVersion)
+            then
+                failwith
+                    $"%s{operation}: secretLength is %d{secretLength}, which is above %d{System.Int32.MaxValue}. OpenSSL 1.1.1 then fails, however long the secret is. CoreLib passes 128, so this is a hand-rolled P/Invoke, and PawPrint does not model the error OpenSSL reports. Pass the length of the buffer."
+            else
+
+            match key.D with
+            | None -> fail EcAgreementFailure.NoPrivateKey
+            | Some d ->
+
+            let secret = EcKey.agree key.Curve d peer.X peer.Y
+            let written = min (uint32<int> secret.Length) secretLength |> int<uint32>
+
+            let destination =
+                NativeSystemNative.bufferPointerArgument operation "secret" args.[3]
+                |> NativeSystemNative.requireUnscreenedStorage operation "secret"
+
+            state
+            |> NativeSystemNative.writeBytesThrough
+                ctx
+                operation
+                destination
+                (ImmutableArray.CreateRange (Seq.take written secret))
+            |> pushInt32 written ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, nint, nint, byte*, uint)"
+
     let private objNid2Obj (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -4721,6 +4793,11 @@ module NativeCryptoNative =
             bigNumToBinary
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpPkeyCreate"),
             evpPkeyCreate
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EvpPKeyDeriveSecretAgreement"
+            ),
+            evpPKeyDeriveSecretAgreement
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_ObjNid2Obj"),
             objNid2Obj
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_ObjObj2Txt"),
