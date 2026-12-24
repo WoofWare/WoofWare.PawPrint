@@ -17,8 +17,8 @@ module internal InheritedFrameworkChoice =
             |> Option.map (fun value -> $"%s{name}=%s{value}")
         )
 
-    /// Those of the variables which are set here and which the framework locator does not follow, so
-    /// that the App resolves no launch.
-    let unfollowed : string list =
-        [ "DOTNET_ROLL_FORWARD_ON_NO_CANDIDATE_FX" ; "DOTNET_DISABLE_RUNTIME_VERSIONS" ]
+    /// Those of the variables which are set here. With any of them, the App may resolve other frameworks
+    /// than a launch's runtimeconfig names, or refuse every launch.
+    let set : string list =
+        HostAssemblies.variablesChoosingFrameworks
         |> List.filter (fun name -> not (String.IsNullOrEmpty (Environment.GetEnvironmentVariable name)))

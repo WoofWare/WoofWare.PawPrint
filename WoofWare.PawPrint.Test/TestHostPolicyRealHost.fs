@@ -414,6 +414,9 @@ public static class Program
     /// application in `appDir` what `HostPolicy.resolveTpa` gives for `input`, which the host's
     /// trace gave; or, for an application with no `deps.json`, to refuse it. The application gets
     /// `runtimeConfig` beside it, where the App reads it.
+    ///
+    /// Requires nothing if this process inherited a choice of frameworks: `launch` overrides it for the
+    /// host, and nothing can for the App.
     let private checkAppAgrees
         (description : string)
         (appDir : string)
@@ -421,6 +424,11 @@ public static class Program
         (input : HostPolicyInput)
         : unit
         =
+        if not InheritedFrameworkChoice.set.IsEmpty then
+            TestContext.Out.WriteLine
+                $"%A{InheritedFrameworkChoice.set} are set, so HostAssemblies.resolve is not compared: %s{description}"
+        else
+
         let application = Path.Combine (appDir, guestName + ".dll")
         File.WriteAllText (RuntimeConfig.pathForAssembly application, runtimeConfig)
 
@@ -446,8 +454,6 @@ public static class Program
 
         match HostPolicy.resolveTpa input, actual with
         | _, Error (HostAssembliesError.NoDepsJson _) when not hasDepsJson -> ()
-        | _, Error (HostAssembliesError.FrameworksUnresolved _) when not InheritedFrameworkChoice.unfollowed.IsEmpty ->
-            ()
         | _,
           Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible (HostPolicyUnreproducible.UnmodelledSettings settings))) when
             hasStore && settings |> List.forall _.IsSharedStore

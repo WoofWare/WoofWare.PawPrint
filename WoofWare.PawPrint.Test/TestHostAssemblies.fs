@@ -76,40 +76,43 @@ module TestHostAssemblies =
         }
 
     let private withLaunch (options : string) (body : Launch -> unit) : unit =
-        for place in
-            [
-                Path.Combine (Path.GetDirectoryName RealRuntime.muxerPath, "store")
-                "/opt/coreservicing"
-            ] do
-            if Path.Exists place then
-                Assert.Inconclusive $"%s{place} exists, so the App refuses every launch on this machine."
+        HostPlatform.onUnixHost
+        <| fun _ ->
 
-        if not InheritedFrameworkChoice.unfollowed.IsEmpty then
-            Assert.Inconclusive
-                $"%A{InheritedFrameworkChoice.unfollowed} are set, so the App refuses every launch from this process."
+            for place in
+                [
+                    Path.Combine (Path.GetDirectoryName RealRuntime.muxerPath, "store")
+                    "/opt/coreservicing"
+                ] do
+                if Path.Exists place then
+                    Assert.Inconclusive $"%s{place} exists, so the App refuses every launch on this machine."
 
-        let root = Directory.CreateTempSubdirectory "pawprint-host-assemblies-"
+            if not InheritedFrameworkChoice.set.IsEmpty then
+                Assert.Inconclusive
+                    $"%A{InheritedFrameworkChoice.set} are set, so the App may not run a launch on the framework it names."
 
-        try
-            let root' = FrameworkUnderTest.resolveLinks root.FullName
-            let application = Path.Combine (root', "app", guestName + ".dll")
-            let elsewhere = Path.Combine (root', "elsewhere")
-            Directory.CreateDirectory elsewhere |> ignore<DirectoryInfo>
+            let root = Directory.CreateTempSubdirectory "pawprint-host-assemblies-"
 
-            Directory.CreateDirectory (Path.GetDirectoryName application)
-            |> ignore<DirectoryInfo>
+            try
+                let root' = FrameworkUnderTest.resolveLinks root.FullName
+                let application = Path.Combine (root', "app", guestName + ".dll")
+                let elsewhere = Path.Combine (root', "elsewhere")
+                Directory.CreateDirectory elsewhere |> ignore<DirectoryInfo>
 
-            File.WriteAllBytes (application, guestImage.Force ())
-            File.WriteAllText (RuntimeConfig.pathForAssembly application, runtimeConfig options)
-            File.WriteAllText (Path.ChangeExtension (application, ".deps.json"), depsJson [] None)
+                Directory.CreateDirectory (Path.GetDirectoryName application)
+                |> ignore<DirectoryInfo>
 
-            body
-                {
-                    Application = application
-                    Elsewhere = elsewhere
-                }
-        finally
-            root.Delete true
+                File.WriteAllBytes (application, guestImage.Force ())
+                File.WriteAllText (RuntimeConfig.pathForAssembly application, runtimeConfig options)
+                File.WriteAllText (Path.ChangeExtension (application, ".deps.json"), depsJson [] None)
+
+                body
+                    {
+                        Application = application
+                        Elsewhere = elsewhere
+                    }
+            finally
+                root.Delete true
 
     /// Resolve `launch` in an environment of `environment` and then `InheritedFrameworkChoice.environment`.
     let private resolveThrough
