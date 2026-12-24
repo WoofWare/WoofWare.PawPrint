@@ -110,7 +110,9 @@ One PR each.
    whose primes are not prime, which OpenSSL imports and then signs wrongly with.
 4. **RSA encryption** (done), PKCS#1 and OAEP. The verdicts were the same on every version. A buffer smaller than the
    modulus is refused by name: CoreLib never passes one, and OpenSSL 3.0.2 writes past its end.
-5. **RSA key generation.**
+5. **RSA key generation** (done). From 2048 bits on, OpenSSL 3 makes keys by NIST SP 800-56B: it builds each prime round
+   two smaller ones, and takes the private exponent modulo the least common multiple. 3.0.2 does not put the greater
+   prime first. PawPrint does the same.
 6. **EC keys**: named curves, import, export and generation, over `EC_KEY`, and the `EVP_PKEY` that CoreLib wraps one
    in. `CryptoNative_ErrClearError` too, which an import calls.
 7. **ECDSA**, then **ECDH**.
