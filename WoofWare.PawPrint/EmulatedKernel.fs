@@ -613,6 +613,9 @@ type EmulatedKernel =
         /// Whether the shim has loaded it yet, which `CryptoNative_EnsureOpenSslInitialized` does.
         /// Userspace state, like `PosixSignalShim`.
         OpenSslLoaded : bool
+        /// The last error in each thread's OpenSSL error queue. A thread without one has an empty queue, as
+        /// a new thread does.
+        OpenSslLastErrors : Map<ThreadId, OpenSslLastError>
         /// System.Native's own signal state: see `PosixSignalShim`. Userspace
         /// state rather than kernel state, like `ProcessRandom`: the shim keeps
         /// it in its own globals, and no syscall reports it.
@@ -1331,6 +1334,7 @@ module EmulatedKernel =
             CLibrary = CLibrary.ofPlatform platform
             OpenSslVersion = defaultOpenSslVersion
             OpenSslLoaded = false
+            OpenSslLastErrors = Map.empty
             PosixSignalShim = PosixSignalShim.initial
             CopyFileRangeSupport = CopyFileRangeSupport.Unprobed
             DirectoryStreamFds = Map.empty
@@ -1693,6 +1697,17 @@ module EmulatedKernel =
                     Map.remove thread kernel.LastPInvokeError
                 else
                     Map.add thread value kernel.LastPInvokeError
+        }
+
+    /// Set the last error in `thread`'s OpenSSL error queue, or empty the queue.
+    let withOpenSslLastError
+        (thread : ThreadId)
+        (error : OpenSslLastError option)
+        (kernel : EmulatedKernel)
+        : EmulatedKernel
+        =
+        { kernel with
+            OpenSslLastErrors = Map.change thread (fun _ -> error) kernel.OpenSslLastErrors
         }
 
     /// Placement policy: which simulated logical processor the `rotation`-th

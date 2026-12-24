@@ -633,6 +633,7 @@
     <Compile Include="TestShake.fs" />
     <Compile Include="TestHkdf.fs" />
     <Compile Include="TestKbkdf.fs" />
+    <Compile Include="TestOpenSslErrors.fs" />
     <Compile Include="TestCryptoNativeRandom.fs" />
     <Compile Include="TestInlineArrayLayout.fs" />
     <Compile Include="TestReinterpretCellAccess.fs" />

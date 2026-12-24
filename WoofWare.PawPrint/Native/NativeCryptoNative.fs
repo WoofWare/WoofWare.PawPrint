@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint
 open System
 open System.Buffers.Binary
 open System.Collections.Immutable
+open System.Text
 
 /// The `libSystem.Security.Cryptography.Native.OpenSsl` shim: the EVP digest entry points
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
@@ -11,7 +12,8 @@ open System.Collections.Immutable
 /// EVP cipher ones for AES, triple DES and ChaCha20-Poly1305 (`Interop.EVP.Cipher.cs`). Also
 /// the `CryptoNative_EnsureOpenSslInitialized` call that `Interop.CryptoInitializer`'s class
 /// constructor makes before any of them (every other `Interop.Crypto` member is preceded by that
-/// class constructor), and `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`.
+/// class constructor), `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`, and the two that
+/// `Interop.Crypto.CreateOpenSslCryptographicException` makes an exception from (`Interop.ERR.cs`).
 ///
 /// The digests modelled are the cases of `EvpMdAlgorithm`. The opaque pointers
 /// OpenSSL hands out are `NativeIntSource.OpenSslPtr`s rather than numbers, so a guest cannot
@@ -41,9 +43,12 @@ open System.Collections.Immutable
 /// that loads, else `libssl.so.3`, then `1.1`, then older. Its version is therefore a fact about
 /// the machine, as the C library's is, and can change under an unchanged runtime. It is host data
 /// here too (`KernelConfig.OpenSslVersion`). An entry point that does not consult it answers only what
-/// every OpenSSL the shim loads would answer, and refuses where they differ. The error codes and strings
-/// `CryptoNative_ErrGetExceptionError` and `CryptoNative_ErrErrorStringN` report differ between 1.1 and
-/// 3.x, and are not modelled.
+/// every OpenSSL the shim loads would answer, and refuses where they differ.
+///
+/// OpenSSL keeps a queue of errors for each thread, whose last CoreLib makes an exception of when a call
+/// fails (`CryptoNative_ErrGetExceptionError`). An entry point says here what it left there only for a
+/// failure that has been measured. After any other call the queue is `OpenSslLastError.NotModelled`, and
+/// reading it is refused.
 [<RequireQualifiedAccess>]
 module NativeCryptoNative =
     /// `EVP_MAX_MD_SIZE` from `<openssl/evp.h>`: the largest digest any `EVP_MD` produces,
@@ -65,6 +70,15 @@ module NativeCryptoNative =
         state
         |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt source) ctx.Thread
         |> NativeHandlerResult.completed
+
+    /// The calling thread's error queue ends with `error`.
+    let private failedWith (error : OpenSslError) (ctx : NativeCallContext) (state : IlMachineState) : IlMachineState =
+        let report = OpenSslError.report state.Kernel.OpenSslVersion error
+        state.MapKernel (EmulatedKernel.withOpenSslLastError ctx.Thread (Some (OpenSslLastError.Error report)))
+
+    /// The calling thread's error queue is empty, although the call failed.
+    let private failedSilently (ctx : NativeCallContext) (state : IlMachineState) : IlMachineState =
+        state.MapKernel (EmulatedKernel.withOpenSslLastError ctx.Thread None)
 
     /// What this shim will accept where OpenSSL takes an opaque pointer: one it handed out
     /// earlier, or a null.
@@ -1315,7 +1329,13 @@ module NativeCryptoNative =
         // looks at the output's length only once it has them all.
         if isNull key then
             // An empty key will do, but not one that is a null pointer.
-            pushInt32 0 ctx state
+            let failure =
+                if OpenSslVersion.kdfReportsNullParameter state.Kernel.OpenSslVersion then
+                    failedWith OpenSslError.PassedNullParameter
+                else
+                    failedSilently
+
+            state |> failure ctx |> pushInt32 0 ctx
         else
 
         let key = bytesOf key
@@ -1327,23 +1347,32 @@ module NativeCryptoNative =
             | Some info -> info.Length
 
         if not (OpenSslVersion.hkdfAcceptsInfo infoLength state.Kernel.OpenSslVersion) then
-            pushInt32 0 ctx state
+            state |> failedSilently ctx |> pushInt32 0 ctx
         else
 
         let info = bytesOfOptional info
 
-        let possible =
-            destination.Length > 0
-            && (
-                match mode with
-                | HkdfMode.ExtractOnly -> destination.Length = EvpDigestAlgorithm.digestSize algorithm
-                | HkdfMode.ExtractAndExpand
-                | HkdfMode.ExpandOnly -> destination.Length <= Hkdf.longestOutput algorithm
-            )
+        let failure =
+            if destination.Length = 0 then
+                Some (failedWith OpenSslError.HkdfNoOutput)
+            else
 
-        if not possible then
-            pushInt32 0 ctx state
-        else
+            match mode with
+            | HkdfMode.ExtractOnly ->
+                if destination.Length = EvpDigestAlgorithm.digestSize algorithm then
+                    None
+                else
+                    Some (failedWith OpenSslError.HkdfWrongOutputLength)
+            | HkdfMode.ExtractAndExpand
+            | HkdfMode.ExpandOnly ->
+                if destination.Length <= Hkdf.longestOutput algorithm then
+                    None
+                else
+                    Some failedSilently
+
+        match failure with
+        | Some failure -> state |> failure ctx |> pushInt32 0 ctx
+        | None ->
 
         let output =
             match mode with
@@ -1661,14 +1690,17 @@ module NativeCryptoNative =
             let keyBytes = BlockCipher.keySize cipher
             let keyLength = NativeCall.int32Argument operation instruction.Arguments.[2]
 
+            if cipher = BlockCipher.TripleDes && keyLength = 128 then
+                // OpenSSL refuses the length before it looks at any later argument. CoreLib asks for this in
+                // the one-shot methods of a `TripleDES` whose key is 16 bytes.
+                state
+                |> failedWith OpenSslError.InvalidCipherKeyLength ctx
+                |> pushNativeInt (NativeIntSource.Verbatim 0L) ctx
+            else
+
             if keyLength <> 8 * keyBytes then
-                match cipher, keyLength with
-                | BlockCipher.TripleDes, 128 ->
-                    failwith
-                        $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Block (cipher, mode)} takes %d{8 * keyBytes} bits. OpenSSL refuses the key, and real .NET throws a CryptographicException whose text depends on the version of OpenSSL, and PawPrint does not model it. CoreLib asks for this only in the one-shot methods of a TripleDES whose key is 16 bytes: give it all 24, or use CreateEncryptor or CreateDecryptor."
-                | _ ->
-                    failwith
-                        $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Block (cipher, mode)} takes %d{8 * keyBytes} bits. CoreLib chooses the cipher by the length of the key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+                failwith
+                    $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Block (cipher, mode)} takes %d{8 * keyBytes} bits. CoreLib chooses the cipher by the length of the key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
 
             let direction =
                 match NativeCall.int32Argument operation instruction.Arguments.[4] with
@@ -2279,8 +2311,7 @@ module NativeCryptoNative =
 
         match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_GetRandomBytes(uint8_t* buf, int32_t num)`: `ERR_clear_error();
-        // return RAND_bytes(buf, num) == 1;` (`openssl.c`). No OpenSSL error queue is modelled, so
-        // there is nothing to clear.
+        // return RAND_bytes(buf, num) == 1;` (`openssl.c`).
         //
         // OpenSSL answers from a DRBG it seeds with `getrandom(buf, len, 0)`, directly or through
         // glibc's `getentropy`, and reads no descriptor per call. Here each call is one such
@@ -2315,6 +2346,84 @@ module NativeCryptoNative =
             |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int)"
 
+    let private errGetExceptionError (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `uint64_t CryptoNative_ErrGetExceptionError(int32_t* isAllocFailure)`: `ERR_peek_last_error`, whose
+        // answer is 0 for an empty queue, and then `ERR_clear_error`. `isAllocFailure` may be null.
+        | [ ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64) ->
+            let operation = "CryptoNative_ErrGetExceptionError"
+
+            let code =
+                match Map.tryFind ctx.Thread state.Kernel.OpenSslLastErrors with
+                | None -> 0u
+                | Some (OpenSslLastError.Error report) -> report.Code
+                | Some (OpenSslLastError.NotModelled entryPoint) ->
+                    failwith
+                        $"%s{operation}: this thread's last call to OpenSSL was %s{entryPoint}, and PawPrint has no measurement of what error OpenSSL then reports, if any. CoreLib asks only once a call has failed. Have the handler for %s{entryPoint} record the failure as an OpenSslError, once real .NET has been seen to report it."
+
+            let state =
+                match NativeSystemNative.bufferPointerArgument operation "isAllocFailure" instruction.Arguments.[0] with
+                | BufferPointer.RawAddress 0UL -> state
+                | pointer ->
+                    let storage =
+                        NativeSystemNative.requireUnscreenedStorage operation "isAllocFailure" pointer
+
+                    // No `OpenSslError` is an allocation that failed.
+                    writeInt32 ctx operation storage 0 state
+
+            state.MapKernel (EmulatedKernel.withOpenSslLastError ctx.Thread None)
+            |> IlMachineState.pushToEvalStack'
+                (EvalStackValue.Int64 (Int64Source.Verbatim (int64<uint32> code)))
+                ctx.Thread
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "ulong (int*)"
+
+    let private errErrorStringN (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `void CryptoNative_ErrErrorStringN(uint64_t e, char* buf, int32_t len)`: `ERR_error_string_n`,
+        // which writes the text and a NUL, and no more of `buf`. It reads and changes no queue.
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Void ->
+            let operation = "CryptoNative_ErrErrorStringN"
+
+            let code =
+                uint64<int64> (NativeCall.int64Argument operation instruction.Arguments.[0])
+
+            let text =
+                match OpenSslError.ofCode state.Kernel.OpenSslVersion code with
+                | Some report -> report.Text
+                | None ->
+                    failwith
+                        $"%s{operation}: e is 0x%08X{code}, which is not the code of an error PawPrint reports on OpenSSL %O{state.Kernel.OpenSslVersion}. CoreLib passes only what CryptoNative_ErrGetExceptionError answered, so this is a hand-rolled P/Invoke, and PawPrint does not know OpenSSL's text for any other code."
+
+            let bytes = Encoding.ASCII.GetBytes (text + "\000")
+            let len = NativeCall.int32Argument operation instruction.Arguments.[2]
+
+            // Without a byte to spare, OpenSSL takes the text to have been cut off, and writes a shorter one.
+            if len <= bytes.Length then
+                failwith
+                    $"%s{operation}: len is %d{len}, and the text needs %d{bytes.Length + 1} bytes. CoreLib gives it 1024 or more, so this is a hand-rolled P/Invoke, and PawPrint does not model the shorter text OpenSSL then gives."
+
+            let buf =
+                NativeSystemNative.bufferPointerArgument operation "buf" instruction.Arguments.[1]
+                |> NativeSystemNative.requireUnscreenedStorage operation "buf"
+
+            state
+            |> NativeSystemNative.writeBytesThrough ctx operation buf (ImmutableArray.CreateRange bytes)
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (ulong, byte*, int)"
+
     /// The entry points that need no OpenSSL, and so answer before it has been loaded.
     let private withoutOpenSsl : (NativeIdentity * KeyedNativeHandler) list =
         [
@@ -2329,7 +2438,19 @@ module NativeCryptoNative =
             openSslAvailable
         ]
 
-    /// The entry points that call OpenSSL.
+    /// The entry points that are about OpenSSL's error queue.
+    let private overErrorQueue : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_ErrGetExceptionError"
+            ),
+            errGetExceptionError
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_ErrErrorStringN"),
+            errErrorStringN
+        ]
+
+    /// The other entry points that call OpenSSL.
     let private overOpenSsl : (NativeIdentity * KeyedNativeHandler) list =
         [
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha256"),
@@ -2510,15 +2631,33 @@ module NativeCryptoNative =
             getRandomBytes
         ]
 
+    let private entryPointName (identity : NativeIdentity) : string =
+        match identity with
+        | NativeIdentity.PInvoke (_, entryPoint) -> entryPoint
+        | other -> $"%O{other}"
+
+    /// `handler`, after which nothing is known of the calling thread's error queue but what `handler` says
+    /// of it.
+    let private changingErrorQueue
+        (identity : NativeIdentity, handler : KeyedNativeHandler)
+        : NativeIdentity * KeyedNativeHandler
+        =
+        let unknown = OpenSslLastError.NotModelled (entryPointName identity)
+
+        let handler (ctx : NativeCallContext) : NativeHandlerResult =
+            handler
+                { ctx with
+                    State = ctx.State.MapKernel (EmulatedKernel.withOpenSslLastError ctx.Thread (Some unknown))
+                }
+
+        identity, handler
+
     /// `handler`, refused until `CryptoNative_EnsureOpenSslInitialized` has been called.
     let private onceLoaded
         (identity : NativeIdentity, handler : KeyedNativeHandler)
         : NativeIdentity * KeyedNativeHandler
         =
-        let name =
-            match identity with
-            | NativeIdentity.PInvoke (_, entryPoint) -> entryPoint
-            | other -> $"%O{other}"
+        let name = entryPointName identity
 
         let handler (ctx : NativeCallContext) : NativeHandlerResult =
             if not ctx.State.Kernel.OpenSslLoaded then
@@ -2532,4 +2671,5 @@ module NativeCryptoNative =
     /// The `libSystem.Security.Cryptography.Native.OpenSsl` entry points this module implements, keyed by
     /// the native each implements.
     let handlers : (NativeIdentity * KeyedNativeHandler) list =
-        withoutOpenSsl @ List.map onceLoaded overOpenSsl
+        withoutOpenSsl
+        @ List.map onceLoaded (overErrorQueue @ List.map changingErrorQueue overOpenSsl)
