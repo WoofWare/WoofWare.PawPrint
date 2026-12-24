@@ -943,7 +943,7 @@ module NativeSystemNative =
     /// follows it; and `SystemNative_Poll` writes back only each entry's
     /// `TriggeredEvents`, leaving the `FileDescriptor` and `Events` the caller
     /// set exactly as they were.
-    let private bufferFieldAt
+    let internal bufferFieldAt
         (ctx : NativeCallContext)
         (operation : string)
         (buffer : ManagedPointerSource)
