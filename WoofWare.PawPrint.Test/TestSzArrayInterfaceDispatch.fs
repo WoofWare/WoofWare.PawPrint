@@ -327,7 +327,7 @@ module TestSzArrayInterfaceDispatch =
                 let _, resolved =
                     ConcreteVirtualDispatch.tryResolveVirtualImplementation
                         loggerFactory
-                        state.DotnetRuntimeDirs
+                        state.Assemblies
                         bct
                         concretizedMethod.Generics
                         concretizedMethod

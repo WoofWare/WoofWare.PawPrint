@@ -259,7 +259,7 @@ class Program
             let driverPath = Path.Combine (tempDir, "ThrowerDriver.dll")
             File.WriteAllBytes (driverPath, driver)
 
-            let dotnetRuntimeDirs =
+            let trustedAssemblies =
                 FrameworkUnderTest.assembliesFor
                     (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
                     (GuestApplication.DirectoryWithoutDepsJson (tempDir, Path.GetFileName driverPath))
@@ -273,7 +273,7 @@ class Program
                 "ThrowerDriver"
                 (Some driverPath)
                 peImage
-                (HostConfig.Default dotnetRuntimeDirs)
+                (HostConfig.Default trustedAssemblies)
             |> ExpectRun.ended
             |> reportOf
         finally

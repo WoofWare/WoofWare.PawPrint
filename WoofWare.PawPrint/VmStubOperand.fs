@@ -82,7 +82,7 @@ module internal VmStubOperand =
             match
                 RuntimeAsyncMethod.asyncVariantOf
                     loggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     corelib
                     declaringAssy
                     declaringAssy.Methods.[facts.Handle]

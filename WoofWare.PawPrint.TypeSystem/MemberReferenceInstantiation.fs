@@ -21,7 +21,7 @@ type MemberBindingFailure =
 /// A MemberRef row resolved as CoreCLR binds it, and instantiated for one generic context: which
 /// method or field it names, and the arguments of the type that declares it. Whatever loads an
 /// assembly or registers a concrete type on the way returns the state it leaves behind;
-/// `dotnetRuntimeDirs` is where the loader looks for an assembly not yet loaded.
+/// `trustedAssemblies` is where the loader looks for an assembly not yet loaded.
 [<RequireQualifiedAccess>]
 module MemberReferenceInstantiation =
     /// The name `MethodTable::_GetFullyQualifiedNameForClass` gives a type definition: its
@@ -39,7 +39,7 @@ module MemberReferenceInstantiation =
     /// `TypeDesc::ConstructName` over the element's `TypeHandle::GetName`.
     let rec private arrayParentName
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -47,7 +47,7 @@ module MemberReferenceInstantiation =
         : TypeSystemState * Result<string, MemberBindingFailure>
         =
         let recurse =
-            arrayParentName loggerFactory dotnetRuntimeDirs baseClassTypes spellingAssembly
+            arrayParentName loggerFactory trustedAssemblies baseClassTypes spellingAssembly
 
         let decorated (element : TypeDefn) (decoration : string -> string) =
             match recurse element state with
@@ -63,7 +63,7 @@ module MemberReferenceInstantiation =
             match
                 TypeSystemState.resolveTypeFromRef
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     spellingAssembly
                     typeRef
                     ImmutableArray.Empty
@@ -126,7 +126,7 @@ module MemberReferenceInstantiation =
     /// </remarks>
     let resolveMemberWithGenerics
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (assy : DumpedAssembly)
         (typeGenerics : ImmutableArray<TypeDefn>)
@@ -178,7 +178,7 @@ module MemberReferenceInstantiation =
             match mem.Parent with
             | MetadataToken.TypeReference parent ->
                 match
-                    TypeSystemState.resolveType loggerFactory dotnetRuntimeDirs parent ImmutableArray.Empty assy state
+                    TypeSystemState.resolveType loggerFactory trustedAssemblies parent ImmutableArray.Empty assy state
                 with
                 | state, Ok (_, targetType) -> state, Ok (targetType, ImmutableArray.Empty)
                 | state, Error failure -> fails state (MemberBindingFailure.TypeUnbound failure)
@@ -189,7 +189,7 @@ module MemberReferenceInstantiation =
                 match
                     TypeResolution.resolveTypeFromDefn
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         (TypeDefn.FromDefinition (assy.TypeDefs.[parent].Identity, SignatureTypeKind.Unknown))
                         ImmutableArray.Empty
@@ -205,7 +205,7 @@ module MemberReferenceInstantiation =
                 match
                     TypeSystemState.resolveTypeFromSpec
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         parent
                         assy
@@ -233,7 +233,7 @@ module MemberReferenceInstantiation =
             let assemblies, target =
                 FieldReferenceResolution.resolve
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     state._LoadedAssemblies
                     assy
@@ -271,7 +271,7 @@ module MemberReferenceInstantiation =
                 let assemblies, parent =
                     MemberReferenceParent.resolve
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         state._LoadedAssemblies
                         assy
@@ -283,7 +283,7 @@ module MemberReferenceInstantiation =
                     match parent with
                     | MemberReferenceParent.Nominal identity -> state, Ok (definitionName state identity)
                     | MemberReferenceParent.Array arrayType ->
-                        arrayParentName loggerFactory dotnetRuntimeDirs baseClassTypes assy arrayType state
+                        arrayParentName loggerFactory trustedAssemblies baseClassTypes assy arrayType state
                     | other ->
                         state,
                         Error (
@@ -337,7 +337,7 @@ module MemberReferenceInstantiation =
                 }
 
             let ctx, target =
-                MethodReferenceResolution.resolve loggerFactory dotnetRuntimeDirs ctx assy m
+                MethodReferenceResolution.resolve loggerFactory trustedAssemblies ctx assy m
 
             let state = state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes
 
@@ -393,7 +393,7 @@ module MemberReferenceInstantiation =
                         match
                             TypeSystemState.concretizeType
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 state
                                 parent.AssemblyFullName
@@ -429,7 +429,7 @@ module MemberReferenceInstantiation =
                     let closed, ctx =
                         TypeConcretization.concretizeSubstitution
                             ctx
-                            (TypeResolution.directoryLoader loggerFactory dotnetRuntimeDirs)
+                            (TypeResolution.directoryLoader loggerFactory trustedAssemblies)
                             closedArguments
 
                     let state = state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes
@@ -507,7 +507,7 @@ module MemberReferenceInstantiation =
     /// context.
     let resolveMember
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (assy : DumpedAssembly)
         (declaringTypeGenerics : ImmutableArray<ConcreteTypeHandle>)
@@ -541,7 +541,7 @@ module MemberReferenceInstantiation =
         match
             resolveMemberWithGenerics
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 assy
                 typeGenericDefns

@@ -81,7 +81,7 @@ module ConstrainedType =
     let private slotOf
         (operation : string)
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (method : MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars>)
@@ -92,7 +92,7 @@ module ConstrainedType =
         | Some declaringType ->
             ConcreteMethodTable.slotTableOfDefinition
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 operation
                 state
@@ -109,31 +109,31 @@ module ConstrainedType =
     /// does not bind is the failure.
     let resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (named : ConcreteTypeHandle)
         (called : MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars>)
         : TypeSystemState * Result<ConstrainedType, TypeBindingFailure>
         =
-        match TypeSystemState.isEnumValueType loggerFactory dotnetRuntimeDirs baseClassTypes state named with
+        match TypeSystemState.isEnumValueType loggerFactory trustedAssemblies baseClassTypes state named with
         | state, Error failure -> state, Error failure
         | state, Ok false -> state, Ok (ConstrainedType.AsNamed named)
         | state, Ok true ->
 
         match
-            slotOf operation loggerFactory dotnetRuntimeDirs baseClassTypes state (objectGetHashCode baseClassTypes)
+            slotOf operation loggerFactory trustedAssemblies baseClassTypes state (objectGetHashCode baseClassTypes)
         with
         | state, Error failure -> state, Error failure
         | _, Ok None -> failwith $"BUG: %s{operation}: Object.GetHashCode holds no slot in Object's method table"
         | state, Ok (Some hashCodeSlot) ->
 
-        match slotOf operation loggerFactory dotnetRuntimeDirs baseClassTypes state called with
+        match slotOf operation loggerFactory trustedAssemblies baseClassTypes state called with
         | state, Error failure -> state, Error failure
         | state, Ok None -> state, Ok (ConstrainedType.Undecided named)
         | state, Ok (Some slot) when slot <> hashCodeSlot -> state, Ok (ConstrainedType.AsNamed named)
         | state, Ok (Some _) ->
-            match TypeSystemState.enumUnderlyingHandle loggerFactory dotnetRuntimeDirs baseClassTypes state named with
+            match TypeSystemState.enumUnderlyingHandle loggerFactory trustedAssemblies baseClassTypes state named with
             | None -> state, Ok (ConstrainedType.Undecided named)
             | Some (state, underlying) ->
                 // `slotOf` found a slot, so the method has a declaring type.
@@ -157,7 +157,7 @@ module ConstrainedType =
     /// type that laying out a method table on the way reaches and that does not bind is the failure.
     let resolveClassMethodOnValueType
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (valueType : ConcreteTypeHandle)
@@ -195,7 +195,7 @@ module ConstrainedType =
             state, Ok (ClassMethodOnValueType.Resolves called)
         else
 
-        match slotOf operation loggerFactory dotnetRuntimeDirs baseClassTypes state called with
+        match slotOf operation loggerFactory trustedAssemblies baseClassTypes state called with
         | state, Error failure -> state, Error failure
         | state, Ok None -> state, Ok ClassMethodOnValueType.Undecided
         | state, Ok (Some slot) ->
@@ -214,7 +214,7 @@ module ConstrainedType =
             match
                 ConcreteMethodTable.baseOfDefinition
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     operation
                     state
@@ -248,7 +248,7 @@ module ConstrainedType =
             | Some shared ->
                 ConcreteMethodTable.numVirtualsOfDefinition
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     operation
                     state
@@ -265,7 +265,7 @@ module ConstrainedType =
         match
             ConcreteMethodTable.dispatchTableOfClosed
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 operation
                 state

@@ -66,7 +66,7 @@ module FieldReferenceResolution =
     /// </remarks>
     let resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (assemblies : LoadedAssemblies)
         (referencingAssembly : DumpedAssembly)
@@ -92,7 +92,7 @@ module FieldReferenceResolution =
         match
             MemberReferenceParent.resolve
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 assemblies
                 referencingAssembly
@@ -117,7 +117,7 @@ module FieldReferenceResolution =
                     match
                         SignatureComparison.compareSignatureTypes
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             operation
                             assemblies
                             declaring

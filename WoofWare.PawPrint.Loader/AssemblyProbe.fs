@@ -11,7 +11,7 @@ module AssemblyProbe =
     /// none, or one that is not there.
     let private tryFind
         (loggerFactory : ILoggerFactory)
-        (trusted : AssemblySource)
+        (trusted : TrustedPlatformAssemblies)
         (simpleName : string)
         : (string * DumpedAssembly) option
         =
@@ -42,7 +42,7 @@ module AssemblyProbe =
     let tryRead
         (loggerFactory : ILoggerFactory)
         (native : NativeRuntimeMachine)
-        (trusted : AssemblySource)
+        (trusted : TrustedPlatformAssemblies)
         (simpleName : string)
         : DumpedAssembly option
         =
@@ -63,5 +63,5 @@ module AssemblyProbe =
     /// any image is admitted. PawPrint finds a run's CoreLib by following the entry image's base
     /// types, reading other images on the way; this reads it ahead of that.
     /// </remarks>
-    let tryReadCoreLib (loggerFactory : ILoggerFactory) (trusted : AssemblySource) : DumpedAssembly option =
+    let tryReadCoreLib (loggerFactory : ILoggerFactory) (trusted : TrustedPlatformAssemblies) : DumpedAssembly option =
         tryFind loggerFactory trusted "System.Private.CoreLib" |> Option.map snd

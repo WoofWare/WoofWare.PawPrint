@@ -17,7 +17,7 @@ type ProgramLaunch =
         /// `Program.prepare`.
         OriginalPath : string option
         /// See `GuestConfig.Assemblies`.
-        DotnetRuntimeDirs : AssemblySource
+        Assemblies : TrustedPlatformAssemblies
         /// How the program's process starts on the machine.
         Process : ProcessConfig
         /// See `GuestConfig.Argv`.
@@ -48,22 +48,22 @@ type internal EntryImage =
 /// driver (`MultiProgram`) then runs tick by tick as it runs `Main`.
 [<RequireQualifiedAccess>]
 module internal ProgramStartup =
-    /// Read the guest assembly from `image`, to run in a process binding from `dotnetRuntimeDirs`,
+    /// Read the guest assembly from `image`, to run in a process binding from `trustedAssemblies`,
     /// and check that CoreCLR would load it for execution (`ImageAdmission.refusal`) and that its
     /// entry point is one PawPrint can run: a non-generic `Main` taking nothing or a `string[]`,
     /// returning `void` or `int`. Fails loudly otherwise, and if no CoreLib of
-    /// `dotnetRuntimeDirs` names a native runtime (`NativeRuntimePlatform.ofAssemblies`).
+    /// `trustedAssemblies` names a native runtime (`NativeRuntimePlatform.ofAssemblies`).
     ///
     /// Raises `UnsupportedRuntimeException` first if that CoreLib's `AssemblyVersion` major is not
     /// in `EmulatedRuntime.supported`.
     let read
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (originalPath : string option)
         (image : Stream)
         : EntryImage
         =
-        let native = NativeRuntimePlatform.ofAssemblies loggerFactory dotnetRuntimeDirs
+        let native = NativeRuntimePlatform.ofAssemblies loggerFactory trustedAssemblies
 
         let dumped = Assembly.read loggerFactory originalPath image
 
@@ -118,7 +118,7 @@ module internal ProgramStartup =
     /// Why CoreCLR, given `assemblies`, would run something other than the entry image `dumped`, or
     /// `None` if it would run that. The file `assemblies` names for the entry, if any, is read as it
     /// is now.
-    let private entryRefusal (assemblies : AssemblySource) (dumped : DumpedAssembly) : string option =
+    let private entryRefusal (assemblies : TrustedPlatformAssemblies) (dumped : DumpedAssembly) : string option =
         if not (AssemblyBinding.isNeutralCulture (Some dumped.CultureName)) then
             // Bound through the satellite directories under the resource roots.
             Some
@@ -154,7 +154,7 @@ module internal ProgramStartup =
     /// the setup that needs no guest code.
     ///
     /// Raises `UnsupportedRuntimeException`, before any guest code runs, if the CoreLib the guest
-    /// binds from `launch.DotnetRuntimeDirs` has an `AssemblyVersion` major that is not in
+    /// binds from `launch.Assemblies` has an `AssemblyVersion` major that is not in
     /// `EmulatedRuntime.supported`. The run then serves the runtime `EmulatedRuntime.ofCoreLib`
     /// reads from that CoreLib.
     ///
@@ -163,7 +163,7 @@ module internal ProgramStartup =
     /// `APP_PATHS` (`AppContextProperties.appPathsRefusal`), if `launch.AssemblyPath` is a
     /// path `AppContextProperties.baseDirectoryOf` refuses, if it is a path and
     /// `launch.AppContext` sets `APP_CONTEXT_BASE_DIRECTORY` too, or if CoreCLR would not run the
-    /// entry image given `launch.DotnetRuntimeDirs` (`entryRefusal`).
+    /// entry image given `launch.Assemblies` (`entryRefusal`).
     ///
     /// `launch.PctSeed = Some s` selects the PCT scheduling policy seeded with `s`; `None` keeps
     /// the default round-robin policy. Applied before any cctor frame is pushed so the very first
@@ -176,7 +176,7 @@ module internal ProgramStartup =
         : RunningProgram
         =
         let logger = loggerFactory.CreateLogger "Program"
-        let dotnetRuntimeDirs = launch.DotnetRuntimeDirs
+        let trustedAssemblies = launch.Assemblies
         let argv = launch.Argv
         let dumped = entry.Dumped
         let mainMethodFromMetadata = dumped.Methods.[entry.EntryPoint]
@@ -203,7 +203,7 @@ module internal ProgramStartup =
             failwith
                 $"the launch's AppContext properties (GuestConfig.AppContext, or ProgramLaunch.AppContext under MultiProgram) cannot be seeded: %s{reason}"
 
-        match entryRefusal dotnetRuntimeDirs dumped with
+        match entryRefusal trustedAssemblies dumped with
         | None -> ()
         | Some reason -> failwith reason
 
@@ -230,7 +230,7 @@ module internal ProgramStartup =
                     )
 
         let state =
-            IlMachineState.initial loggerFactory dotnetRuntimeDirs entry.NativeRuntime dumped
+            IlMachineState.initial loggerFactory trustedAssemblies entry.NativeRuntime dumped
             |> fun s -> s.MapKernel (fun _ -> kernel)
             |> fun s ->
                 match launch.PctSeed with

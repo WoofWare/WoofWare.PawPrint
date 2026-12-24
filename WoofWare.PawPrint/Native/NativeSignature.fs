@@ -909,7 +909,7 @@ module NativeSignature =
                 match
                     SignatureComparison.signaturesAreEqual
                         ctx.LoggerFactory
-                        state.DotnetRuntimeDirs
+                        state.Assemblies
                         operation
                         state.TypeSystem._LoadedAssemblies
                         leftAssembly

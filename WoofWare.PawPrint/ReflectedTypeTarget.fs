@@ -51,7 +51,7 @@ module ReflectedTypeTarget =
         let typeSystem, spelling =
             TypeSystemState.lookupTypeDefn
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 assembly

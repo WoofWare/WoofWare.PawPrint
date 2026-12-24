@@ -25,7 +25,7 @@ module ConcreteInterfaceDispatch =
     /// already there. An interface that does not bind is the failure.
     let internal resolveImplementedInterface
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (ownerTy : ConcreteType<ConcreteTypeHandle>)
         (impl : WoofWare.PawPrint.InterfaceImplementation)
@@ -47,7 +47,7 @@ module ConcreteInterfaceDispatch =
         let state, implTypeDefnResult =
             TypeSystemState.resolveTypeMetadataToken
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 state
                 implAssy
@@ -60,7 +60,7 @@ module ConcreteInterfaceDispatch =
         match
             TypeSystemState.concretizeType
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 state
                 implResolvedAssy.DefinitionFullName
@@ -301,7 +301,7 @@ module ConcreteInterfaceDispatch =
     /// walk adds to; a row whose head is one of them need not walk it again (see `walkHeadOnce`).
     let rec private walkDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (inProgress : Set<ResolvedTypeIdentity>)
@@ -324,7 +324,7 @@ module ConcreteInterfaceDispatch =
         let state, baseOfDefinition =
             ConcreteMethodTable.baseOfDefinition
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 operation
                 state
@@ -348,7 +348,7 @@ module ConcreteInterfaceDispatch =
                 match
                     walkDefinition
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         operation
                         inProgress
@@ -416,7 +416,7 @@ module ConcreteInterfaceDispatch =
             let state, rowSpelling =
                 TypeSystemState.resolveTypeMetadataToken
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     state
                     rowAssembly
@@ -479,7 +479,7 @@ module ConcreteInterfaceDispatch =
             let state, interfaceIdentity =
                 ConcreteMethodTable.nominalIdentityOfSpelling
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     operation
                     state
@@ -510,7 +510,7 @@ module ConcreteInterfaceDispatch =
                 if isTypeSpec then
                     TypeSystemState.lookupTypeDefn
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         state
                         interfaceAssembly
@@ -550,7 +550,7 @@ module ConcreteInterfaceDispatch =
                     match
                         walkDefinition
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             baseClassTypes
                             operation
                             inProgress
@@ -633,7 +633,7 @@ module ConcreteInterfaceDispatch =
                     match
                         TypeSystemState.substitutionsEquivalent
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             baseClassTypes
                             state
                             entry.Substitution
@@ -729,7 +729,7 @@ module ConcreteInterfaceDispatch =
     /// a value type, is read as if it were well formed (#2336).
     let internal interfaceMapOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -739,7 +739,7 @@ module ConcreteInterfaceDispatch =
         match
             walkDefinition
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 operation
                 Set.empty
@@ -884,7 +884,7 @@ module ConcreteInterfaceDispatch =
     /// is loaded as written, in the order read, and the first that does not load is the failure.
     let internal interfaceMapOf
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -902,7 +902,7 @@ module ConcreteInterfaceDispatch =
             : TypeSystemState * Result<unit, TypeBindingFailure>
             =
             match
-                TypeSystemState.resolveBaseConcreteType loggerFactory dotnetRuntimeDirs baseClassTypes state handle
+                TypeSystemState.resolveBaseConcreteType loggerFactory trustedAssemblies baseClassTypes state handle
             with
             | state, Error failure -> state, Error failure
             | state, Ok None -> state, Ok ()
@@ -915,7 +915,7 @@ module ConcreteInterfaceDispatch =
         match
             walkDefinition
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 operation
                 Set.empty
@@ -926,7 +926,7 @@ module ConcreteInterfaceDispatch =
         | state, Error failure -> state, Error failure
         | state, Ok walked ->
 
-        let loader = TypeResolution.directoryLoader loggerFactory dotnetRuntimeDirs
+        let loader = TypeResolution.directoryLoader loggerFactory trustedAssemblies
 
         // Each context the map shares is closed once: a chain of interfaces nests one context inside
         // the next, and closing each occurrence afresh would take time exponential in its length.
@@ -1068,7 +1068,7 @@ module ConcreteInterfaceDispatch =
     /// not load.
     let internal closedMayHaveOpenInterfacesInInterfaceMap
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -1151,7 +1151,7 @@ module ConcreteInterfaceDispatch =
         match
             (state, [], typeInfo.ImplementedInterfaces)
             |||> StateResult.fold (fun state markers impl ->
-                match resolveImplementedInterface loggerFactory dotnetRuntimeDirs baseClassTypes ty impl state with
+                match resolveImplementedInterface loggerFactory trustedAssemblies baseClassTypes ty impl state with
                 | state, Error failure -> state, Error failure
                 | state, Ok (_, declared, _) ->
                     if loadsAsMarker declared && not (List.contains declared.Identity markers) then
@@ -1169,7 +1169,7 @@ module ConcreteInterfaceDispatch =
                 state, Ok true
             else
                 match
-                    interfaceMapOfDefinition loggerFactory dotnetRuntimeDirs baseClassTypes operation state definition
+                    interfaceMapOfDefinition loggerFactory trustedAssemblies baseClassTypes operation state definition
                 with
                 | state, Error failure -> state, Error failure
                 | state, Ok map -> state, Ok (holdsEntryUnmarkableOverFirstParameter definition map)
@@ -1187,7 +1187,7 @@ module ConcreteInterfaceDispatch =
     /// interface's method by MethodDef, which is not modelled.
     let internal interfaceMethodImplDeclaration
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (statics : bool)
@@ -1212,7 +1212,7 @@ module ConcreteInterfaceDispatch =
             let state, parentTypeDefnResult =
                 TypeSystemState.resolveTypeMetadataToken
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     state
                     assembly
@@ -1225,7 +1225,7 @@ module ConcreteInterfaceDispatch =
             match
                 TypeSystemState.concretizeType
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     state
                     parentAssembly.DefinitionFullName
@@ -1325,7 +1325,7 @@ module ConcreteInterfaceDispatch =
                         match
                             TypeSystemState.signaturesEquivalent
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 state
                                 false
@@ -1407,7 +1407,7 @@ module ConcreteInterfaceDispatch =
     /// only a computed map is memoised.
     let rec ownDispatchMapOf
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -1427,12 +1427,12 @@ module ConcreteInterfaceDispatch =
 
         let assembly, _ = ConcreteMethodTable.definitionMetadata operation state ty.Identity
 
-        match interfaceMapOf loggerFactory dotnetRuntimeDirs baseClassTypes operation state typeHandle with
+        match interfaceMapOf loggerFactory trustedAssemblies baseClassTypes operation state typeHandle with
         | state, Error failure -> state, Error failure
         | state, Ok interfaceMap ->
 
         let state, parentHandle =
-            TypeSystemState.resolveBaseConcreteType loggerFactory dotnetRuntimeDirs baseClassTypes state typeHandle
+            TypeSystemState.resolveBaseConcreteType loggerFactory trustedAssemblies baseClassTypes state typeHandle
 
         match parentHandle with
         | Error failure -> state, Error failure
@@ -1450,7 +1450,7 @@ module ConcreteInterfaceDispatch =
         match
             ConcreteMethodTable.dispatchTableOfClosed
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 operation
                 state
@@ -1483,7 +1483,7 @@ module ConcreteInterfaceDispatch =
             let state, baseOfDefinition =
                 ConcreteMethodTable.baseOfDefinition
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     operation
                     state
@@ -1497,7 +1497,7 @@ module ConcreteInterfaceDispatch =
                 let state, parentVtable =
                     ConcreteMethodTable.vtableOfDefinition
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         operation
                         state
@@ -1535,7 +1535,7 @@ module ConcreteInterfaceDispatch =
                 match
                     TypeSystemState.signaturesEquivalent
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         state
                         false
@@ -1611,7 +1611,7 @@ module ConcreteInterfaceDispatch =
                         | Some parentHandle when inheritedOnly ->
                             isMappedOnChain
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 operation
                                 state
@@ -1684,7 +1684,7 @@ module ConcreteInterfaceDispatch =
                 match
                     interfaceMethodImplDeclaration
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         operation
                         false
@@ -1702,7 +1702,7 @@ module ConcreteInterfaceDispatch =
                 match
                     ConcreteMethodTable.methodImplBody
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         operation
                         state
@@ -1729,7 +1729,7 @@ module ConcreteInterfaceDispatch =
                         match
                             TypeSystemState.substitutionsEquivalent
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 state
                                 entry.Definition.Substitution
@@ -1804,7 +1804,7 @@ module ConcreteInterfaceDispatch =
     /// parent's.
     and private isMappedOnChain
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -1813,7 +1813,7 @@ module ConcreteInterfaceDispatch =
         (interfaceMethod : SlotIdentity)
         : TypeSystemState * Result<bool, TypeBindingFailure>
         =
-        match ownDispatchMapOf loggerFactory dotnetRuntimeDirs baseClassTypes operation state level with
+        match ownDispatchMapOf loggerFactory trustedAssemblies baseClassTypes operation state level with
         | state, Error failure -> state, Error failure
         | state, Ok own ->
 
@@ -1826,7 +1826,7 @@ module ConcreteInterfaceDispatch =
             state, Ok true
         else
             let state, baseType =
-                TypeSystemState.resolveBaseConcreteType loggerFactory dotnetRuntimeDirs baseClassTypes state level
+                TypeSystemState.resolveBaseConcreteType loggerFactory trustedAssemblies baseClassTypes state level
 
             match baseType with
             | Error failure -> state, Error failure
@@ -1837,7 +1837,7 @@ module ConcreteInterfaceDispatch =
             | Some baseType ->
                 isMappedOnChain
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     operation
                     state
@@ -1860,7 +1860,7 @@ module ConcreteInterfaceDispatch =
     /// A type the search reaches that does not bind is the failure, returned with what loaded before it.
     let tryFindImplementationSlot
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -1888,7 +1888,7 @@ module ConcreteInterfaceDispatch =
                 match
                     TypeAssignability.isConcreteTypeAssignableTo
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         state
                         entry.Interface
@@ -1921,7 +1921,7 @@ module ConcreteInterfaceDispatch =
                     // `Continuation`.
                     state, Ok None
                 | Some _ ->
-                    match ownDispatchMapOf loggerFactory dotnetRuntimeDirs baseClassTypes operation state level with
+                    match ownDispatchMapOf loggerFactory trustedAssemblies baseClassTypes operation state level with
                     | state, Error failure -> state, Error failure
                     | state, Ok own ->
 
@@ -1939,7 +1939,7 @@ module ConcreteInterfaceDispatch =
             | Ok None when not walkBaseTypes -> state, Ok None
             | Ok None ->
                 let state, baseType =
-                    TypeSystemState.resolveBaseConcreteType loggerFactory dotnetRuntimeDirs baseClassTypes state level
+                    TypeSystemState.resolveBaseConcreteType loggerFactory trustedAssemblies baseClassTypes state level
 
                 match baseType with
                 | Error failure -> state, Error failure

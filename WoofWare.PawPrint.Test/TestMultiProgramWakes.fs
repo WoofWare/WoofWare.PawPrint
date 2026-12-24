@@ -343,7 +343,7 @@ public static class Program
         {
             Image = new MemoryStream (image.Force ())
             OriginalPath = Some $"%s{role}.cs"
-            DotnetRuntimeDirs =
+            Assemblies =
                 FrameworkUnderTest.assembliesFor
                     (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
                     GuestApplication.InMemory
@@ -553,7 +553,7 @@ public static class Program
             {
                 Image = new MemoryStream (spinner)
                 OriginalPath = Some name
-                DotnetRuntimeDirs =
+                Assemblies =
                     FrameworkUnderTest.assembliesFor
                         (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
                         GuestApplication.InMemory

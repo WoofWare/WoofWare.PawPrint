@@ -27,7 +27,7 @@ type InterfaceMapTarget =
 /// module's MethodImpl rows afresh, where a call's answer can depend on when it was resolved.
 ///
 /// Whatever loads an assembly or registers a concrete type on the way returns the state it leaves
-/// behind; `dotnetRuntimeDirs` is where the loader looks for an assembly not yet loaded.
+/// behind; `trustedAssemblies` is where the loader looks for an assembly not yet loaded.
 [<RequireQualifiedAccess>]
 module InterfaceMethodImplementation =
 
@@ -57,7 +57,7 @@ module InterfaceMethodImplementation =
     /// it.
     let resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (receiver : ConcreteTypeHandle)
         (iface : ConcreteTypeHandle)
@@ -99,7 +99,7 @@ module InterfaceMethodImplementation =
             match
                 StaticVirtualDispatch.search
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     InterfaceMethodCaller.InterfaceMap
                     receiver
@@ -125,7 +125,7 @@ module InterfaceMethodImplementation =
         match
             ConcreteVirtualDispatch.searchInstanceInterfaceMethod
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 InterfaceMethodCaller.InterfaceMap
                 receiver

@@ -102,7 +102,7 @@ module internal MethodTokenBinding =
         let typeSystem, result =
             TypeSystemState.concretizeType
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 assemblyFullName

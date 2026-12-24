@@ -30,7 +30,7 @@ module IlMachineStateExecution =
         let typeSystem, result =
             ConcreteVirtualDispatch.interfaceMapHandles
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 receiverType
@@ -100,7 +100,7 @@ module IlMachineStateExecution =
         let typeSystem, result =
             ConcreteVirtualDispatch.tryResolveVirtualImplementation
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 methodGenerics
                 methodToCall
@@ -113,7 +113,7 @@ module IlMachineStateExecution =
             let typeSystem, implementationResult =
                 MethodConcretisation.concretizeMethodWithAllGenerics
                     loggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     baseClassTypes
                     implementation.TypeGenerics
                     implementation.Definition
@@ -422,7 +422,7 @@ module IlMachineStateExecution =
             match
                 RuntimeAsyncMethod.hasAsyncCallingConvention
                     loggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     baseClassTypes.Corelib
                     declaringAssy
                     method

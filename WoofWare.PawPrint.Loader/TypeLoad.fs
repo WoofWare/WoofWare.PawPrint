@@ -123,7 +123,7 @@ module TypeLoad =
     /// The definition a nominal spelling in `spellingAssembly` names, or why there is none.
     let private definitionOf
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
@@ -135,7 +135,7 @@ module TypeLoad =
             let assemblies, identity =
                 TypeResolution.tryResolveTypeRefIdentity
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     spellingAssembly
                     typeRef
                     walk.Assemblies
@@ -318,7 +318,7 @@ module TypeLoad =
     /// brings every type it reaches.
     let private walkSpelling
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (withArguments : bool)
         (atDefinition : ResolvedTypeIdentity -> LoadWalk -> LoadWalk * LoadMiss option)
         (onPart : TypeDefn -> LoadWalk -> LoadWalk * LoadMiss option)
@@ -336,7 +336,7 @@ module TypeLoad =
             firstMiss (List.map recurse parts) walk
         | TypeDefn.FromDefinition _
         | TypeDefn.FromReference _ ->
-            match definitionOf loggerFactory dotnetRuntimeDirs spellingAssembly spelling walk with
+            match definitionOf loggerFactory trustedAssemblies spellingAssembly spelling walk with
             | walk, Error miss -> walk, Some miss
             | walk, Ok identity -> atDefinition identity walk
         | TypeDefn.PrimitiveType _
@@ -357,7 +357,7 @@ module TypeLoad =
     /// so it reaches no miss.
     let private staticFieldReference
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
@@ -375,7 +375,7 @@ module TypeLoad =
             | TypeDefn.GenericInstantiation (root, _) -> TypeDefn.stripCustomModifiers root
             | other -> other
 
-        match definitionOf loggerFactory dotnetRuntimeDirs spellingAssembly nominal walk with
+        match definitionOf loggerFactory trustedAssemblies spellingAssembly nominal walk with
         | walk, Error miss -> unavailable (walk, Error miss)
         | walk, Ok identity ->
             let definedIn = walk.Assemblies.ByDefinitionName identity.AssemblyFullName
@@ -387,7 +387,7 @@ module TypeLoad =
                 ->
                 definitionOf
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     definedIn
                     (TypeDefn.FromReference (definedIn.TypeRefs.[handle], SignatureTypeKind.Unknown))
                     walk
@@ -399,7 +399,7 @@ module TypeLoad =
     /// interface, the arguments that are value types (the others stand as `Object`, unloaded).
     let rec private approximateParent
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
@@ -408,12 +408,12 @@ module TypeLoad =
         match TypeDefn.stripCustomModifiers spelling with
         | TypeDefn.GenericInstantiation (root, args) ->
             match
-                definitionOf loggerFactory dotnetRuntimeDirs spellingAssembly (TypeDefn.stripCustomModifiers root) walk
+                definitionOf loggerFactory trustedAssemblies spellingAssembly (TypeDefn.stripCustomModifiers root) walk
             with
             | walk, Error miss -> walk, Some miss
             | walk, Ok identity ->
 
-            match approximateDefinition loggerFactory dotnetRuntimeDirs identity walk with
+            match approximateDefinition loggerFactory trustedAssemblies identity walk with
             | walk, Some miss -> walk, Some miss
             | walk, None ->
 
@@ -425,17 +425,17 @@ module TypeLoad =
                 firstMiss
                     (args
                      |> Seq.filter isValueTypeSpelling
-                     |> Seq.map (approximateArgument loggerFactory dotnetRuntimeDirs spellingAssembly)
+                     |> Seq.map (approximateArgument loggerFactory trustedAssemblies spellingAssembly)
                      |> List.ofSeq)
                     walk
-        | other -> approximate loggerFactory dotnetRuntimeDirs spellingAssembly other walk
+        | other -> approximate loggerFactory trustedAssemblies spellingAssembly other walk
 
     /// A value-type argument of an approximately loaded instantiation, or the type of a value-type
     /// instance field. The replacement of reference types by `Object` reaches into it: an
     /// instantiation's generic definition is loaded, and of its arguments only the value types.
     and private approximateArgument
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
@@ -443,21 +443,21 @@ module TypeLoad =
         =
         match TypeDefn.stripCustomModifiers spelling with
         | TypeDefn.GenericInstantiation (root, args) ->
-            approximate loggerFactory dotnetRuntimeDirs spellingAssembly (TypeDefn.stripCustomModifiers root) walk
+            approximate loggerFactory trustedAssemblies spellingAssembly (TypeDefn.stripCustomModifiers root) walk
             |> andThen (fun walk ->
                 firstMiss
                     (args
                      |> Seq.filter isValueTypeSpelling
-                     |> Seq.map (approximateArgument loggerFactory dotnetRuntimeDirs spellingAssembly)
+                     |> Seq.map (approximateArgument loggerFactory trustedAssemblies spellingAssembly)
                      |> List.ofSeq)
                     walk
             )
-        | other -> approximate loggerFactory dotnetRuntimeDirs spellingAssembly other walk
+        | other -> approximate loggerFactory trustedAssemblies spellingAssembly other walk
 
     /// `CLASS_LOAD_APPROXPARENTS` for a type spelled in `spellingAssembly`.
     and private approximate
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
@@ -465,10 +465,10 @@ module TypeLoad =
         =
         walkSpelling
             loggerFactory
-            dotnetRuntimeDirs
+            trustedAssemblies
             true
-            (approximateDefinition loggerFactory dotnetRuntimeDirs)
-            (approximate loggerFactory dotnetRuntimeDirs spellingAssembly)
+            (approximateDefinition loggerFactory trustedAssemblies)
+            (approximate loggerFactory trustedAssemblies spellingAssembly)
             spellingAssembly
             spelling
             walk
@@ -479,7 +479,7 @@ module TypeLoad =
     /// reference naming a static one's (`staticFieldReference`).
     and private approximateDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (identity : ResolvedTypeIdentity)
         (walk : LoadWalk)
         : LoadWalk * LoadMiss option
@@ -495,13 +495,13 @@ module TypeLoad =
 
         let definedIn = walk.Assemblies.ByDefinitionName identity.AssemblyFullName
         let definition = definedIn.TypeDefs.[identity.TypeDefinition.Get]
-        let parent = approximateParent loggerFactory dotnetRuntimeDirs definedIn
+        let parent = approximateParent loggerFactory trustedAssemblies definedIn
 
         let field (field : FieldInfo<GenericParamFromMetadata, TypeDefn>) =
             if field.Attributes.HasFlag System.Reflection.FieldAttributes.Static then
-                staticFieldReference loggerFactory dotnetRuntimeDirs definedIn field.Signature
+                staticFieldReference loggerFactory trustedAssemblies definedIn field.Signature
             else
-                approximateArgument loggerFactory dotnetRuntimeDirs definedIn field.Signature
+                approximateArgument loggerFactory trustedAssemblies definedIn field.Signature
 
         let fields =
             definition.Fields
@@ -516,20 +516,20 @@ module TypeLoad =
     /// load. An instantiation's arguments stay at the approximate level until `DoFullyLoad`.
     let rec private exact
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
         : LoadWalk * LoadMiss option
         =
-        approximate loggerFactory dotnetRuntimeDirs spellingAssembly spelling walk
+        approximate loggerFactory trustedAssemblies spellingAssembly spelling walk
         |> andThen (
             walkSpelling
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 false
-                (exactDefinition loggerFactory dotnetRuntimeDirs)
-                (exact loggerFactory dotnetRuntimeDirs spellingAssembly)
+                (exactDefinition loggerFactory trustedAssemblies)
+                (exact loggerFactory trustedAssemblies spellingAssembly)
                 spellingAssembly
                 spelling
         )
@@ -538,7 +538,7 @@ module TypeLoad =
     /// its exact interfaces.
     and private exactDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (identity : ResolvedTypeIdentity)
         (walk : LoadWalk)
         : LoadWalk * LoadMiss option
@@ -555,7 +555,7 @@ module TypeLoad =
         let definedIn = walk.Assemblies.ByDefinitionName identity.AssemblyFullName
         let definition = definedIn.TypeDefs.[identity.TypeDefinition.Get]
 
-        firstMiss (parentSteps (exact loggerFactory dotnetRuntimeDirs definedIn) definedIn definition) walk
+        firstMiss (parentSteps (exact loggerFactory trustedAssemblies definedIn) definedIn definition) walk
 
     /// Whether a field of this type has a primitive `FieldDesc` rather than a value-type one, which
     /// `MethodTableBuilder` decides from metadata without loading the type: its definition (an
@@ -563,7 +563,7 @@ module TypeLoad =
     /// `System.Enum`. A type that cannot be found is not one.
     let private isEnumField
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -578,7 +578,7 @@ module TypeLoad =
         match nominal with
         | TypeDefn.FromDefinition _
         | TypeDefn.FromReference _ ->
-            match definitionOf loggerFactory dotnetRuntimeDirs spellingAssembly nominal walk with
+            match definitionOf loggerFactory trustedAssemblies spellingAssembly nominal walk with
             | walk, Error _ -> walk, false
             | walk, Ok identity ->
                 let definedIn = walk.Assemblies.ByDefinitionName identity.AssemblyFullName
@@ -587,7 +587,7 @@ module TypeLoad =
                 match baseSpelling definedIn definition with
                 | None -> walk, false
                 | Some baseType ->
-                    match definitionOf loggerFactory dotnetRuntimeDirs definedIn baseType walk with
+                    match definitionOf loggerFactory trustedAssemblies definedIn baseType walk with
                     | walk, Ok baseIdentity -> walk, baseIdentity = baseClassTypes.Enum.Identity
                     | walk, Error _ -> walk, false
         | _ -> walk, false
@@ -735,21 +735,21 @@ module TypeLoad =
     /// then its arguments. This is how a base or an interface is brought to that level.
     let rec private dependencies
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
         : LoadWalk * LoadMiss option
         =
-        exact loggerFactory dotnetRuntimeDirs spellingAssembly spelling walk
+        exact loggerFactory trustedAssemblies spellingAssembly spelling walk
         |> andThen (
             walkSpelling
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 true
-                (dependenciesDefinition loggerFactory dotnetRuntimeDirs baseClassTypes)
-                (dependencies loggerFactory dotnetRuntimeDirs baseClassTypes spellingAssembly)
+                (dependenciesDefinition loggerFactory trustedAssemblies baseClassTypes)
+                (dependencies loggerFactory trustedAssemblies baseClassTypes spellingAssembly)
                 spellingAssembly
                 spelling
         )
@@ -758,7 +758,7 @@ module TypeLoad =
     /// static.
     and private dependenciesDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
         (walk : LoadWalk)
@@ -776,17 +776,17 @@ module TypeLoad =
         let definedIn = walk.Assemblies.ByDefinitionName identity.AssemblyFullName
         let definition = definedIn.TypeDefs.[identity.TypeDefinition.Get]
 
-        let load = dependencies loggerFactory dotnetRuntimeDirs baseClassTypes definedIn
+        let load = dependencies loggerFactory trustedAssemblies baseClassTypes definedIn
 
         // A field of an enum type has a primitive `FieldDesc`, which `DoFullyLoad` does not load.
         let loadField (spelling : TypeDefn) (walk : LoadWalk) =
-            match isEnumField loggerFactory dotnetRuntimeDirs baseClassTypes definedIn spelling walk with
+            match isEnumField loggerFactory trustedAssemblies baseClassTypes definedIn spelling walk with
             | walk, true -> walk, None
             | walk, false ->
                 // `GetFieldTypeHandleThrowing` brings the type to the level below the one
                 // `DoFullyLoad` is completing, which on its first pass is `CLASS_LOAD_EXACTPARENTS`,
                 // and then `DoFullyLoad` completes it.
-                loadFresh loggerFactory dotnetRuntimeDirs baseClassTypes LoadLevel.ExactParents definedIn spelling walk
+                loadFresh loggerFactory trustedAssemblies baseClassTypes LoadLevel.ExactParents definedIn spelling walk
                 |> andThen (load spelling)
 
         firstMiss (partSteps load loadField (fullLoadParts definedIn definition)) walk
@@ -797,7 +797,7 @@ module TypeLoad =
     /// type's elements to it; a definition through every level up to it.
     and private loadFresh
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (level : LoadLevel)
         (spellingAssembly : DumpedAssembly)
@@ -806,39 +806,39 @@ module TypeLoad =
         : LoadWalk * LoadMiss option
         =
         let recurse =
-            loadFresh loggerFactory dotnetRuntimeDirs baseClassTypes level spellingAssembly
+            loadFresh loggerFactory trustedAssemblies baseClassTypes level spellingAssembly
 
         // A definition (an instantiation's, its arguments already loaded) through the levels up to
         // `level`, after its approximate load.
         let complete (identity : ResolvedTypeIdentity) (walk : LoadWalk) =
             match level with
             | LoadLevel.Approximate -> walk, None
-            | LoadLevel.ExactParents -> exactDefinition loggerFactory dotnetRuntimeDirs identity walk
+            | LoadLevel.ExactParents -> exactDefinition loggerFactory trustedAssemblies identity walk
             | LoadLevel.Dependencies ->
-                exactDefinition loggerFactory dotnetRuntimeDirs identity walk
-                |> andThen (dependenciesDefinition loggerFactory dotnetRuntimeDirs baseClassTypes identity)
+                exactDefinition loggerFactory trustedAssemblies identity walk
+                |> andThen (dependenciesDefinition loggerFactory trustedAssemblies baseClassTypes identity)
             | LoadLevel.Full ->
-                exactDefinition loggerFactory dotnetRuntimeDirs identity walk
-                |> andThen (dependenciesDefinition loggerFactory dotnetRuntimeDirs baseClassTypes identity)
-                |> andThen (fullyLoadDefinition loggerFactory dotnetRuntimeDirs baseClassTypes identity)
+                exactDefinition loggerFactory trustedAssemblies identity walk
+                |> andThen (dependenciesDefinition loggerFactory trustedAssemblies baseClassTypes identity)
+                |> andThen (fullyLoadDefinition loggerFactory trustedAssemblies baseClassTypes identity)
 
         match spelling with
         | TypeDefn.Modified modified -> recurse modified.Unmodified walk
         | TypeDefn.GenericInstantiation (root, args) ->
             match
-                definitionOf loggerFactory dotnetRuntimeDirs spellingAssembly (TypeDefn.stripCustomModifiers root) walk
+                definitionOf loggerFactory trustedAssemblies spellingAssembly (TypeDefn.stripCustomModifiers root) walk
             with
             | walk, Error miss -> walk, Some miss
             | walk, Ok identity ->
-                approximateDefinition loggerFactory dotnetRuntimeDirs identity walk
+                approximateDefinition loggerFactory trustedAssemblies identity walk
                 |> andThen (firstMiss (args |> Seq.map recurse |> List.ofSeq))
                 |> andThen (complete identity)
         | TypeDefn.FromDefinition _
         | TypeDefn.FromReference _ ->
-            match definitionOf loggerFactory dotnetRuntimeDirs spellingAssembly spelling walk with
+            match definitionOf loggerFactory trustedAssemblies spellingAssembly spelling walk with
             | walk, Error miss -> walk, Some miss
             | walk, Ok identity ->
-                approximateDefinition loggerFactory dotnetRuntimeDirs identity walk
+                approximateDefinition loggerFactory trustedAssemblies identity walk
                 |> andThen (complete identity)
         | TypeDefn.PrimitiveType _
         | TypeDefn.GenericTypeParameter _
@@ -855,7 +855,7 @@ module TypeLoad =
     /// is, and later, if it is the type parameter's first constraint, each type its signature names.
     and private constraintSteps
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (definedIn : DumpedAssembly)
         (owner : ConstraintOwner)
@@ -903,11 +903,11 @@ module TypeLoad =
             |> List.ofSeq
 
         let load (spelling : TypeDefn) =
-            loadFresh loggerFactory dotnetRuntimeDirs baseClassTypes LoadLevel.Dependencies definedIn spelling
+            loadFresh loggerFactory trustedAssemblies baseClassTypes LoadLevel.Dependencies definedIn spelling
 
         // Whether a constraint's generic definition, already loaded, is an interface.
         let isInterface (root : TypeDefn) (walk : LoadWalk) : LoadWalk * bool =
-            match definitionOf loggerFactory dotnetRuntimeDirs definedIn (TypeDefn.stripCustomModifiers root) walk with
+            match definitionOf loggerFactory trustedAssemblies definedIn (TypeDefn.stripCustomModifiers root) walk with
             | walk, Ok identity ->
                 let rootDefinedIn = walk.Assemblies.ByDefinitionName identity.AssemblyFullName
                 walk, rootDefinedIn.TypeDefs.[identity.TypeDefinition.Get].IsInterface
@@ -956,7 +956,7 @@ module TypeLoad =
     /// but not a function pointer's signature.
     and private fullyLoad
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -970,10 +970,10 @@ module TypeLoad =
         | _ ->
             walkSpelling
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 true
-                (fullyLoadDefinition loggerFactory dotnetRuntimeDirs baseClassTypes)
-                (fullyLoad loggerFactory dotnetRuntimeDirs baseClassTypes spellingAssembly)
+                (fullyLoadDefinition loggerFactory trustedAssemblies baseClassTypes)
+                (fullyLoad loggerFactory trustedAssemblies baseClassTypes spellingAssembly)
                 spellingAssembly
                 spelling
                 walk
@@ -983,7 +983,7 @@ module TypeLoad =
     /// parameters' constraints, and those of each generic method it declares, in metadata order.
     and private fullyLoadDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
         (walk : LoadWalk)
@@ -1001,10 +1001,10 @@ module TypeLoad =
         let definedIn = walk.Assemblies.ByDefinitionName identity.AssemblyFullName
         let definition = definedIn.TypeDefs.[identity.TypeDefinition.Get]
 
-        let load = fullyLoad loggerFactory dotnetRuntimeDirs baseClassTypes definedIn
+        let load = fullyLoad loggerFactory trustedAssemblies baseClassTypes definedIn
 
         let loadField (spelling : TypeDefn) (walk : LoadWalk) =
-            match isEnumField loggerFactory dotnetRuntimeDirs baseClassTypes definedIn spelling walk with
+            match isEnumField loggerFactory trustedAssemblies baseClassTypes definedIn spelling walk with
             | walk, true -> walk, None
             | walk, false -> load spelling walk
 
@@ -1013,7 +1013,7 @@ module TypeLoad =
             if identity.AssemblyFullName = baseClassTypes.Corelib.DefinitionFullName then
                 []
             else
-                let steps = constraintSteps loggerFactory dotnetRuntimeDirs baseClassTypes definedIn
+                let steps = constraintSteps loggerFactory trustedAssemblies baseClassTypes definedIn
 
                 steps ConstraintOwner.Type definition.Generics
                 @ (definition.Methods
@@ -1037,7 +1037,7 @@ module TypeLoad =
     /// The first type reference that names no type, among those CoreCLR's full load of
     /// <paramref name="spelling" />, a type <paramref name="spellingAssembly" /> spells, reaches, in
     /// the order it reaches them, passing over the definitions <paramref name="loaded" /> holds.
-    /// Loads, from <paramref name="dotnetRuntimeDirs" />, whatever assemblies those references
+    /// Loads, from <paramref name="trustedAssemblies" />, whatever assemblies those references
     /// take, and the returned <c>LoadedAssemblies</c> carries them. Where it meets no miss, the
     /// returned <c>LoadedDefinitions</c> holds the definitions it loaded as well; otherwise it is
     /// <paramref name="loaded" />.
@@ -1049,7 +1049,7 @@ module TypeLoad =
     /// </remarks>
     let loadMissFrom
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -1069,7 +1069,7 @@ module TypeLoad =
             }
 
         match
-            loadFresh loggerFactory dotnetRuntimeDirs baseClassTypes LoadLevel.Full spellingAssembly spelling walk
+            loadFresh loggerFactory trustedAssemblies baseClassTypes LoadLevel.Full spellingAssembly spelling walk
         with
         | walk, None -> walk.Assemblies, LoadedDefinitions walk.Full, None
         // A walk stops at its first miss, so a definition it marked may have parts it never reached.
@@ -1082,7 +1082,7 @@ module TypeLoad =
     /// </summary>
     let loadMiss
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -1092,7 +1092,7 @@ module TypeLoad =
         let assemblies, _, miss =
             loadMissFrom
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 spellingAssembly
                 spelling
@@ -1110,13 +1110,13 @@ module TypeLoad =
     /// instantiation loads its generic definition and, of its arguments, only the value types, each
     /// as approximately, and a definition loads its base and interfaces approximately and the types
     /// of its value-type fields, but nothing a later level loads. Loads, from
-    /// <paramref name="dotnetRuntimeDirs" />, whatever assemblies those references take, and the
+    /// <paramref name="trustedAssemblies" />, whatever assemblies those references take, and the
     /// returned <c>LoadedAssemblies</c> carries them.
     /// </summary>
     /// <remarks>A type variable is not a type the load reaches, as for <c>loadMissFrom</c>.</remarks>
     let approximateLoadMissFrom
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (loaded : LoadedDefinitions)
@@ -1143,6 +1143,6 @@ module TypeLoad =
             }
 
         let walk, miss =
-            approximateArgument loggerFactory dotnetRuntimeDirs spellingAssembly spelling walk
+            approximateArgument loggerFactory trustedAssemblies spellingAssembly spelling walk
 
         walk.Assemblies, miss

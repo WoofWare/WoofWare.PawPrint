@@ -15,7 +15,7 @@ module TypeAssignability =
     let rec isConcreteTypeAssignableToVisiting
         (visited : Set<ConcreteTypeHandle * ConcreteTypeHandle>)
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (objType : ConcreteTypeHandle)
@@ -67,7 +67,7 @@ module TypeAssignability =
                         let state, implTypeDefnResult =
                             TypeSystemState.resolveTypeMetadataToken
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 state
                                 implAssy
@@ -80,7 +80,7 @@ module TypeAssignability =
                         match
                             TypeSystemState.concretizeType
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 state
                                 implResolvedAssy.DefinitionFullName
@@ -108,7 +108,7 @@ module TypeAssignability =
             | ConcreteTypeHandle.Array _
             | ConcreteTypeHandle.Continuation _ ->
                 let state, baseType =
-                    TypeSystemState.resolveBaseConcreteType loggerFactory dotnetRuntimeDirs baseClassTypes state current
+                    TypeSystemState.resolveBaseConcreteType loggerFactory trustedAssemblies baseClassTypes state current
 
                 match baseType with
                 | Error failure -> state, Error failure
@@ -228,7 +228,7 @@ module TypeAssignability =
                                     isConcreteTypeAssignableToVisiting
                                         visited
                                         loggerFactory
-                                        dotnetRuntimeDirs
+                                        trustedAssemblies
                                         baseClassTypes
                                         state
                                         fromArg
@@ -240,7 +240,7 @@ module TypeAssignability =
                                     isConcreteTypeAssignableToVisiting
                                         visited
                                         loggerFactory
-                                        dotnetRuntimeDirs
+                                        trustedAssemblies
                                         baseClassTypes
                                         state
                                         toArg
@@ -291,11 +291,11 @@ module TypeAssignability =
             (handle : ConcreteTypeHandle)
             : TypeSystemState * Result<ResolvedTypeIdentity option, TypeBindingFailure>
             =
-            match TypeSystemState.isEnumValueType loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
+            match TypeSystemState.isEnumValueType loggerFactory trustedAssemblies baseClassTypes state handle with
             | state, Error failure -> state, Error failure
             | state, Ok true ->
                 match
-                    TypeSystemState.enumUnderlyingHandle loggerFactory dotnetRuntimeDirs baseClassTypes state handle
+                    TypeSystemState.enumUnderlyingHandle loggerFactory trustedAssemblies baseClassTypes state handle
                 with
                 | None -> state, Ok None
                 | Some (state, underlying) -> state, Ok (normalizedPrimitiveIntegerIdentity underlying)
@@ -327,7 +327,7 @@ module TypeAssignability =
                     isConcreteTypeAssignableToVisiting
                         visited
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         state
                         objElement
@@ -446,7 +446,7 @@ module TypeAssignability =
     /// before it.
     let isConcreteTypeAssignableTo
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (objType : ConcreteTypeHandle)
@@ -456,7 +456,7 @@ module TypeAssignability =
         isConcreteTypeAssignableToVisiting
             Set.empty
             loggerFactory
-            dotnetRuntimeDirs
+            trustedAssemblies
             baseClassTypes
             state
             objType

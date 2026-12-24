@@ -296,7 +296,7 @@ module AssemblyBinding =
     /// </remarks>
     let tryBind
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (request : AssemblyLoadRequest)
         (assemblies : LoadedAssemblies)
         : AssemblyBindResult
@@ -395,7 +395,7 @@ module AssemblyBinding =
         | None ->
 
         let probed =
-            AssemblyProbe.tryRead loggerFactory assemblies.NativeRuntime dotnetRuntimeDirs request.SimpleName
+            AssemblyProbe.tryRead loggerFactory assemblies.NativeRuntime trustedAssemblies request.SimpleName
 
         match probed with
         | None -> AssemblyBindResult.NotFound

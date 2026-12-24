@@ -660,7 +660,7 @@ type EscapeAnalysisState =
     private
         {
             LoggerFactory : ILoggerFactory
-            RuntimeDirs : AssemblySource
+            RuntimeDirs : TrustedPlatformAssemblies
             /// The architecture the JIT compiles for, and the CPU it compiles for: what a capability
             /// query answers, and whether a hardware instruction is emitted or throws.
             Target : JitTarget
@@ -848,7 +848,7 @@ module EscapeAnalysis =
     /// with none, every answer follows from the code alone.
     let create
         (loggerFactory : ILoggerFactory)
-        (runtimeDirs : AssemblySource)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (target : JitTarget)
         (profile : HardwareIntrinsicsProfile)
         (assumptions : Set<Assumption>)

@@ -419,13 +419,7 @@ module internal UnaryMetadataCallOps =
         : IlMachineState * ConstrainedType
         =
         let typeSystem, resolved =
-            ConstrainedType.resolve
-                ctx.LoggerFactory
-                state.DotnetRuntimeDirs
-                ctx.BaseClassTypes
-                state.TypeSystem
-                named
-                called
+            ConstrainedType.resolve ctx.LoggerFactory state.Assemblies ctx.BaseClassTypes state.TypeSystem named called
 
         state.WithTypeSystem typeSystem, BindingStop.bound resolved
 
@@ -1670,7 +1664,7 @@ module internal UnaryMetadataCallOps =
                     let typeSystem, resolved =
                         ConstrainedType.resolveClassMethodOnValueType
                             loggerFactory
-                            state.DotnetRuntimeDirs
+                            state.Assemblies
                             baseClassTypes
                             state.TypeSystem
                             tHandle

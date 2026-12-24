@@ -42,7 +42,7 @@ module GcReferences =
     // `ConcreteTypeHandle` already identifies identity *and* instantiation.
     let rec private containsReferencesIn
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (seenSoFar : ImmutableDictionary<ConcreteTypeHandle, Status>)
@@ -118,7 +118,7 @@ module GcReferences =
                         match
                             TypeSystemState.concretizeType
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 currentState
                                 concrete.AssemblyFullName
@@ -143,7 +143,7 @@ module GcReferences =
                     else
                         containsReferencesIn
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             baseClassTypes
                             currentState
                             currentSeenSoFar
@@ -165,13 +165,13 @@ module GcReferences =
     /// failure, returned with what loaded before it.
     let containsReferences
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (handle : ConcreteTypeHandle)
         : TypeSystemState * Result<bool, TypeBindingFailure>
         =
         let state, result =
-            containsReferencesIn loggerFactory dotnetRuntimeDirs baseClassTypes state ImmutableDictionary.Empty handle
+            containsReferencesIn loggerFactory trustedAssemblies baseClassTypes state ImmutableDictionary.Empty handle
 
         state, result |> Result.map snd

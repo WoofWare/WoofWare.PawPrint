@@ -47,7 +47,7 @@ module internal IntrinsicHelpers =
         : IlMachineState * bool
         =
         let typeSystem, result =
-            GcReferences.containsReferences loggerFactory state.DotnetRuntimeDirs baseClassTypes state.TypeSystem handle
+            GcReferences.containsReferences loggerFactory state.Assemblies baseClassTypes state.TypeSystem handle
 
         state.WithTypeSystem typeSystem, BindingStop.bound result
 
