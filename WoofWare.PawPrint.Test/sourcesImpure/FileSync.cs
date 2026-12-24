@@ -33,7 +33,7 @@ unsafe class Program
     {
         int answer = SystemNative_FSync(fd);
         int errno = Marshal.GetLastPInvokeError();
-        return answer == 0 ? (errno == 0 ? 0 : int.MaxValue) : answer == -1 && errno > 0 ? -errno : int.MinValue;
+        return answer == 0 ? 0 : answer == -1 && errno > 0 ? -errno : int.MinValue;
     }
 
     static int Main(string[] args)
