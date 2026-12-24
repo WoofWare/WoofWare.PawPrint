@@ -80,6 +80,7 @@
     <Compile Include="RsaSignature.fs" />
     <Compile Include="RsaEncryption.fs" />
     <Compile Include="RsaKeyGeneration.fs" />
+    <Compile Include="EcCurve.fs" />
     <Compile Include="EvpPkeyRegistry.fs" />
     <Compile Include="AesBlockCipher.fs" />
     <Compile Include="AesGcmState.fs" />

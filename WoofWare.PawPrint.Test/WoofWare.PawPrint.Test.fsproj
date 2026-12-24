@@ -647,6 +647,7 @@
     <Compile Include="TestRsaEncryptionNatives.fs" />
     <Compile Include="TestRsaKeyGeneration.fs" />
     <Compile Include="TestRsaKeyGenerationNatives.fs" />
+    <Compile Include="TestEcCurve.fs" />
     <Compile Include="TestCryptoNativeRandom.fs" />
     <Compile Include="TestInlineArrayLayout.fs" />
     <Compile Include="TestReinterpretCellAccess.fs" />
