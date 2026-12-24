@@ -389,7 +389,7 @@ module TestRsaSignature =
 
         let toBytes (i : BigInteger) : byte[] =
             let bytes = i.ToByteArray (isUnsigned = true, isBigEndian = true)
-            Array.append (Array.zeroCreate (RsaSignature.length key - bytes.Length)) bytes
+            Array.append (Array.zeroCreate (RsaKey.size key - bytes.Length)) bytes
 
         let changed =
             Seq.initInfinite (fun i ->

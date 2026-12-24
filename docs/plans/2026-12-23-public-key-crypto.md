@@ -108,7 +108,8 @@ One PR each.
 3. **RSA signatures** (done), PKCS#1 and PSS. The signatures and the verdicts were the same on every version. A PSS
    signature may leave out zeros that it starts with, and a PKCS#1 one may not. Signing is refused by name for a key
    whose primes are not prime, which OpenSSL imports and then signs wrongly with.
-4. **RSA encryption**, PKCS#1 and OAEP.
+4. **RSA encryption** (done), PKCS#1 and OAEP. The verdicts were the same on every version. A buffer smaller than the
+   modulus is refused by name: CoreLib never passes one, and OpenSSL 3.0.2 writes past its end.
 5. **RSA key generation.**
 6. **EC keys**: named curves, import, export and generation, over `EC_KEY`, and the `EVP_PKEY` that CoreLib wraps one
    in. `CryptoNative_ErrClearError` too, which an import calls.

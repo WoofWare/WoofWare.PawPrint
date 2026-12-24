@@ -73,7 +73,9 @@
     <Compile Include="Der.fs" />
     <Compile Include="Primality.fs" />
     <Compile Include="RsaKey.fs" />
+    <Compile Include="RsaOctets.fs" />
     <Compile Include="RsaSignature.fs" />
+    <Compile Include="RsaEncryption.fs" />
     <Compile Include="EvpPkeyRegistry.fs" />
     <Compile Include="AesBlockCipher.fs" />
     <Compile Include="AesGcmState.fs" />
