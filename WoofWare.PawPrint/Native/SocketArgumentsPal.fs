@@ -253,6 +253,71 @@ module SocketArgumentsPal =
             | Pal.PtUnspecified -> Some 0
             | _ -> None
 
+    /// `TryConvertSocketTypePlatformToPal` (`pal_networking.c`), the inverse of
+    /// `socketTypePalToPlatform`; `None` where the switch has no case.
+    let socketTypePlatformToPal (platformSocketType : int) : int option =
+        match platformSocketType with
+        | 1 -> Some Pal.SockStream
+        | 2 -> Some Pal.SockDgram
+        | 3 -> Some Pal.SockRaw
+        | 4 -> Some Pal.SockRdm
+        | 5 -> Some Pal.SockSeqPacket
+        | _ -> None
+
+    /// `TryConvertProtocolTypePlatformToPal` (`pal_networking.c`): the PAL
+    /// protocol this platform protocol number is *in this PAL address family*,
+    /// or `None` where the shim's table for that family has no case for it.
+    ///
+    /// The inverse of `protocolTypePalToPlatform`, but that under `AF_INET6` that
+    /// sends both `PT_ICMP` and `PT_ICMPV6` to `IPPROTO_ICMPV6`, which comes back
+    /// as `PT_ICMPV6`.
+    let protocolTypePlatformToPal
+        (platform : SimulatedUnixPlatform)
+        (palAddressFamily : int)
+        (platformProtocolType : int)
+        : int option
+        =
+        // `#ifdef AF_PACKET` and `#if HAVE_LINUX_CAN_H`: without them those
+        // families take the `default` arm.
+        let isLinux =
+            match SimulatedUnixPlatform.flavour platform with
+            | SimulatedUnixFlavour.Linux -> true
+            | SimulatedUnixFlavour.Darwin -> false
+
+        match palAddressFamily with
+        | Pal.AfPacket when isLinux -> Some platformProtocolType
+        | Pal.AfCan when isLinux ->
+            match platformProtocolType with
+            | 0 -> Some Pal.PtUnspecified
+            | 1 -> Some Pal.PtRaw
+            | _ -> None
+        | Pal.AfInet ->
+            match platformProtocolType with
+            | 0 -> Some Pal.PtUnspecified
+            | 1 -> Some Pal.PtIcmp
+            | 6 -> Some Pal.PtTcp
+            | 17 -> Some Pal.PtUdp
+            | 2 -> Some Pal.PtIgmp
+            | 255 -> Some Pal.PtRaw
+            | _ -> None
+        | Pal.AfInet6 ->
+            match platformProtocolType with
+            | 0 -> Some Pal.PtUnspecified
+            | 58 -> Some Pal.PtIcmpV6
+            | 6 -> Some Pal.PtTcp
+            | 17 -> Some Pal.PtUdp
+            | 2 -> Some Pal.PtIgmp
+            | 255 -> Some Pal.PtRaw
+            | 60 -> Some Pal.PtDstOpts
+            | 59 -> Some Pal.PtNone
+            | 43 -> Some Pal.PtRouting
+            | 44 -> Some Pal.PtFragment
+            | _ -> None
+        | _ ->
+            match platformProtocolType with
+            | 0 -> Some Pal.PtUnspecified
+            | _ -> None
+
     /// Linux's `SOCK_CLOEXEC`, which `SystemNative_Socket` ORs into every type
     /// under `#ifdef SOCK_CLOEXEC`, and `SystemNative_Accept` passes as
     /// `accept4`'s flags. Darwin's headers do not define it, so there the shim
