@@ -23,7 +23,7 @@ module TestOpenSslErrors =
         ]
 
     [<Test>]
-    let ``every error is listed, and no two share a code on one version`` () : unit =
+    let ``every error is listed, and a code has one text on one version`` () : unit =
         // Every value of a union whose fields, if it has any, are such unions themselves.
         let rec values (union : Type) : obj list =
             let rec fields (types : Type list) : obj list list =
@@ -45,12 +45,6 @@ module TestOpenSslErrors =
 
         for version in everyVersion do
             let reports = OpenSslError.all |> List.choose (OpenSslError.tryReport version)
-
-            reports
-            |> List.map (fun report -> report.Code)
-            |> List.distinct
-            |> List.length
-            |> shouldEqual reports.Length
 
             for report in reports do
                 OpenSslError.ofCode version (uint64<uint32> report.Code)

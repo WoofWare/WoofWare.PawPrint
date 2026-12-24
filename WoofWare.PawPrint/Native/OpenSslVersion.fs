@@ -66,6 +66,15 @@ module OpenSslVersion =
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 -> false
 
+    /// Whether the shim looks for an RSA key's private half before OpenSSL is given anything to sign.
+    let checksPrivateKeyFirst (version : OpenSslVersion) : bool =
+        match version with
+        | OpenSslVersion.V1_1_1w -> true
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 -> false
+
     /// Whether its HKDF takes an info of `length` bytes. False where it has no HKDF. Throws for a length
     /// on which the version has not been measured.
     let hkdfAcceptsInfo (length : int) (version : OpenSslVersion) : bool =

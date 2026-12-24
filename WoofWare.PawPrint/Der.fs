@@ -16,6 +16,9 @@ module Der =
     let OctetStringTag = 0x04uy
 
     [<Literal>]
+    let NullTag = 0x05uy
+
+    [<Literal>]
     let SequenceTag = 0x30uy
 
     /// The value whose identifier octet is `tag` and whose contents are `contents`.
