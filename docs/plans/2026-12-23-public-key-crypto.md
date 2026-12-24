@@ -116,7 +116,10 @@ One PR each.
 6. **EC keys**, in three PRs, because .NET 11's shim replaced the natives. First the **arithmetic** of the three curves
    (done). Then named curves, import, export and generation **on .NET 10** (done), over `EC_KEY`, `BIGNUM` and the
    `EVP_PKEY` that CoreLib wraps a key in, with `CryptoNative_ErrClearError`, which an import calls. Then the same **on
-   .NET 11**, whose CoreLib has only the `EVP_PKEY`, from natives such as `CryptoNative_EvpPKeyCreateByEcParameters`.
+   .NET 11** (done), whose CoreLib has only the `EVP_PKEY`, from natives such as `CryptoNative_EvpPKeyCreateByEcParameters`.
+   Over OpenSSL 3, .NET 11.0.0 does not check a private number against its public point, or its range, and .NET 11.0.1
+   does (dotnet/runtime commit d1271ee33). PawPrint refuses by name what only the first would take. When the pin moves,
+   measure what the check reports and model that instead.
 7. **ECDSA**, then **ECDH**.
 
 Not planned: explicitly parameterised curves, keys held by an OpenSSL engine or provider, DSA, the post-quantum

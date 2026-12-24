@@ -83,7 +83,8 @@ module NativeDispatch =
         @ NativeCryptoNative.handlers
         @ NativeObjc.handlers
 
-    // .NET 11's OpenSSL shim has dropped a few entry points (`NativeCryptoNative.net10Handlers`).
+    // .NET 11's OpenSSL shim has other entry points for elliptic curve keys (`NativeCryptoNative.net10Handlers` and
+    // `net11Handlers`).
     //
     // .NET 10's `Monitor` enters and leaves through InternalCall fast paths (`NativeMonitor`), which
     // .NET 11 replaced with the managed thin lock in `ObjectHeader`, whose fat lock is
@@ -92,7 +93,12 @@ module NativeDispatch =
         lazy (keyedTable (NativeMonitor.handlers @ NativeCryptoNative.net10Handlers @ sharedKeyedHandlers))
 
     let private net11KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
-        lazy (keyedTable (NativeObjectHeader.handlers @ sharedKeyedHandlers))
+        lazy
+            (keyedTable (
+                NativeObjectHeader.handlers
+                @ NativeCryptoNative.net11Handlers
+                @ sharedKeyedHandlers
+            ))
 
     /// The handlers `runtime` runs a native method with, keyed by the method's `NativeIdentity`.
     /// Throws if two of them share a key.
