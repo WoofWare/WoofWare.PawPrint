@@ -636,8 +636,11 @@
     <Compile Include="TestHkdf.fs" />
     <Compile Include="TestKbkdf.fs" />
     <Compile Include="TestOpenSslErrors.fs" />
+    <Compile Include="TestPrimality.fs" />
     <Compile Include="TestRsaKey.fs" />
     <Compile Include="TestRsaKeyNatives.fs" />
+    <Compile Include="TestRsaSignature.fs" />
+    <Compile Include="TestRsaSignatureNatives.fs" />
     <Compile Include="TestCryptoNativeRandom.fs" />
     <Compile Include="TestInlineArrayLayout.fs" />
     <Compile Include="TestReinterpretCellAccess.fs" />
