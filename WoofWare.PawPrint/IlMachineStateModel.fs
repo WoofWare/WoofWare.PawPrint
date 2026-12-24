@@ -90,6 +90,8 @@ type RuntimeHandles =
         /// How many references to each `EVP_KDF` the guest holds: those the OpenSSL natives have given it,
         /// less those it has given up. An algorithm is absent when there are none.
         EvpKdfReferences : Map<EvpKdfAlgorithm, int>
+        /// Every live `EVP_PKEY` the OpenSSL natives have handed out to the guest.
+        EvpPkeys : EvpPkeyRegistry
         FieldHandles : FieldHandleRegistry
         MethodHandles : MethodHandleRegistry
         /// Cache of RuntimeAssembly heap objects keyed by assembly full name, so that
@@ -313,6 +315,8 @@ type IlMachineState =
 
     member this.EvpKdfReferences : Map<EvpKdfAlgorithm, int> =
         this.Handles.EvpKdfReferences
+
+    member this.EvpPkeys : EvpPkeyRegistry = this.Handles.EvpPkeys
 
     member this.FieldHandles : FieldHandleRegistry = this.Handles.FieldHandles
     member this.MethodHandles : MethodHandleRegistry = this.Handles.MethodHandles

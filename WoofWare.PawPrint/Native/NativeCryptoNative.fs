@@ -8,7 +8,8 @@ open System.Text
 /// The `libSystem.Security.Cryptography.Native.OpenSsl` shim: the EVP digest entry points
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
 /// `Interop.EVP.DigestAlgs.cs`), the HMAC ones (`Interop.Hmac.cs`), `CryptoNative_Pbkdf2`, the
-/// `EVP_KDF` ones for HKDF and KBKDF (`Interop.EVP.Kdf.cs`), and the
+/// `EVP_KDF` ones for HKDF and KBKDF (`Interop.EVP.Kdf.cs`), the `EVP_PKEY` ones that read, write and
+/// count references to an RSA key (`Interop.EvpPkey.cs`), and the
 /// EVP cipher ones for AES, triple DES and ChaCha20-Poly1305 (`Interop.EVP.Cipher.cs`). Also
 /// the `CryptoNative_EnsureOpenSslInitialized` call that `Interop.CryptoInitializer`'s class
 /// constructor makes before any of them (every other `Interop.Crypto` member is preceded by that
@@ -20,7 +21,8 @@ open System.Text
 /// invent one: the `const EVP_MD*` is `OpenSslPointer.EvpMd`, naming the algorithm and
 /// nothing else; each `EVP_MD_CTX` is an `OpenSslPointer.EvpMdCtx` naming an entry in
 /// `IlMachineState.EvpDigests`; and the HMAC and cipher contexts are likewise
-/// `OpenSslPointer.HmacCtx` and `OpenSslPointer.EvpCipherCtx`, in tables of their own.
+/// `OpenSslPointer.HmacCtx` and `OpenSslPointer.EvpCipherCtx`, and the keys `OpenSslPointer.EvpPkey`, in
+/// tables of their own.
 ///
 /// The contracts here are the shim's own C (`pal_evp.c`), whose digest entry points are the same
 /// on every runtime PawPrint emulates, and below it OpenSSL's documented `EVP_Digest*` ones (1 on
@@ -2346,6 +2348,292 @@ module NativeCryptoNative =
             |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int)"
 
+    let private withPkeys (registry : EvpPkeyRegistry) (state : IlMachineState) : IlMachineState =
+        { state with
+            Handles =
+                { state.Handles with
+                    EvpPkeys = registry
+                }
+        }
+
+    /// The handle an `EVP_PKEY*` argument names, for an entry point whose C screens a null one, which is
+    /// `None`.
+    let private screenedPkey (operation : string) (argName : string) (arg : CliType) : EvpPkeyHandle option =
+        match openSslPointerArgument operation argName arg with
+        | OpenSslPointerArgument.Pointer (OpenSslPointer.EvpPkey handle) -> Some handle
+        | OpenSslPointerArgument.Null -> None
+        | OpenSslPointerArgument.Pointer other ->
+            failwith
+                $"%s{operation}: %s{argName} is %O{other} rather than an EVP_PKEY. Pass a key from CryptoNative_DecodePkcs8PrivateKey or CryptoNative_DecodeSubjectPublicKeyInfo."
+
+    /// The key an `EVP_PKEY*` argument names, for an entry point whose C uses it unscreened.
+    let private pkeyArgument (operation : string) (argName : string) (arg : CliType) (state : IlMachineState) : RsaKey =
+        match screenedPkey operation argName arg with
+        | Some handle -> (OpenSslObjectTable.get operation handle state.EvpPkeys).Key
+        | None ->
+            failwith
+                $"%s{operation}: %s{argName} is a null EVP_PKEY. CoreLib never passes one, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model."
+
+    /// Whether the call passes what `CryptoNative_EvpPkeyDestroy` and `CryptoNative_UpRefEvpPkey` take: a
+    /// key, and on .NET 10 the `extraHandle` that goes with it, which .NET 11's shim no longer has. Refuses an
+    /// `extraHandle` that is not null.
+    let private takesPkeyReference (operation : string) (ctx : NativeCallContext) : bool =
+        let state = ctx.State
+
+        match ctx.Instruction.ExecutingMethod.Signature.ParameterTypes with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcreteIntPtr state.TypeSystem.ConcreteTypes ] ->
+            match openSslPointerArgument operation "extraHandle" ctx.Instruction.Arguments.[1] with
+            | OpenSslPointerArgument.Null -> true
+            | OpenSslPointerArgument.Pointer other ->
+                failwith
+                    $"%s{operation}: extraHandle is %O{other}. Only a key loaded from an OpenSSL provider has one, and PawPrint does not model those."
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ] ->
+            match EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib with
+            // The C would take whatever was in the register for the second argument.
+            | EmulatedRuntime.Net10 -> false
+            | EmulatedRuntime.Net11 -> true
+        | _ -> false
+
+    /// The shim's `EvpAlgorithmId.RSA`, which is `EVP_PKEY_RSA`.
+    [<Literal>]
+    let private rsaAlgorithmId = 6
+
+    /// `EVP_PKEY* CryptoNative_Decode<Format>(const uint8_t* buf, int32_t len, int32_t algId)`: OpenSSL's
+    /// reader for that format, and then the shim's own check of the key. `operation` is the entry point,
+    /// `format` its format's name, and `tryRead` finds the key in it.
+    let private decodePkey
+        (operation : string)
+        (format : string)
+        (tryRead : byte[] -> RsaKey option)
+        (ctx : NativeCallContext)
+        : NativeHandlerResult
+        =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            let algorithmId = NativeCall.int32Argument operation instruction.Arguments.[2]
+
+            if algorithmId <> rsaAlgorithmId then
+                failwith
+                    $"%s{operation}: algId is %d{algorithmId}. PawPrint models only %d{rsaAlgorithmId}, which is RSA."
+
+            let len = NativeCall.int32Argument operation instruction.Arguments.[1]
+
+            let bytes =
+                bytesArgument ctx operation "buf" instruction.Arguments.[0] "len" len state
+                |> Seq.toArray
+
+            // OpenSSL reads more than this. It drops what it has no use for, such as the attributes of a
+            // PKCS#8, and takes an INTEGER of more bytes than it needs.
+            let key =
+                match tryRead bytes with
+                | Some key -> key
+                | None ->
+                    failwith
+                        $"%s{operation}: the %d{len} bytes at buf are not an RSA key with two primes, written as a %s{format} in the DER that .NET and OpenSSL write. PawPrint does not model what OpenSSL makes of anything else: another encoding of a key (one with attributes, say), another algorithm's key, or damaged bytes. Export the key with .NET or `openssl pkey`, and import that."
+
+            match RsaKey.check key with
+            | Error fault ->
+                state
+                |> failedWith (OpenSslError.InvalidRsaKey fault) ctx
+                |> pushNativeInt (NativeIntSource.Verbatim 0L) ctx
+            | Ok () ->
+
+            let handle, registry =
+                OpenSslObjectTable.add
+                    EvpPkeyHandle
+                    {
+                        Key = key
+                        References = 1
+                    }
+                    state.EvpPkeys
+
+            withPkeys registry state
+            |> pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.EvpPkey handle)) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "nint (byte*, int, int)"
+
+    let private evpPkeyDestroy (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        let operation = "CryptoNative_EvpPkeyDestroy"
+
+        match signature.ReturnType with
+        // `void CryptoNative_EvpPkeyDestroy(EVP_PKEY* pkey, void* extraHandle)`: `EVP_PKEY_free`, which gives
+        // up one reference, or nothing for a null `pkey`.
+        | MethodReturnType.Void when takesPkeyReference operation ctx ->
+            match screenedPkey operation "pkey" instruction.Arguments.[0] with
+            | None -> NativeHandlerResult.completed state
+            | Some handle ->
+                let pkey = OpenSslObjectTable.get operation handle state.EvpPkeys
+
+                let registry =
+                    if pkey.References = 1 then
+                        OpenSslObjectTable.remove operation handle state.EvpPkeys
+                    else
+                        OpenSslObjectTable.set
+                            operation
+                            handle
+                            { pkey with
+                                References = pkey.References - 1
+                            }
+                            state.EvpPkeys
+
+                withPkeys registry state |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint, nint), or on .NET 11 void (nint)"
+
+    let private upRefEvpPkey (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        let operation = "CryptoNative_UpRefEvpPkey"
+
+        match signature.ReturnType with
+        // `int32_t CryptoNative_UpRefEvpPkey(EVP_PKEY* pkey, void* extraHandle)`: `EVP_PKEY_up_ref`, or 0 for
+        // a null `pkey`.
+        | MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
+            takesPkeyReference operation ctx
+            ->
+            match screenedPkey operation "pkey" instruction.Arguments.[0] with
+            | None -> pushInt32 0 ctx state
+            | Some handle ->
+                let pkey = OpenSslObjectTable.get operation handle state.EvpPkeys
+
+                withPkeys
+                    (OpenSslObjectTable.set
+                        operation
+                        handle
+                        { pkey with
+                            References = pkey.References + 1
+                        }
+                        state.EvpPkeys)
+                    state
+                |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, nint), or on .NET 11 int (nint)"
+
+    let private evpPkeyBits (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpPKeyBits(EVP_PKEY* pkey)`: `EVP_PKEY_get_bits`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let key =
+                pkeyArgument "CryptoNative_EvpPKeyBits" "pkey" instruction.Arguments.[0] state
+
+            pushInt32 (RsaKey.bits key) ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private evpPkeyType (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpPKeyType(EVP_PKEY* key)`: `EVP_PKEY_get_base_id`. CoreLib's declaration
+        // returns an enum.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            pkeyArgument "CryptoNative_EvpPKeyType" "key" instruction.Arguments.[0] state
+            |> ignore<RsaKey>
+
+            pushInt32 rsaAlgorithmId ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private getPkcs8PrivateKeySize (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_GetPkcs8PrivateKeySize(EVP_PKEY* pkey, int32_t* p8size)`: 1, or -2 for a key
+        // that OpenSSL cannot write because it has no private half.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_GetPkcs8PrivateKeySize"
+            let key = pkeyArgument operation "pkey" instruction.Arguments.[0] state
+
+            let p8size =
+                NativeSystemNative.bufferPointerArgument operation "p8size" instruction.Arguments.[1]
+                |> NativeSystemNative.requireUnscreenedStorage operation "p8size"
+
+            let size, answer =
+                if
+                    key.Private.IsNone
+                    && not (OpenSslVersion.writesPkcs8WithoutPrivateKey state.Kernel.OpenSslVersion)
+                then
+                    0, -2
+                else
+                    (RsaKey.toPkcs8 key).Length, 1
+
+            state |> writeInt32 ctx operation p8size size |> pushInt32 answer ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int*)"
+
+    /// `int32_t CryptoNative_Encode<Format>(EVP_PKEY* pkey, uint8_t* buf)`: writes the key, and answers how
+    /// many bytes that was. `operation` is the entry point.
+    let private encodePkey
+        (operation : string)
+        (write : OpenSslVersion -> RsaKey -> byte[])
+        (ctx : NativeCallContext)
+        : NativeHandlerResult
+        =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let bytes =
+                pkeyArgument operation "pkey" instruction.Arguments.[0] state
+                |> write state.Kernel.OpenSslVersion
+
+            let buf =
+                NativeSystemNative.bufferPointerArgument operation "buf" instruction.Arguments.[1]
+                |> NativeSystemNative.requireUnscreenedStorage operation "buf"
+
+            state
+            |> NativeSystemNative.writeBytesThrough ctx operation buf (ImmutableArray.CreateRange bytes)
+            |> pushInt32 bytes.Length ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*)"
+
+    let private encodePkcs8PrivateKey : KeyedNativeHandler =
+        let operation = "CryptoNative_EncodePkcs8PrivateKey"
+
+        let write (version : OpenSslVersion) (key : RsaKey) : byte[] =
+            if key.Private.IsNone && not (OpenSslVersion.writesPkcs8WithoutPrivateKey version) then
+                failwith
+                    $"%s{operation}: the key has no private half. CryptoNative_GetPkcs8PrivateKeySize says so, and CoreLib then does not call this, so this is a hand-rolled P/Invoke, and PawPrint does not model the error OpenSSL reports."
+
+            RsaKey.toPkcs8 key
+
+        encodePkey operation write
+
+    let private getSubjectPublicKeyInfoSize (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_GetSubjectPublicKeyInfoSize(EVP_PKEY* pkey)`: `i2d_PUBKEY (pkey, NULL)`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let key =
+                pkeyArgument "CryptoNative_GetSubjectPublicKeyInfoSize" "pkey" instruction.Arguments.[0] state
+
+            pushInt32 (RsaKey.toSubjectPublicKeyInfo key).Length ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
     let private errGetExceptionError (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -2627,6 +2915,44 @@ module NativeCryptoNative =
                 "CryptoNative_EvpChaCha20Poly1305"
             ),
             evpCipher (EvpCipherAlgorithm.Aead AeadCipher.ChaCha20Poly1305)
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_DecodeSubjectPublicKeyInfo"
+            ),
+            decodePkey "CryptoNative_DecodeSubjectPublicKeyInfo" "SubjectPublicKeyInfo" RsaKey.tryOfSubjectPublicKeyInfo
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_DecodePkcs8PrivateKey"
+            ),
+            decodePkey "CryptoNative_DecodePkcs8PrivateKey" "PKCS#8 PrivateKeyInfo" RsaKey.tryOfPkcs8
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpPkeyDestroy"),
+            evpPkeyDestroy
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_UpRefEvpPkey"),
+            upRefEvpPkey
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpPKeyBits"),
+            evpPkeyBits
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpPKeyType"),
+            evpPkeyType
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_GetPkcs8PrivateKeySize"
+            ),
+            getPkcs8PrivateKeySize
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EncodePkcs8PrivateKey"
+            ),
+            encodePkcs8PrivateKey
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_GetSubjectPublicKeyInfoSize"
+            ),
+            getSubjectPublicKeyInfoSize
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EncodeSubjectPublicKeyInfo"
+            ),
+            encodePkey "CryptoNative_EncodeSubjectPublicKeyInfo" (fun _ -> RsaKey.toSubjectPublicKeyInfo)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
             getRandomBytes
         ]

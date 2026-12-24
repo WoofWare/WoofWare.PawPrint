@@ -514,6 +514,8 @@ module internal DebuggerValueJson =
         | NativeIntSource.OpenSslPtr (OpenSslPointer.EvpKdf algorithm) ->
             writer.WriteString ("kind", "evpKdf")
             writer.WriteString ("algorithm", string<EvpKdfAlgorithm> algorithm)
+        | NativeIntSource.OpenSslPtr (OpenSslPointer.EvpPkey (EvpPkeyHandle.EvpPkeyHandle id)) ->
+            writeIdSource writer "evpPkey" id
         | NativeIntSource.AssemblyBinderPtr binder ->
             writer.WriteString ("kind", "assemblyBinder")
 

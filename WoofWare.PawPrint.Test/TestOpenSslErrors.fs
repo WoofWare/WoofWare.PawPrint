@@ -1,5 +1,6 @@
 namespace WoofWare.PawPrint.Test
 
+open System
 open System.Text
 open FSharp.Reflection
 open FsUnitTyped
@@ -23,10 +24,21 @@ module TestOpenSslErrors =
 
     [<Test>]
     let ``every error is listed, and no two share a code on one version`` () : unit =
+        // Every value of a union whose fields, if it has any, are such unions themselves.
+        let rec values (union : Type) : obj list =
+            let rec fields (types : Type list) : obj list list =
+                match types with
+                | [] -> [ [] ]
+                | first :: rest -> List.allPairs (values first) (fields rest) |> List.map (fun (x, xs) -> x :: xs)
+
+            [
+                for case in FSharpType.GetUnionCases union do
+                    for fields in fields [ for field in case.GetFields () -> field.PropertyType ] do
+                        FSharpValue.MakeUnion (case, Array.ofList fields)
+            ]
+
         let cases =
-            FSharpType.GetUnionCases typeof<OpenSslError>
-            |> Array.map (fun case -> FSharpValue.MakeUnion (case, [||]) :?> OpenSslError)
-            |> Set.ofArray
+            values typeof<OpenSslError> |> List.map unbox<OpenSslError> |> Set.ofList
 
         Set.ofList OpenSslError.all |> shouldEqual cases
         OpenSslError.all |> List.length |> shouldEqual cases.Count
