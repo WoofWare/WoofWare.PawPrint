@@ -83,6 +83,7 @@
     <Compile Include="RsaEncryption.fs" />
     <Compile Include="RsaKeyGeneration.fs" />
     <Compile Include="EcKey.fs" />
+    <Compile Include="EcdsaSignature.fs" />
     <Compile Include="EvpPkeyRegistry.fs" />
     <Compile Include="AesBlockCipher.fs" />
     <Compile Include="AesGcmState.fs" />
