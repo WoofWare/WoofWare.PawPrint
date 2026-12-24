@@ -8,6 +8,7 @@ open System.Text
 open System.Text.Json.Nodes
 open FsUnitTyped
 open Microsoft.CodeAnalysis
+open Microsoft.Extensions.Logging.Abstractions
 open NUnit.Framework
 open WoofWare.PawPrint
 
@@ -409,6 +410,47 @@ public static class Program
 
             Compared.SameTpa
 
+    /// Require `HostAssemblies.resolve`, which finds the input for itself, to give for the
+    /// application in `appDir` what `HostPolicy.resolveTpa` gives for `input`, which the host's
+    /// trace gave. The application gets `runtimeConfig` beside it, where the App reads it.
+    let private checkAppAgrees
+        (description : string)
+        (scratch : string)
+        (appDir : string)
+        (runtimeConfig : string)
+        (input : HostPolicyInput)
+        : unit
+        =
+        let application = Path.Combine (appDir, guestName + ".dll")
+        File.WriteAllText (RuntimeConfig.pathForAssembly application, runtimeConfig)
+
+        // The two may spell a framework's directory by different links.
+        let normalise (tpa : TrustedPlatformAssemblies) : Map<string, string> =
+            TrustedPlatformAssemblies.toMap tpa
+            |> Map.map (fun _ path ->
+                Path.Combine (FrameworkUnderTest.resolveLinks (Path.GetDirectoryName path), Path.GetFileName path)
+            )
+
+        let actual =
+            HostAssemblies.resolve
+                NullLoggerFactory.Instance
+                (Some RealRuntime.muxerPath)
+                []
+                scratch
+                (HostRuntimeConfig.forAssembly [] application)
+                application
+
+        match HostPolicy.resolveTpa input, actual with
+        | Ok expected, Ok actual ->
+            if normalise actual <> normalise expected.Tpa then
+                Assert.Fail
+                    $"HostAssemblies.resolve gave\n%A{normalise actual}\nbut the host's own inputs give\n%A{normalise expected.Tpa}\n%s{description}"
+        | Error expected, Error (HostAssembliesError.Refused actual) when sprintf "%A" expected = sprintf "%A" actual ->
+            ()
+        | expected, actual ->
+            Assert.Fail
+                $"HostAssemblies.resolve gave\n%A{actual}\nbut the host's own inputs give\n%A{expected}\n%s{description}"
+
     /// The host switches `gatherSettings` reports as off, set off in the application's
     /// runtimeconfig, whose properties the host prefers to its frameworks'.
     let private pinnedSwitches () : JsonObject =
@@ -796,7 +838,10 @@ public static class Program
                                 Settings = gatherSettings ()
                             }
 
-                        yield compare $"case %d{case}, seed %d{seed}: %s{description}" input run
+                        let description = $"case %d{case}, seed %d{seed}: %s{description}"
+                        let outcome = compare description input run
+                        checkAppAgrees description scratch appDir (frameworkDependentConfig configured) input
+                        yield outcome
                     finally
                         deleteTree root
             ]
@@ -881,7 +926,7 @@ public static class Program
                 }
 
             match compare "self-contained" input run with
-            | Compared.SameTpa -> ()
+            | Compared.SameTpa -> checkAppAgrees "self-contained" scratch appDir config input
             | other -> Assert.Fail $"Expected a TPA to compare, got %A{other}"
         finally
             deleteTree root
