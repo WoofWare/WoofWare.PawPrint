@@ -175,6 +175,13 @@ module NativeCall =
         | CliType.Numeric (CliNumericType.Int32 i) -> i
         | other -> failwith $"%s{operation}: expected Int32 argument, got %O{other}"
 
+    /// An `int16_t` parameter, such as the `lockType` of `SystemNative_LockFileRegion`. A CLI
+    /// `Int16` has a two-byte cell of its own, as a `UInt16` does (see `uint16Argument`).
+    let int16Argument (operation : string) (arg : CliType) : int16 =
+        match CliType.unwrapPrimitiveLikeDeep arg with
+        | CliType.Numeric (CliNumericType.Int16 i) -> i
+        | other -> failwith $"%s{operation}: expected Int16 argument, got %O{other}"
+
     /// A `uint16_t` parameter, such as the `port` of `SystemNative_SetPort`.
     ///
     /// Distinct from `int32Argument` because PawPrint keeps a CLI `UInt16` in a
