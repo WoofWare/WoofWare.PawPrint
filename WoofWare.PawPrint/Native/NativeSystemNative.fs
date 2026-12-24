@@ -7353,14 +7353,9 @@ module NativeSystemNative =
 
             let lock =
                 {
-                    // `ConvertLockType`: a type it does not know fails an assertion, which the
-                    // shipped release build compiles out, and unlocks. The shim's numbers for the
-                    // three are Linux's own.
                     Type =
-                        match NativeCall.int16Argument operation instruction.Arguments.[3] with
-                        | 0s -> 0s
-                        | 1s -> 1s
-                        | _ -> 2s
+                        NativeCall.int16Argument operation instruction.Arguments.[3]
+                        |> RecordLockPal.toPlatform (SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform)
                     Whence = 0s
                     Start = offset
                     Length = length

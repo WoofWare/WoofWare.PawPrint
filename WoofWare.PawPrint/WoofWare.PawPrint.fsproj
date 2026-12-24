@@ -235,6 +235,7 @@
     <Compile Include="Native\UnlinkAtFlagsPal.fs" />
     <Compile Include="Native\FileSystemTypePal.fs" />
     <Compile Include="Native\FileLockingPal.fs" />
+    <Compile Include="Native\RecordLockPal.fs" />
     <Compile Include="Native\FileStatusPal.fs" />
     <Compile Include="Native\FileTimesPal.fs" />
     <Compile Include="Native\DirectoryEntryPal.fs" />

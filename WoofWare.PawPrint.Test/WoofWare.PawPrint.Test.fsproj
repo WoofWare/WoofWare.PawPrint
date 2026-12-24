@@ -387,6 +387,7 @@
     <Compile Include="TestPipeFlagsPal.fs" />
     <Compile Include="TestFileSystemTypePal.fs" />
     <Compile Include="TestFileLockingPal.fs" />
+    <Compile Include="TestRecordLockPal.fs" />
     <Compile Include="TestFileStatusPal.fs" />
     <Compile Include="TestDirectoryEntryPal.fs" />
     <Compile Include="TestSocketShimPal.fs" />
