@@ -10,7 +10,8 @@ open System.Text
 /// `Interop.EVP.DigestAlgs.cs`), the HMAC ones (`Interop.Hmac.cs`), `CryptoNative_Pbkdf2`, the
 /// `EVP_KDF` ones for HKDF and KBKDF (`Interop.EVP.Kdf.cs`), the `EVP_PKEY` ones that read, write and
 /// count references to an RSA key (`Interop.EvpPkey.cs`), or make, sign, verify,
-/// encrypt or decrypt with one (`Interop.EvpPkey.Rsa.cs`), and the
+/// encrypt or decrypt with one (`Interop.EvpPkey.Rsa.cs`), those for the keys of three elliptic curves
+/// (`Interop.EcKey.cs`, `Interop.EcDsa.ImportExport.cs`), and the
 /// EVP cipher ones for AES, triple DES and ChaCha20-Poly1305 (`Interop.EVP.Cipher.cs`). Also
 /// the `CryptoNative_EnsureOpenSslInitialized` call that `Interop.CryptoInitializer`'s class
 /// constructor makes before any of them (every other `Interop.Crypto` member is preceded by that
@@ -22,8 +23,8 @@ open System.Text
 /// invent one: the `const EVP_MD*` is `OpenSslPointer.EvpMd`, naming the algorithm and
 /// nothing else; each `EVP_MD_CTX` is an `OpenSslPointer.EvpMdCtx` naming an entry in
 /// `IlMachineState.EvpDigests`; and the HMAC and cipher contexts are likewise
-/// `OpenSslPointer.HmacCtx` and `OpenSslPointer.EvpCipherCtx`, and the keys `OpenSslPointer.EvpPkey`, in
-/// tables of their own.
+/// `OpenSslPointer.HmacCtx` and `OpenSslPointer.EvpCipherCtx`, and the keys `OpenSslPointer.EvpPkey` and
+/// `OpenSslPointer.EcKey`, in tables of their own.
 ///
 /// The contracts here are the shim's own C (`pal_evp.c`), whose digest entry points are the same
 /// on every runtime PawPrint emulates, and below it OpenSSL's documented `EVP_Digest*` ones (1 on
@@ -2357,6 +2358,46 @@ module NativeCryptoNative =
                 }
         }
 
+    let private withEcKeys (registry : EcKeyRegistry) (state : IlMachineState) : IlMachineState =
+        { state with
+            Handles =
+                { state.Handles with
+                    EcKeys = registry
+                }
+        }
+
+    /// Gives up one reference to an `EC_KEY`.
+    let private releaseEcKey (operation : string) (handle : EcKeyHandle) (state : IlMachineState) : IlMachineState =
+        let key = OpenSslObjectTable.get operation handle state.EcKeys
+
+        let registry =
+            if key.References = 1 then
+                OpenSslObjectTable.remove operation handle state.EcKeys
+            else
+                OpenSslObjectTable.set
+                    operation
+                    handle
+                    { key with
+                        References = key.References - 1
+                    }
+                    state.EcKeys
+
+        withEcKeys registry state
+
+    /// Takes one more reference to an `EC_KEY`.
+    let private referToEcKey (operation : string) (handle : EcKeyHandle) (state : IlMachineState) : IlMachineState =
+        let key = OpenSslObjectTable.get operation handle state.EcKeys
+
+        withEcKeys
+            (OpenSslObjectTable.set
+                operation
+                handle
+                { key with
+                    References = key.References + 1
+                }
+                state.EcKeys)
+            state
+
     /// The handle an `EVP_PKEY*` argument names, for an entry point whose C screens a null one, which is
     /// `None`.
     let private screenedPkey (operation : string) (argName : string) (arg : CliType) : EvpPkeyHandle option =
@@ -2367,13 +2408,32 @@ module NativeCryptoNative =
             failwith
                 $"%s{operation}: %s{argName} is %O{other} rather than an EVP_PKEY. Pass a key from CryptoNative_DecodePkcs8PrivateKey or CryptoNative_DecodeSubjectPublicKeyInfo."
 
-    /// The key an `EVP_PKEY*` argument names, for an entry point whose C uses it unscreened.
-    let private pkeyArgument (operation : string) (argName : string) (arg : CliType) (state : IlMachineState) : RsaKey =
+    /// The key an `EVP_PKEY*` argument has, for an entry point whose C uses it unscreened.
+    let private pkeyContent
+        (operation : string)
+        (argName : string)
+        (arg : CliType)
+        (state : IlMachineState)
+        : EvpPkeyContent
+        =
         match screenedPkey operation argName arg with
-        | Some handle -> (OpenSslObjectTable.get operation handle state.EvpPkeys).Key
+        | Some handle -> (OpenSslObjectTable.get operation handle state.EvpPkeys).Content
         | None ->
             failwith
                 $"%s{operation}: %s{argName} is a null EVP_PKEY. CoreLib never passes one, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model."
+
+    let private refuseEmptyPkey (operation : string) (argName : string) : 'a =
+        failwith
+            $"%s{operation}: %s{argName} is an EVP_PKEY that has not been given a key. CoreLib gives it one as soon as it has made it, so this is a hand-rolled P/Invoke, and what OpenSSL does depends on its version."
+
+    /// The RSA key an `EVP_PKEY*` argument has, for an entry point whose C uses it unscreened.
+    let private pkeyArgument (operation : string) (argName : string) (arg : CliType) (state : IlMachineState) : RsaKey =
+        match pkeyContent operation argName arg state with
+        | EvpPkeyContent.Rsa key -> key
+        | EvpPkeyContent.Empty -> refuseEmptyPkey operation argName
+        | EvpPkeyContent.Ec _ ->
+            failwith
+                $"%s{operation}: %s{argName} is an elliptic curve key. CoreLib calls this only for an RSA key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
 
     /// Refuses the `extraHandle` that some entry points take beside a key, unless it is null.
     let private requireNoExtraHandle (operation : string) (arg : CliType) : unit =
@@ -2404,13 +2464,22 @@ module NativeCryptoNative =
     [<Literal>]
     let private rsaAlgorithmId = 6
 
-    /// Answers an `EVP_PKEY*` for `key`, to which the guest then has the one reference.
-    let private answerNewPkey (key : RsaKey) (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult =
+    /// The shim's `EvpAlgorithmId.ECC`, which is `EVP_PKEY_EC`.
+    [<Literal>]
+    let private ecAlgorithmId = 408
+
+    /// Answers an `EVP_PKEY*` with `content`, to which the guest then has the one reference.
+    let private answerNewPkey
+        (content : EvpPkeyContent)
+        (ctx : NativeCallContext)
+        (state : IlMachineState)
+        : NativeHandlerResult
+        =
         let handle, registry =
             OpenSslObjectTable.add
                 EvpPkeyHandle
                 {
-                    Key = key
+                    Content = content
                     References = 1
                 }
                 state.EvpPkeys
@@ -2465,7 +2534,7 @@ module NativeCryptoNative =
                 |> pushNativeInt (NativeIntSource.Verbatim 0L) ctx
             | Ok () ->
 
-            answerNewPkey key ctx state
+            answerNewPkey (EvpPkeyContent.Rsa key) ctx state
         | _ -> NativeCall.refuseDeclaration ctx "nint (byte*, int, int)"
 
     let private rsaGenerateKey (ctx : NativeCallContext) : NativeHandlerResult =
@@ -2506,7 +2575,7 @@ module NativeCryptoNative =
 
             let key, kernel = key kernel
 
-            state.MapKernel (fun _ -> kernel) |> answerNewPkey key ctx
+            state.MapKernel (fun _ -> kernel) |> answerNewPkey (EvpPkeyContent.Rsa key) ctx
         | _ -> NativeCall.refuseDeclaration ctx "nint (int)"
 
     let private evpPkeyDestroy (ctx : NativeCallContext) : NativeHandlerResult =
@@ -2525,19 +2594,24 @@ module NativeCryptoNative =
             | Some handle ->
                 let pkey = OpenSslObjectTable.get operation handle state.EvpPkeys
 
-                let registry =
-                    if pkey.References = 1 then
-                        OpenSslObjectTable.remove operation handle state.EvpPkeys
-                    else
-                        OpenSslObjectTable.set
-                            operation
-                            handle
-                            { pkey with
-                                References = pkey.References - 1
-                            }
-                            state.EvpPkeys
+                if pkey.References > 1 then
+                    let pkey =
+                        { pkey with
+                            References = pkey.References - 1
+                        }
 
-                withPkeys registry state |> NativeHandlerResult.completed
+                    withPkeys (OpenSslObjectTable.set operation handle pkey state.EvpPkeys) state
+                    |> NativeHandlerResult.completed
+                else
+
+                let state =
+                    withPkeys (OpenSslObjectTable.remove operation handle state.EvpPkeys) state
+
+                match pkey.Content with
+                | EvpPkeyContent.Ec key -> releaseEcKey operation key state
+                | EvpPkeyContent.Empty
+                | EvpPkeyContent.Rsa _ -> state
+                |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "void (nint, nint), or on .NET 11 void (nint)"
 
     let private upRefEvpPkey (ctx : NativeCallContext) : NativeHandlerResult =
@@ -2579,10 +2653,15 @@ module NativeCryptoNative =
         // `int32_t CryptoNative_EvpPKeyBits(EVP_PKEY* pkey)`: `EVP_PKEY_get_bits`.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
-            let key =
-                pkeyArgument "CryptoNative_EvpPKeyBits" "pkey" instruction.Arguments.[0] state
+            let operation = "CryptoNative_EvpPKeyBits"
 
-            pushInt32 (RsaKey.bits key) ctx state
+            let bits =
+                match pkeyContent operation "pkey" instruction.Arguments.[0] state with
+                | EvpPkeyContent.Rsa key -> RsaKey.bits key
+                | EvpPkeyContent.Ec key -> EcCurve.bits (OpenSslObjectTable.get operation key state.EcKeys).Key.Curve
+                | EvpPkeyContent.Empty -> refuseEmptyPkey operation "pkey"
+
+            pushInt32 bits ctx state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
     let private evpPkeyType (ctx : NativeCallContext) : NativeHandlerResult =
@@ -2595,10 +2674,15 @@ module NativeCryptoNative =
         // returns an enum.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
-            pkeyArgument "CryptoNative_EvpPKeyType" "key" instruction.Arguments.[0] state
-            |> ignore<RsaKey>
+            let operation = "CryptoNative_EvpPKeyType"
 
-            pushInt32 rsaAlgorithmId ctx state
+            let algorithmId =
+                match pkeyContent operation "key" instruction.Arguments.[0] state with
+                | EvpPkeyContent.Rsa _ -> rsaAlgorithmId
+                | EvpPkeyContent.Ec _ -> ecAlgorithmId
+                | EvpPkeyContent.Empty -> refuseEmptyPkey operation "key"
+
+            pushInt32 algorithmId ctx state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
     let private getPkcs8PrivateKeySize (ctx : NativeCallContext) : NativeHandlerResult =
@@ -3018,6 +3102,650 @@ module NativeCryptoNative =
         | None -> fail (RsaDecryptionFailure.BadPadding padding)
         | Some message -> answerRsaEncryptionCall operation ctx call message state
 
+    /// OpenSSL's names for a curve: its short name, its object identifier, and its `NID_`.
+    let private namesOfCurve (curve : EcCurve) : struct (string * string * int) =
+        match curve with
+        | EcCurve.P256 -> struct ("prime256v1", "1.2.840.10045.3.1.7", 415)
+        | EcCurve.P384 -> struct ("secp384r1", "1.3.132.0.34", 715)
+        | EcCurve.P521 -> struct ("secp521r1", "1.3.132.0.35", 716)
+
+    let private curves : EcCurve list = [ EcCurve.P256 ; EcCurve.P384 ; EcCurve.P521 ]
+
+    /// The curve that `OBJ_txt2nid` finds for the C string at the argument `oid`.
+    let private curveArgument
+        (ctx : NativeCallContext)
+        (operation : string)
+        (arg : CliType)
+        (state : IlMachineState)
+        : EcCurve
+        =
+        let name = stringArgument ctx operation "oid" arg state
+
+        curves
+        |> List.tryFind (fun curve ->
+            let struct (shortName, oid, _) = namesOfCurve curve
+            name = shortName || name = oid
+        )
+        |> Option.defaultWith (fun () ->
+            failwith
+                $"%s{operation}: oid is \"%s{name}\". PawPrint models only P-256, P-384 and P-521, as 1.2.840.10045.3.1.7, 1.3.132.0.34 and 1.3.132.0.35, or prime256v1, secp384r1 and secp521r1. OpenSSL has other curves, and does not know every name that .NET takes, so PawPrint does not know what it would answer for this one. Use one of ECCurve.NamedCurves.nistP256, nistP384 and nistP521."
+        )
+
+    /// The handle an `EC_KEY*` argument names, for an entry point whose C screens a null one, which is `None`.
+    let private screenedEcKey (operation : string) (argName : string) (arg : CliType) : EcKeyHandle option =
+        match openSslPointerArgument operation argName arg with
+        | OpenSslPointerArgument.Pointer (OpenSslPointer.EcKey handle) -> Some handle
+        | OpenSslPointerArgument.Null -> None
+        | OpenSslPointerArgument.Pointer other ->
+            failwith
+                $"%s{operation}: %s{argName} is %O{other} rather than an EC_KEY. Pass a key from CryptoNative_EcKeyCreateByOid or CryptoNative_EcKeyCreateByKeyParameters."
+
+    /// The handle an `EC_KEY*` argument names, for an entry point whose C uses it unscreened.
+    let private ecKeyArgument (operation : string) (argName : string) (arg : CliType) : EcKeyHandle =
+        match screenedEcKey operation argName arg with
+        | Some handle -> handle
+        | None ->
+            failwith
+                $"%s{operation}: %s{argName} is a null EC_KEY. CoreLib never passes one, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model."
+
+    /// `*destination = value`, where `destination` points to a pointer.
+    let private writePointer
+        (ctx : NativeCallContext)
+        (destination : ManagedPointerSource)
+        (value : NativeIntSource)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        IlMachineState.writeManagedByrefWithBase
+            ctx.BaseClassTypes
+            state
+            (ManagedPointerSource.requireAddressed destination)
+            (CliType.Numeric (CliNumericType.NativeInt value))
+
+    let private nullPointer : NativeIntSource = NativeIntSource.Verbatim 0L
+
+    /// Makes an `EC_KEY`, to which the guest then has the one reference.
+    let private makeEcKey (key : EcKey) (state : IlMachineState) : NativeIntSource * IlMachineState =
+        let handle, registry =
+            OpenSslObjectTable.add
+                EcKeyHandle
+                {
+                    Key = key
+                    References = 1
+                }
+                state.EcKeys
+
+        NativeIntSource.OpenSslPtr (OpenSslPointer.EcKey handle), withEcKeys registry state
+
+    let private ecKeyCreateByOid (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `EC_KEY* CryptoNative_EcKeyCreateByOid(const char* oid)`: `EC_KEY_new_by_curve_name`.
+        | [ ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            let curve =
+                curveArgument ctx "CryptoNative_EcKeyCreateByOid" instruction.Arguments.[0] state
+
+            let key, state =
+                makeEcKey
+                    {
+                        Curve = curve
+                        Numbers = EcKeyNumbers.NotSet
+                    }
+                    state
+
+            pushNativeInt key ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "nint (byte*)"
+
+    let private ecKeyCreateByKeyParameters (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EcKeyCreateByKeyParameters(EC_KEY** key, const char* oid, uint8_t* qx, int32_t
+        // qxLength, uint8_t* qy, int32_t qyLength, uint8_t* d, int32_t dLength)`: 1, or 0 with a null `*key`.
+        | [ ConcretePointer _
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EcKeyCreateByKeyParameters"
+            let args = instruction.Arguments
+
+            let isNull (index : int) (name : string) : bool =
+                NativeSystemNative.bufferPointerArgument operation name args.[index] = BufferPointer.RawAddress 0UL
+
+            if isNull 0 "key" || isNull 1 "oid" then
+                // The C asserts that they are not, which a release build does not check, and writes nothing.
+                pushInt32 0 ctx state
+            else
+
+            let destination =
+                NativeSystemNative.bufferPointerArgument operation "key" args.[0]
+                |> NativeSystemNative.requireUnscreenedStorage operation "key"
+
+            let curve = curveArgument ctx operation args.[1] state
+
+            /// Whether the pointer at the argument `index` is null, and the length after it.
+            let given (index : int) (name : string) : bool * int =
+                let length = NativeCall.int32Argument operation args.[index + 1]
+
+                if length < 0 then
+                    failwith
+                        $"%s{operation}: %s{name}Length is %d{length}, which is negative. CoreLib passes an array's length, so this is a hand-rolled P/Invoke, and PawPrint does not model what OpenSSL does with it."
+
+                not (isNull index name), length
+
+            let number (index : int) (name : string) (length : int) : System.Numerics.BigInteger =
+                bytesArgument ctx operation name args.[index] $"%s{name}Length" length state
+                |> Seq.toArray
+                |> RsaOctets.toInteger
+
+            let hasX, xLength = given 2 "qx"
+            let hasY, yLength = given 4 "qy"
+            let hasD, dLength = given 6 "d"
+            // No bytes are 0 for a coordinate, but for the private number they are none.
+            let hasD = hasD && dLength > 0
+
+            let key =
+                if hasX && hasY then
+                    let x = number 2 "qx" xLength
+                    let y = number 4 "qy" yLength
+
+                    if hasD then
+                        EcKey.ofPair curve x y (number 6 "d" dLength)
+                    else
+                        EcKey.ofPublic curve x y
+                elif not hasX && not hasY && xLength = 0 && yLength = 0 && hasD then
+                    EcKey.ofPrivate curve (number 6 "d" dLength)
+                else
+                    // The C makes the key all the same, and reads nothing.
+                    Ok
+                        {
+                            Curve = curve
+                            Numbers = EcKeyNumbers.NotSet
+                        }
+
+            match key with
+            | Error fault ->
+                state
+                |> writePointer ctx destination nullPointer
+                |> failedWith (OpenSslError.InvalidEcKey fault) ctx
+                |> pushInt32 0 ctx
+            | Ok key ->
+                let key, state = makeEcKey key state
+                state |> writePointer ctx destination key |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint*, byte*, byte*, int, byte*, int, byte*, int)"
+
+    let private ecKeyDestroy (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `void CryptoNative_EcKeyDestroy(EC_KEY* r)`: `EC_KEY_free`, which gives up one reference, or does
+        // nothing for a null `r`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ], MethodReturnType.Void ->
+            let operation = "CryptoNative_EcKeyDestroy"
+
+            match screenedEcKey operation "r" instruction.Arguments.[0] with
+            | None -> state
+            | Some handle -> releaseEcKey operation handle state
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint)"
+
+    let private ecKeyUpRef (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EcKeyUpRef(EC_KEY* r)`: `EC_KEY_up_ref`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EcKeyUpRef"
+            let handle = ecKeyArgument operation "r" instruction.Arguments.[0]
+            referToEcKey operation handle state |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private ecKeyGenerateKey (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EcKeyGenerateKey(EC_KEY* eckey)`: `EC_KEY_generate_key`, which gives the key a
+        // private number that is as likely to be any from 1 up to the curve's order.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EcKeyGenerateKey"
+            let handle = ecKeyArgument operation "eckey" instruction.Arguments.[0]
+            let object = OpenSslObjectTable.get operation handle state.EcKeys
+            let curve = object.Key.Curve
+            // The order has as many bits as a coordinate.
+            let bits = EcCurve.bits curve
+
+            let mask =
+                (System.Numerics.BigInteger.One <<< bits) - System.Numerics.BigInteger.One
+
+            let rec generate (kernel : EmulatedKernel) : EcKey * EmulatedKernel =
+                let bytes, kernel =
+                    LinuxGetRandom.fill operation ctx.Thread ((bits + 7) / 8) 0u kernel
+
+                match EcKey.ofPrivate curve (RsaOctets.toInteger (Seq.toArray bytes) &&& mask) with
+                | Ok key -> key, kernel
+                // It was 0, or not below the order.
+                | Error _ -> generate kernel
+
+            let key, kernel = generate state.Kernel
+
+            state.MapKernel (fun _ -> kernel)
+            |> withEcKeys (
+                OpenSslObjectTable.set
+                    operation
+                    handle
+                    { object with
+                        Key = key
+                    }
+                    state.EcKeys
+            )
+            |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    /// `int32_t operation(const EC_KEY* key, int32_t* argName)`, which writes `read` of the key's curve and
+    /// answers 1, or writes 0 and answers 0 for a null `key`.
+    let private ecKeyCurveQuery
+        (operation : string)
+        (argName : string)
+        (read : EcCurve -> int)
+        (ctx : NativeCallContext)
+        : NativeHandlerResult
+        =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            match NativeSystemNative.bufferPointerArgument operation argName instruction.Arguments.[1] with
+            // The C looks for this first, and answers 0 whatever the key is.
+            | BufferPointer.RawAddress 0UL -> pushInt32 0 ctx state
+            | destination ->
+
+            let destination =
+                NativeSystemNative.requireUnscreenedStorage operation argName destination
+
+            match screenedEcKey operation "key" instruction.Arguments.[0] with
+            | None -> state |> writeInt32 ctx operation destination 0 |> pushInt32 0 ctx
+            | Some handle ->
+                let key = (OpenSslObjectTable.get operation handle state.EcKeys).Key
+
+                state
+                |> writeInt32 ctx operation destination (read key.Curve)
+                |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int*)"
+
+    /// `BN_num_bytes`: how many bytes a number has without zeros before it, which is none for 0.
+    let private bigNumBytes (i : System.Numerics.BigInteger) : byte[] =
+        if i.IsZero then
+            [||]
+        else
+            i.ToByteArray (isUnsigned = true, isBigEndian = true)
+
+    let private getEcKeyParameters (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_GetECKeyParameters(const EC_KEY* key, int32_t includePrivate, const BIGNUM** qx,
+        // int32_t* cbQx, const BIGNUM** qy, int32_t* cbQy, const BIGNUM** d, int32_t* cbD)`: 1, or -1 if the
+        // private number is asked for and there is none, or 0 if there is no public point either. The guest
+        // must free `*qx` and `*qy`, but `*d` is the key's own.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_GetECKeyParameters"
+            let args = instruction.Arguments
+            let handle = ecKeyArgument operation "key" args.[0]
+            let key = (OpenSslObjectTable.get operation handle state.EcKeys).Key
+            let includePrivate = NativeCall.int32Argument operation args.[1] <> 0
+
+            let write
+                (index : int)
+                (name : string)
+                (number : NativeIntSource)
+                (length : int)
+                (state : IlMachineState)
+                : IlMachineState
+                =
+                let storage (index : int) (name : string) : ManagedPointerSource =
+                    NativeSystemNative.bufferPointerArgument operation name args.[index]
+                    |> NativeSystemNative.requireUnscreenedStorage operation name
+
+                state
+                |> writePointer ctx (storage index name) number
+                |> writeInt32 ctx operation (storage (index + 1) $"cb%s{name}") length
+
+            /// Makes a `BIGNUM` for the guest to free.
+            let writeOwned
+                (index : int)
+                (name : string)
+                (number : System.Numerics.BigInteger)
+                (state : IlMachineState)
+                : IlMachineState
+                =
+                let handle, registry = OpenSslObjectTable.add BigNumHandle number state.BigNums
+
+                { state with
+                    Handles =
+                        { state.Handles with
+                            BigNums = registry
+                        }
+                }
+                |> write
+                    index
+                    name
+                    (NativeIntSource.OpenSslPtr (OpenSslPointer.BigNum handle))
+                    (bigNumBytes number).Length
+
+            let none (index : int) (name : string) : IlMachineState -> IlMachineState = write index name nullPointer 0
+
+            match key.Numbers with
+            | EcKeyNumbers.Private (x, y, d) when includePrivate ->
+                state
+                |> writeOwned 2 "Qx" x
+                |> writeOwned 4 "Qy" y
+                |> write
+                    6
+                    "D"
+                    (NativeIntSource.OpenSslPtr (OpenSslPointer.EcKeyPrivateNumber handle))
+                    (bigNumBytes d).Length
+                |> pushInt32 1 ctx
+            | EcKeyNumbers.Private (x, y, _)
+            | EcKeyNumbers.Public (x, y) when not includePrivate ->
+                state
+                |> writeOwned 2 "Qx" x
+                |> writeOwned 4 "Qy" y
+                |> none 6 "D"
+                |> pushInt32 1 ctx
+            | numbers ->
+                state
+                |> none 2 "Qx"
+                |> none 4 "Qy"
+                |> none 6 "D"
+                |> failedSilently ctx
+                |> pushInt32 (if numbers = EcKeyNumbers.NotSet then 0 else -1) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, nint*, int*, nint*, int*, nint*, int*)"
+
+    /// The number a `const BIGNUM*` argument names, which is `None` for a null one.
+    let private bigNumArgument
+        (operation : string)
+        (arg : CliType)
+        (state : IlMachineState)
+        : System.Numerics.BigInteger option
+        =
+        match openSslPointerArgument operation "a" arg with
+        | OpenSslPointerArgument.Null -> None
+        | OpenSslPointerArgument.Pointer (OpenSslPointer.BigNum handle) ->
+            Some (OpenSslObjectTable.get operation handle state.BigNums)
+        | OpenSslPointerArgument.Pointer (OpenSslPointer.EcKeyPrivateNumber handle) ->
+            match (OpenSslObjectTable.get operation handle state.EcKeys).Key.Numbers with
+            | EcKeyNumbers.Private (_, _, d) -> Some d
+            | EcKeyNumbers.Public _
+            | EcKeyNumbers.NotSet -> failwith $"logic error: %O{handle} had a private number, and has none now."
+        | OpenSslPointerArgument.Pointer other ->
+            failwith
+                $"%s{operation}: a is %O{other} rather than a BIGNUM. Pass one from CryptoNative_GetECKeyParameters."
+
+    let private bigNumDestroy (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `void CryptoNative_BigNumDestroy(BIGNUM* a)`: `BN_clear_free`, or nothing for a null `a`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ], MethodReturnType.Void ->
+            let operation = "CryptoNative_BigNumDestroy"
+
+            match openSslPointerArgument operation "a" instruction.Arguments.[0] with
+            | OpenSslPointerArgument.Null -> state
+            | OpenSslPointerArgument.Pointer (OpenSslPointer.BigNum handle) ->
+                { state with
+                    Handles =
+                        { state.Handles with
+                            BigNums = OpenSslObjectTable.remove operation handle state.BigNums
+                        }
+                }
+            | OpenSslPointerArgument.Pointer other ->
+                failwith
+                    $"%s{operation}: a is %O{other}, which is not a BIGNUM for the guest to free. Real .NET would free memory that something else still uses."
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint)"
+
+    let private getBigNumBytes (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_GetBigNumBytes(const BIGNUM* a)`: `BN_num_bytes`, or 0 for a null `a`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let length =
+                bigNumArgument "CryptoNative_GetBigNumBytes" instruction.Arguments.[0] state
+                |> Option.map (fun number -> (bigNumBytes number).Length)
+                |> Option.defaultValue 0
+
+            pushInt32 length ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private bigNumToBinary (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_BigNumToBinary(const BIGNUM* a, uint8_t* to)`: `BN_bn2bin`, which answers how many
+        // bytes it wrote, or 0 if either is null.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_BigNumToBinary"
+
+            match
+                bigNumArgument operation instruction.Arguments.[0] state,
+                NativeSystemNative.bufferPointerArgument operation "to" instruction.Arguments.[1]
+            with
+            | None, _
+            | _, BufferPointer.RawAddress 0UL -> pushInt32 0 ctx state
+            | Some number, destination ->
+                let bytes = bigNumBytes number
+
+                state
+                |> NativeSystemNative.writeBytesThrough
+                    ctx
+                    operation
+                    (NativeSystemNative.requireUnscreenedStorage operation "to" destination)
+                    (ImmutableArray.CreateRange bytes)
+                |> pushInt32 bytes.Length ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*)"
+
+    let private evpPkeyCreate (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `EVP_PKEY* CryptoNative_EvpPkeyCreate(void)`: `EVP_PKEY_new`.
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            answerNewPkey EvpPkeyContent.Empty ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpPkeySetEcKey (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpPkeySetEcKey(EVP_PKEY* pkey, EC_KEY* key)`: `EVP_PKEY_set1_EC_KEY`, after which
+        // the `EVP_PKEY` has a reference to the `EC_KEY` too.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EvpPkeySetEcKey"
+            let key = ecKeyArgument operation "key" instruction.Arguments.[1]
+
+            let pkey =
+                match screenedPkey operation "pkey" instruction.Arguments.[0] with
+                | Some handle -> handle
+                | None ->
+                    failwith
+                        $"%s{operation}: pkey is a null EVP_PKEY. CoreLib never passes one, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+            let object = OpenSslObjectTable.get operation pkey state.EvpPkeys
+
+            match object.Content with
+            | EvpPkeyContent.Empty -> ()
+            | EvpPkeyContent.Rsa _
+            | EvpPkeyContent.Ec _ ->
+                failwith
+                    $"%s{operation}: %O{pkey} has a key already. CoreLib gives one only to an EVP_PKEY that it has just made, so this is a hand-rolled P/Invoke, and PawPrint does not model it."
+
+            let state = referToEcKey operation key state
+
+            withPkeys
+                (OpenSslObjectTable.set
+                    operation
+                    pkey
+                    { object with
+                        Content = EvpPkeyContent.Ec key
+                    }
+                    state.EvpPkeys)
+                state
+            |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, nint)"
+
+    let private evpPkeyGetEcKey (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `EC_KEY* CryptoNative_EvpPkeyGetEcKey(EVP_PKEY* pkey)`: `EVP_PKEY_get1_EC_KEY`, which answers the same
+        // `EC_KEY` that the `EVP_PKEY` was given, with one more reference.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            let operation = "CryptoNative_EvpPkeyGetEcKey"
+
+            match pkeyContent operation "pkey" instruction.Arguments.[0] state with
+            | EvpPkeyContent.Ec key ->
+                referToEcKey operation key state
+                |> pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.EcKey key)) ctx
+            | EvpPkeyContent.Empty -> refuseEmptyPkey operation "pkey"
+            | EvpPkeyContent.Rsa _ ->
+                failwith
+                    $"%s{operation}: pkey is an RSA key. CoreLib calls this only for an elliptic curve key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
+
+    let private objNid2Obj (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `const ASN1_OBJECT* CryptoNative_ObjNid2Obj(int32_t nid)`: `OBJ_nid2obj`.
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            let operation = "CryptoNative_ObjNid2Obj"
+            let nid = NativeCall.int32Argument operation instruction.Arguments.[0]
+
+            curves
+            |> List.tryFind (fun curve ->
+                let struct (_, _, ofCurve) = namesOfCurve curve
+                ofCurve = nid
+            )
+            |> function
+                | Some curve ->
+                    pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.Asn1ObjectOfCurve curve)) ctx state
+                | None ->
+                    failwith
+                        $"%s{operation}: nid is %d{nid}. PawPrint models only the objects for P-256, P-384 and P-521, which are 415, 715 and 716."
+        | _ -> NativeCall.refuseDeclaration ctx "nint (int)"
+
+    let private objObj2Txt (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_ObjObj2Txt(char* buf, int32_t buf_len, const ASN1_OBJECT* a)`: `OBJ_obj2txt` with
+        // `no_name`, which writes as much of the object identifier as there is room for and a NUL, and answers
+        // how long all of it is.
+        | [ ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_ObjObj2Txt"
+
+            let struct (_, oid, _) =
+                match openSslPointerArgument operation "a" instruction.Arguments.[2] with
+                | OpenSslPointerArgument.Pointer (OpenSslPointer.Asn1ObjectOfCurve curve) -> namesOfCurve curve
+                | OpenSslPointerArgument.Pointer other ->
+                    failwith
+                        $"%s{operation}: a is %O{other} rather than an ASN1_OBJECT. Pass one from CryptoNative_ObjNid2Obj."
+                | OpenSslPointerArgument.Null ->
+                    failwith
+                        $"%s{operation}: a is a null ASN1_OBJECT. CoreLib never passes one, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+            let length = NativeCall.int32Argument operation instruction.Arguments.[1]
+
+            if length < 1 then
+                failwith
+                    $"%s{operation}: buf_len is %d{length}. CoreLib passes 80 or more, so this is a hand-rolled P/Invoke, and PawPrint does not model it."
+
+            let buf =
+                NativeSystemNative.bufferPointerArgument operation "buf" instruction.Arguments.[0]
+                |> NativeSystemNative.requireUnscreenedStorage operation "buf"
+
+            let text =
+                Encoding.ASCII.GetBytes (oid.Substring (0, min oid.Length (length - 1)) + "\000")
+
+            state
+            |> NativeSystemNative.writeBytesThrough ctx operation buf (ImmutableArray.CreateRange text)
+            |> pushInt32 oid.Length ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, nint)"
+
+    let private errClearError (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+        let cleared = state.MapKernel (EmulatedKernel.withOpenSslLastError ctx.Thread None)
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `void CryptoNative_ErrClearError(void)`: `ERR_clear_error`.
+        | [], MethodReturnType.Void -> NativeHandlerResult.completed cleared
+        // CoreLib declares it to return a `ulong`, and never looks at that, which is whatever the C left in the
+        // register. This is a number that nobody could take for an answer.
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64) ->
+            cleared
+            |> IlMachineState.pushToEvalStack'
+                (EvalStackValue.Int64 (Int64Source.Verbatim 0xCDCDCDCDCDCDCDCDL))
+                ctx.Thread
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (), or ulong () as CoreLib has it"
+
     let private errGetExceptionError (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -3120,6 +3848,8 @@ module NativeCryptoNative =
             errGetExceptionError
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_ErrErrorStringN"),
             errErrorStringN
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_ErrClearError"),
+            errClearError
         ]
 
     /// The other entry points that call OpenSSL.
@@ -3347,8 +4077,54 @@ module NativeCryptoNative =
             rsaEncrypt
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_RsaDecrypt"),
             rsaDecrypt
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EcKeyCreateByOid"),
+            ecKeyCreateByOid
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EcKeyCreateByKeyParameters"
+            ),
+            ecKeyCreateByKeyParameters
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EcKeyDestroy"),
+            ecKeyDestroy
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EcKeyUpRef"),
+            ecKeyUpRef
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EcKeyGenerateKey"),
+            ecKeyGenerateKey
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EcKeyGetSize"),
+            ecKeyCurveQuery "CryptoNative_EcKeyGetSize" "keySize" EcCurve.bits
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EcKeyGetCurveName2"),
+            ecKeyCurveQuery
+                "CryptoNative_EcKeyGetCurveName2"
+                "nidName"
+                (fun curve ->
+                    let struct (_, _, nid) = namesOfCurve curve
+                    nid
+                )
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_BigNumDestroy"),
+            bigNumDestroy
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetBigNumBytes"),
+            getBigNumBytes
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_BigNumToBinary"),
+            bigNumToBinary
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpPkeyCreate"),
+            evpPkeyCreate
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_ObjNid2Obj"),
+            objNid2Obj
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_ObjObj2Txt"),
+            objObj2Txt
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
             getRandomBytes
+        ]
+
+    /// The entry points that call OpenSSL, and that .NET 11's shim does not have.
+    let private overOpenSslOnNet10 : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetECKeyParameters"),
+            getEcKeyParameters
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpPkeySetEcKey"),
+            evpPkeySetEcKey
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpPkeyGetEcKey"),
+            evpPkeyGetEcKey
         ]
 
     let private entryPointName (identity : NativeIdentity) : string =
@@ -3388,8 +4164,12 @@ module NativeCryptoNative =
 
         identity, handler
 
-    /// The `libSystem.Security.Cryptography.Native.OpenSsl` entry points this module implements, keyed by
-    /// the native each implements.
+    /// The `libSystem.Security.Cryptography.Native.OpenSsl` entry points this module implements on every runtime,
+    /// keyed by the native each implements.
     let handlers : (NativeIdentity * KeyedNativeHandler) list =
         withoutOpenSsl
         @ List.map onceLoaded (overErrorQueue @ List.map changingErrorQueue overOpenSsl)
+
+    /// Those that it implements on .NET 10 besides.
+    let net10Handlers : (NativeIdentity * KeyedNativeHandler) list =
+        overOpenSslOnNet10 |> List.map (changingErrorQueue >> onceLoaded)
