@@ -9,7 +9,8 @@ open System.Text
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
 /// `Interop.EVP.DigestAlgs.cs`), the HMAC ones (`Interop.Hmac.cs`), `CryptoNative_Pbkdf2`, the
 /// `EVP_KDF` ones for HKDF and KBKDF (`Interop.EVP.Kdf.cs`), the `EVP_PKEY` ones that read, write and
-/// count references to an RSA key (`Interop.EvpPkey.cs`), and the
+/// count references to an RSA key (`Interop.EvpPkey.cs`), or sign or verify with one
+/// (`Interop.EvpPkey.Rsa.cs`), and the
 /// EVP cipher ones for AES, triple DES and ChaCha20-Poly1305 (`Interop.EVP.Cipher.cs`). Also
 /// the `CryptoNative_EnsureOpenSslInitialized` call that `Interop.CryptoInitializer`'s class
 /// constructor makes before any of them (every other `Interop.Crypto` member is preceded by that
@@ -2374,6 +2375,14 @@ module NativeCryptoNative =
             failwith
                 $"%s{operation}: %s{argName} is a null EVP_PKEY. CoreLib never passes one, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model."
 
+    /// Refuses the `extraHandle` that some entry points take beside a key, unless it is null.
+    let private requireNoExtraHandle (operation : string) (arg : CliType) : unit =
+        match openSslPointerArgument operation "extraHandle" arg with
+        | OpenSslPointerArgument.Null -> ()
+        | OpenSslPointerArgument.Pointer other ->
+            failwith
+                $"%s{operation}: extraHandle is %O{other}. Only a key loaded from an OpenSSL provider has one, and PawPrint does not model those."
+
     /// Whether the call passes what `CryptoNative_EvpPkeyDestroy` and `CryptoNative_UpRefEvpPkey` take: a
     /// key, and on .NET 10 the `extraHandle` that goes with it, which .NET 11's shim no longer has. Refuses an
     /// `extraHandle` that is not null.
@@ -2382,11 +2391,8 @@ module NativeCryptoNative =
 
         match ctx.Instruction.ExecutingMethod.Signature.ParameterTypes with
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcreteIntPtr state.TypeSystem.ConcreteTypes ] ->
-            match openSslPointerArgument operation "extraHandle" ctx.Instruction.Arguments.[1] with
-            | OpenSslPointerArgument.Null -> true
-            | OpenSslPointerArgument.Pointer other ->
-                failwith
-                    $"%s{operation}: extraHandle is %O{other}. Only a key loaded from an OpenSSL provider has one, and PawPrint does not model those."
+            requireNoExtraHandle operation ctx.Instruction.Arguments.[1]
+            true
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ] ->
             match EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib with
             // The C would take whatever was in the register for the second argument.
@@ -2636,6 +2642,151 @@ module NativeCryptoNative =
 
             pushInt32 (RsaKey.toSubjectPublicKeyInfo key).Length ctx state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    /// What `CryptoNative_RsaSignHash` and `CryptoNative_RsaVerifyHash` are given alike.
+    type private RsaSignatureCall =
+        {
+            Key : RsaKey
+            Scheme : RsaSignatureScheme
+            Algorithm : EvpDigestAlgorithm
+            HashLength : int
+            /// Reads the hash.
+            Hash : unit -> ImmutableArray<byte>
+        }
+
+    /// The arguments of `int32_t operation(EVP_PKEY* pkey, void* extraHandle, RsaPaddingMode padding, const
+    /// EVP_MD* digest, const uint8_t* hash, int32_t hashLen, <pointer>, <length>)`, less the last two.
+    /// `None` if the call is declared otherwise.
+    let private tryRsaSignatureCall (operation : string) (ctx : NativeCallContext) : RsaSignatureCall option =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
+            ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let args = instruction.Arguments
+            requireNoExtraHandle operation args.[1]
+            let hashLength = NativeCall.int32Argument operation args.[5]
+
+            if hashLength < 0 then
+                failwith
+                    $"%s{operation}: hashLen is %d{hashLength}, which is negative. CoreLib passes a span's length, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+            {
+                Key = pkeyArgument operation "pkey" args.[0] state
+                Scheme =
+                    match NativeCall.int32Argument operation args.[2] with
+                    | 0 -> RsaSignatureScheme.Pkcs1
+                    | 1 -> RsaSignatureScheme.Pss
+                    | other ->
+                        failwith
+                            $"%s{operation}: padding is %d{other}. The shim has 0, for PKCS#1, and 1, for PSS, and CoreLib passes no other, so this is a hand-rolled P/Invoke."
+                Algorithm =
+                    algorithmOfEvpMd operation "digest" args.[3]
+                    |> fixedLengthAlgorithm operation "digest"
+                HashLength = hashLength
+                Hash = fun () -> bytesArgument ctx operation "hash" args.[4] "hashLen" hashLength state
+            }
+            |> Some
+        | _ -> None
+
+    let private rsaSignHash (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let operation = "CryptoNative_RsaSignHash"
+
+        match tryRsaSignatureCall operation ctx with
+        | None -> NativeCall.refuseDeclaration ctx "int (nint, nint, int, nint, byte*, int, byte*, int)"
+        | Some call ->
+
+        // The last two are `uint8_t* destination, int32_t destinationLen`. It answers the signature's length, or
+        // -1.
+        let args = ctx.Instruction.Arguments
+        let version = state.Kernel.OpenSslVersion
+        let length = RsaSignature.length call.Key
+        let destinationLength = NativeCall.int32Argument operation args.[7]
+
+        if destinationLength < length then
+            failwith
+                $"%s{operation}: destinationLen is %d{destinationLength}, and a signature by this key has %d{length} bytes. CoreLib checks this for itself, so this is a hand-rolled P/Invoke, and PawPrint does not model the error OpenSSL reports."
+
+        let failures =
+            RsaSignature.failures call.Algorithm call.Scheme call.HashLength call.Key
+
+        let inOrder =
+            if OpenSslVersion.checksPrivateKeyFirst version then
+                [ RsaSigningFailure.NoPrivateKey ; RsaSigningFailure.WrongHashLength ]
+            else
+                [ RsaSigningFailure.WrongHashLength ; RsaSigningFailure.NoPrivateKey ]
+            @ [ RsaSigningFailure.KeyTooSmall call.Scheme ]
+
+        match inOrder |> List.tryFind (fun failure -> Set.contains failure failures) with
+        | Some failure -> state |> failedWith (OpenSslError.RsaSigning failure) ctx |> pushInt32 -1 ctx
+        | None ->
+
+        let hash = call.Hash ()
+
+        let signature, state =
+            match call.Scheme with
+            | RsaSignatureScheme.Pkcs1 -> RsaSignature.signPkcs1 call.Algorithm hash call.Key, state
+            | RsaSignatureScheme.Pss ->
+                // OpenSSL draws the salt from the generator that `CryptoNative_GetRandomBytes` uses.
+                let salt, kernel =
+                    LinuxGetRandom.fill
+                        operation
+                        ctx.Thread
+                        (EvpDigestAlgorithm.digestSize call.Algorithm)
+                        0u
+                        state.Kernel
+
+                RsaSignature.signPss call.Algorithm hash salt call.Key, state.MapKernel (fun _ -> kernel)
+
+        match signature with
+        | None ->
+            failwith
+                $"%s{operation}: P and Q of this RSA key are not two odd primes. .NET imports such a key without a word, but OpenSSL then fails or signs wrongly, and PawPrint does not model that. Use a key that `openssl pkey -check` finds valid."
+        | Some signature ->
+
+        let destination =
+            NativeSystemNative.bufferPointerArgument operation "destination" args.[6]
+            |> NativeSystemNative.requireUnscreenedStorage operation "destination"
+
+        state
+        |> NativeSystemNative.writeBytesThrough ctx operation destination signature
+        |> pushInt32 signature.Length ctx
+
+    let private rsaVerifyHash (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let operation = "CryptoNative_RsaVerifyHash"
+
+        match tryRsaSignatureCall operation ctx with
+        | None -> NativeCall.refuseDeclaration ctx "int (nint, nint, int, nint, byte*, int, byte*, int)"
+        | Some call ->
+
+        // The last two are `const uint8_t* signature, int32_t signatureLen`. It answers 1 or 0. That is 0 too
+        // for a signature of the wrong length and for a key that OpenSSL cannot use.
+        if call.HashLength <> EvpDigestAlgorithm.digestSize call.Algorithm then
+            // The shim says so, before anything is read.
+            pushInt32 0 ctx state
+        else
+
+        let args = ctx.Instruction.Arguments
+        let signatureLength = NativeCall.int32Argument operation args.[7]
+
+        let signature =
+            bytesArgument ctx operation "signature" args.[6] "signatureLen" signatureLength state
+
+        let isGood =
+            RsaSignature.verify call.Algorithm call.Scheme (call.Hash ()) signature call.Key
+
+        pushInt32 (if isGood then 1 else 0) ctx state
 
     let private errGetExceptionError (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2956,6 +3107,10 @@ module NativeCryptoNative =
                 "CryptoNative_EncodeSubjectPublicKeyInfo"
             ),
             encodePkey "CryptoNative_EncodeSubjectPublicKeyInfo" (fun _ -> RsaKey.toSubjectPublicKeyInfo)
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_RsaSignHash"),
+            rsaSignHash
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_RsaVerifyHash"),
+            rsaVerifyHash
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
             getRandomBytes
         ]

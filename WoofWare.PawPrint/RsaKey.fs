@@ -103,6 +103,72 @@ module RsaKey =
         | None -> Ok ()
         | Some priv -> checkPrivate key priv
 
+    /// `i^e mod n`, where the key's modulus is `n` and its public exponent `e`. `None` if OpenSSL will not do
+    /// it: `i` is not below the modulus, or the key is one that `check` passes and OpenSSL does not use.
+    let publicOperation (key : RsaKey) (i : BigInteger) : BigInteger option =
+        // `OPENSSL_RSA_SMALL_MODULUS_BITS` and `OPENSSL_RSA_MAX_PUBEXP_BITS`.
+        let exponentIsTooLarge = bits key > 3072 && key.PublicExponent.GetBitLength () > 64L
+
+        if
+            i >= key.Modulus
+            || key.Modulus.IsEven
+            || key.PublicExponent >= key.Modulus
+            || exponentIsTooLarge
+        then
+            None
+        else
+            Some (BigInteger.ModPow (i, key.PublicExponent, key.Modulus))
+
+    /// Whether `p`, which must be odd and above 1, passes the strong test for a prime to the base 2.
+    let private isProbablyPrime (p : BigInteger) : bool =
+        let pLess1 = p - BigInteger.One
+
+        let rec split (odd : BigInteger) (twos : int) : BigInteger * int =
+            if odd.IsEven then
+                split (odd / BigInteger 2) (twos + 1)
+            else
+                odd, twos
+
+        let odd, twos = split pLess1 0
+
+        let rec isMinusOneWithin (squarings : int) (x : BigInteger) : bool =
+            x = pLess1
+            || (squarings > 1
+                && isMinusOneWithin (squarings - 1) (BigInteger.ModPow (x, BigInteger 2, p)))
+
+        let x = BigInteger.ModPow (BigInteger 2, odd, p)
+        x.IsOne || isMinusOneWithin twos x
+
+    /// `i^d mod n`, where the key's modulus is `n` and its private exponent `d`. The key must be private and
+    /// pass `check`, and `i` must be below the modulus. `None` for a key on which OpenSSL fails or its answer
+    /// is not that number: the modulus is even, or a factor of it is not prime, which `check` does not look
+    /// at.
+    let privateOperation (key : RsaKey) (i : BigInteger) : BigInteger option =
+        match key.Private with
+        | None -> failwith "RsaKey.privateOperation: the key has no private half."
+        | Some priv ->
+
+        if key.Modulus.IsEven then
+            None
+        // OpenSSL multiplies by a random number first and divides by it after, which gives another answer
+        // each time if a factor is not prime.
+        elif not (isProbablyPrime priv.P) || not (isProbablyPrime priv.Q) then
+            None
+        else
+
+        // By the Chinese remainder theorem, for speed.
+        let p = BigInteger.ModPow (i, priv.DP, priv.P)
+        let q = BigInteger.ModPow (i, priv.DQ, priv.Q)
+        let difference = (p - q) * priv.InverseQ % priv.P
+
+        let difference =
+            if difference.Sign < 0 then
+                difference + priv.P
+            else
+                difference
+
+        Some (q + difference * priv.Q)
+
     /// The `AlgorithmIdentifier` for `rsaEncryption`, 1.2.840.113549.1.1.1, whose parameters are NULL.
     let private algorithm : byte[] =
         Convert.FromHexString "300D06092A864886F70D0101010500"

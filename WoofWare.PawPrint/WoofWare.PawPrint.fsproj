@@ -71,6 +71,7 @@
     <Compile Include="Kbkdf.fs" />
     <Compile Include="Der.fs" />
     <Compile Include="RsaKey.fs" />
+    <Compile Include="RsaSignature.fs" />
     <Compile Include="EvpPkeyRegistry.fs" />
     <Compile Include="AesBlockCipher.fs" />
     <Compile Include="AesGcmState.fs" />
