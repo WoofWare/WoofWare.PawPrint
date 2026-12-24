@@ -47,6 +47,16 @@ module OpenSslVersion =
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 -> true
 
+    /// Whether `EVP_KDF_derive` reports an error for a parameter that is a null pointer, rather than only
+    /// failing. False where there is no `EVP_KDF_derive`.
+    let kdfReportsNullParameter (version : OpenSslVersion) : bool =
+        match version with
+        | OpenSslVersion.V1_1_1w
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22 -> false
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 -> true
+
     /// Whether its HKDF takes an info of `length` bytes. False where it has no HKDF. Throws for a length
     /// on which the version has not been measured.
     let hkdfAcceptsInfo (length : int) (version : OpenSslVersion) : bool =

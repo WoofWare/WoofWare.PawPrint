@@ -14,7 +14,7 @@ real .NET 10 on linux-arm64, over each OpenSSL that `OpenSslVersion` names, with
 **They fail in ordinary use.** A digest or a cipher does not fail for a caller that goes through CoreLib. A decryption
 with the wrong key does, and so does importing a damaged one. CoreLib then asks the shim for OpenSSL's error
 (`CryptoNative_ErrGetExceptionError`, `CryptoNative_ErrErrorStringN`), and throws a `CryptographicException` whose
-message and `HResult` are that error. PawPrint models no error queue yet, so the run stops there.
+message and `HResult` are that error. The run stops at a failure that PawPrint has no measurement of.
 
 **RSA takes and gives keys as DER.** CoreLib writes an RSA key's parameters as PKCS#8 or SubjectPublicKeyInfo and hands
 the bytes to `CryptoNative_DecodePkcs8PrivateKey` or `CryptoNative_DecodeSubjectPublicKeyInfo`; an export is the reverse
@@ -98,15 +98,17 @@ Starting with 1 does not make 2 harder: a curve is a record of its constants.
 
 One PR each.
 
-1. **The error queue.** `CryptoNative_ErrClearError`, `ErrGetExceptionError` and `ErrErrorStringN`, and the two refusals
-   above turned into the exceptions real .NET throws. Useful without any of what follows.
+1. **The error queue** (done). `CryptoNative_ErrGetExceptionError` and `CryptoNative_ErrErrorStringN`, and the two
+   refusals above turned into the exceptions real .NET throws. Only the last error is kept, because CoreLib asks for no
+   other here. A call says what it left in the queue only for a failure that was measured, and after any other call
+   reading the queue is refused.
 2. **RSA keys.** A table of `EVP_PKEY`s with reference counts, DER in both directions, and the shim's own check of an
    imported key (`QuickRsaCheck`).
 3. **RSA signatures**, PKCS#1 first, whose bytes real .NET can check exactly, then PSS.
 4. **RSA encryption**, PKCS#1 and OAEP.
 5. **RSA key generation.**
 6. **EC keys**: named curves, import, export and generation, over `EC_KEY`, and the `EVP_PKEY` that CoreLib wraps one
-   in.
+   in. `CryptoNative_ErrClearError` too, which an import calls.
 7. **ECDSA**, then **ECDH**.
 
 Not planned: explicitly parameterised curves, keys held by an OpenSSL engine or provider, DSA, the post-quantum

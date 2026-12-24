@@ -421,15 +421,6 @@ public class Program
             "a triple DES key of no length",
             "Create(EvpDes3Cbc(), zero, 0, zero, 1);",
             [ "CryptoNative_EvpCipherCreate2" ; "keyLength" ; "3DES" ; "hand-rolled" ]
-            // `TripleDES.EncryptCbc` gives this for a key of two DES keys.
-            "a triple DES key of two DES keys",
-            "Create(EvpDes3Cbc(), zero, 128, zero, 1);",
-            [
-                "CryptoNative_EvpCipherCreate2"
-                "keyLength"
-                "3DES"
-                "CryptographicException"
-            ]
             "no direction", "Create(aes, zero, 128, zero, -1);", [ "CryptoNative_EvpCipherCreate2" ; "enc" ]
             "a null IV", "Create(aes, zero, 128, null, 1);", [ "CryptoNative_EvpCipherCreate2" ; "iv" ]
             "a reset without an IV", "Reset(ctx, null, 0);", [ "CryptoNative_EvpCipherReset" ; "pIv" ]

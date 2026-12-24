@@ -408,10 +408,10 @@ public unsafe class Program
 
         terminalState.LatchedExitCode |> shouldEqual exitCode
 
-    /// A `default` span for the key is a null pointer, on which OpenSSL 3 fails, and `HKDF` then asks for
-    /// an error that differs between versions. OpenSSL 1.1 has no HKDF for `HKDF` to call.
+    /// A `default` span for the key is a null pointer. OpenSSL 3 fails on it, which `TestOpenSslErrors` covers.
+    /// OpenSSL 1.1 has no HKDF for `HKDF` to call.
     [<Test>]
-    let ``a key that is a null span fails on OpenSSL 3 and works on 1.1`` () : unit =
+    let ``a key that is a null span is an empty one on OpenSSL 1.1`` () : unit =
         let source =
             """
 using System;
@@ -431,14 +431,6 @@ public class Program
 
         (withOpenSsl OpenSslVersion.V1_1_1w "HkdfNullKey.cs" source).LatchedExitCode
         |> shouldEqual 0
-
-        let exn =
-            Assert.Catch (fun () ->
-                withOpenSsl OpenSslVersion.V3_5_10 "HkdfNullKey.cs" source
-                |> ignore<IlMachineState>
-            )
-
-        exn.Message |> shouldContainText "CryptoNative_ErrGetExceptionError"
 
     /// Address 16 stands for memory that cannot be read: real .NET dies if OpenSSL looks at it, and with each
     /// OpenSSL 3 in `OpenSslVersion` it answered these, but died in the ones that `refused` has.
