@@ -5,10 +5,11 @@ open System.Collections.Immutable
 /// What one of the `z_stream`s that `libSystem.IO.Compression.Native` allocated is doing.
 [<RequireQualifiedAccess>]
 type ZLibStream =
-    /// `inflateInit2` refused its arguments, so zlib has no state for the stream, and answers every later call
+    /// `inflateInit2` or `deflateInit2` refused its arguments, so zlib has no state for the stream, and answers every later call
     /// on it with `Z_STREAM_ERROR`.
     | Uninitialised
     | Inflating of InflateState
+    | Deflating of DeflateState
 
 /// Every live `z_stream`, keyed by the native block whose address the guest holds as `internalState`.
 type ZLibStreamRegistry =

@@ -1,0 +1,873 @@
+namespace WoofWare.PawPrint
+
+open System
+open System.Collections.Immutable
+open System.Runtime.InteropServices
+
+/// What zlib's `deflate` answers.
+[<RequireQualifiedAccess>]
+type DeflateCode =
+    /// `Z_OK`: input was consumed or output written, and the stream goes on.
+    | Ok
+    /// `Z_STREAM_END`: the stream, and its trailer if its format has one, has been written whole.
+    | StreamEnd
+    /// `Z_STREAM_ERROR`: the arguments make no sense, or ask an ended stream to go on.
+    | StreamError
+    /// `Z_BUF_ERROR`: there was no room for output, or nothing to do.
+    | BufferError
+
+/// What a caller of zlib's `deflate` asks it to do with the input that it is still holding.
+[<RequireQualifiedAccess>]
+type DeflateFlush =
+    /// `Z_NO_FLUSH`: hold it for as long as is useful.
+    | NoFlush
+    /// `Z_BLOCK`: end the block, and hold back the bits after its last whole byte.
+    | Block
+    /// `Z_PARTIAL_FLUSH`: end the block, and add an empty block of the fixed code.
+    | Partial
+    /// `Z_SYNC_FLUSH`: end the block, and add an empty stored block, which ends on a byte.
+    | Sync
+    /// `Z_FULL_FLUSH`: as `Sync`, and refer to nothing before this point from now on.
+    | Full
+    /// `Z_FINISH`: end the stream.
+    | Finish
+
+[<RequireQualifiedAccess>]
+module DeflateFlush =
+    /// The flush zlib gives the number `flush`, or `None` if `deflate` answers it with `Z_STREAM_ERROR`.
+    let ofInt (flush : int) : DeflateFlush option =
+        match flush with
+        | 0 -> Some DeflateFlush.NoFlush
+        | 1 -> Some DeflateFlush.Partial
+        | 2 -> Some DeflateFlush.Sync
+        | 3 -> Some DeflateFlush.Full
+        | 4 -> Some DeflateFlush.Finish
+        | 5 -> Some DeflateFlush.Block
+        | _ -> None
+
+    /// How much is asked for. A flush does nothing just after one that asked for as much.
+    let internal rank (flush : DeflateFlush) : int =
+        match flush with
+        | DeflateFlush.NoFlush -> 0
+        | DeflateFlush.Block -> 1
+        | DeflateFlush.Partial -> 2
+        | DeflateFlush.Sync -> 3
+        | DeflateFlush.Full -> 4
+        | DeflateFlush.Finish -> 5
+
+/// Which build of zlib-ng this is, which the header of a gzip stream says.
+[<RequireQualifiedAccess>]
+type DeflateBuild =
+    | Apple
+    /// Any other Unix.
+    | Unix
+
+type private DeflateFormatWritten =
+    | Raw
+    /// RFC 1950.
+    | Zlib
+    /// RFC 1952.
+    | Gzip
+
+/// How a compressor looks for repeats.
+[<RequireQualifiedAccess>]
+type private DeflateMethod =
+    /// Not at all, and the input is not compressed. (`deflate_stored.c`)
+    | Stored
+    /// Not at all. (`deflate_huff.c`)
+    | HuffmanOnly
+    /// Only repeats of the last byte. (`deflate_rle.c`)
+    | RunLength
+
+/// The arguments of zlib's `deflateInit2`.
+type DeflateParameters =
+    private
+        {
+            Format : DeflateFormatWritten
+            Level : int
+            Method : DeflateMethod
+            /// The base-two logarithm of the window's size.
+            WindowBits : int
+            /// How many symbols a block may have, plus one.
+            SymbolBufferSize : int
+        }
+
+/// What `DeflateParameters.ofArguments` made of its arguments.
+[<RequireQualifiedAccess>]
+type DeflateArguments =
+    | Valid of DeflateParameters
+    /// `deflateInit2` answers them with `Z_STREAM_ERROR`.
+    | Invalid
+    /// `deflateInit2` accepts them, and this does not implement them. The string says what is missing.
+    | Unimplemented of string
+
+[<RequireQualifiedAccess>]
+module DeflateParameters =
+    /// The arguments of `deflateInit2`, in its order.
+    let ofArguments
+        (level : int)
+        (method : int)
+        (windowBits : int)
+        (memLevel : int)
+        (strategy : int)
+        : DeflateArguments
+        =
+        let level = if level = -1 then 6 else level
+
+        let format, bits =
+            if windowBits < 0 then
+                // Not negated if it is far too small, because the least integer has no negative.
+                DeflateFormatWritten.Raw, (if windowBits < -15 then 0 else -windowBits)
+            elif windowBits > 15 then
+                DeflateFormatWritten.Gzip, windowBits - 16
+            else
+                DeflateFormatWritten.Zlib, windowBits
+
+        if
+            memLevel < 1
+            || memLevel > 9
+            || method <> 8
+            || bits < 8
+            || bits > 15
+            || level < 0
+            || level > 9
+            || strategy < 0
+            || strategy > 4
+            || (bits = 8 && format <> DeflateFormatWritten.Zlib)
+        then
+            DeflateArguments.Invalid
+        else
+
+        let valid (method : DeflateMethod) : DeflateArguments =
+            DeflateArguments.Valid
+                {
+                    Format = format
+                    Level = level
+                    Method = method
+                    // zlib does not use a window of 256 bytes, even when it is asked for one.
+                    WindowBits = max bits 9
+                    SymbolBufferSize = 1 <<< (memLevel + 6)
+                }
+
+        match level, strategy with
+        | 0, _ -> valid DeflateMethod.Stored
+        | _, 2 -> valid DeflateMethod.HuffmanOnly
+        | _, 3 -> valid DeflateMethod.RunLength
+        | _ -> DeflateArguments.Unimplemented $"level %d{level} with strategy %d{strategy}"
+
+/// How far a compressor has got.
+[<RequireQualifiedAccess>]
+type private DeflatePhase =
+    /// Nothing has been written.
+    | Header
+    | Blocks
+    /// The last block has been made, and the trailer has not.
+    | Trailer
+    /// All that is left is to output what has been made.
+    | Ended
+
+/// A compressor between two calls of `Deflate.run`. An immutable value.
+type DeflateState =
+    private
+        {
+            Parameters : DeflateParameters
+            Build : DeflateBuild
+            Phase : DeflatePhase
+            /// The last call's flush, or `None` if whatever the next one asks for is worth doing.
+            LastFlush : DeflateFlush option
+            /// The input held, and as much of what came before it as there is room for.
+            Window : ImmutableArray<byte>
+            /// Where in `Window` the first byte is that is in no symbol, or, for `DeflateMethod.Stored`, just past the last
+            /// byte held.
+            Position : int
+            /// Where in `Window` the block being made begins. Negative if that has gone from it.
+            BlockStart : int
+            /// How many bytes in `Window` from `Position` on are in no symbol.
+            Lookahead : int
+            /// The block's symbols: the distance of each, or 0 if it is a literal.
+            Distances : ImmutableArray<uint16>
+            /// The block's symbols: each literal, or each length less 3.
+            Values : ImmutableArray<byte>
+            /// Bytes made and not output.
+            Pending : ImmutableArray<byte>
+            /// Bits made that do not fill a byte, the first in the lowest place.
+            BitBuffer : uint64
+            BitCount : int
+            /// The checksum of the input consumed.
+            Check : uint32
+            /// Bytes of input consumed, modulo 2^32.
+            TotalIn : uint32
+            Message : string option
+        }
+
+/// What one call of `Deflate.run` did.
+type DeflateOutcome =
+    {
+        State : DeflateState
+        Code : DeflateCode
+        /// How many bytes of the input were consumed.
+        Consumed : int64
+        Output : ImmutableArray<byte>
+    }
+
+/// What compressing as much as could be compressed came to.
+[<RequireQualifiedAccess>]
+type private DeflateProgress =
+    /// Either there is no more room for output, or not enough input to be worth going on with.
+    | NeedMore
+    /// All input is in a block that has been ended, and there is still room for output.
+    | BlockDone
+    /// The last block has been made, and may not all have been output.
+    | FinishStarted
+    /// The last block has been made and output.
+    | FinishDone
+
+/// The registers of one call of `Deflate.run`. Never outlives the call.
+[<Sealed>]
+type private DeflateRun
+    (state : DeflateState, input : int64 -> int -> ImmutableArray<byte>, availableIn : uint32, availableOut : uint32)
+    =
+    static let maxStored = 65535
+
+    // A repeat is from 3 to 258 bytes long.
+    static let minMatch = 3
+    static let maxMatch = 258
+
+    /// How much input there should be to look at, unless there is no more.
+    static let minLookahead = maxMatch + minMatch + 1
+
+    static let lengthSymbols : ImmutableArray<byte> =
+        let symbols = Array.zeroCreate<byte> (maxMatch - minMatch + 1)
+
+        for code = 0 to DeflateFormat.lengthCodes.Length - 1 do
+            let struct (lengthBase, _) = DeflateFormat.lengthCodes.[code]
+
+            // Each code runs up to the next one's base.
+            for length = lengthBase to maxMatch do
+                symbols.[length - minMatch] <- byte<int> code
+
+        ImmutableArray.CreateRange symbols
+
+    static let distanceSymbols : ImmutableArray<byte> =
+        let symbols = Array.zeroCreate<byte> 32769
+
+        for code = 0 to DeflateFormat.distanceCodes.Length - 1 do
+            let struct (distanceBase, extraBits) = DeflateFormat.distanceCodes.[code]
+
+            for distance = distanceBase to distanceBase + (1 <<< extraBits) - 1 do
+                symbols.[distance] <- byte<int> code
+
+        ImmutableArray.CreateRange symbols
+
+    let parameters = state.Parameters
+    let windowSize = 1 <<< parameters.WindowBits
+    let pendingSize = 4 * parameters.SymbolBufferSize
+
+    let window = Array.zeroCreate<byte> state.Window.Length
+    do state.Window.CopyTo window
+    let mutable position = state.Position
+    let mutable blockStart = state.BlockStart
+    let mutable lookahead = state.Lookahead
+
+    let distances = Array.zeroCreate<uint16> parameters.SymbolBufferSize
+    let values = Array.zeroCreate<byte> parameters.SymbolBufferSize
+    let mutable symbolCount = state.Distances.Length
+    do state.Distances.CopyTo distances
+    do state.Values.CopyTo values
+
+    let pending = ResizeArray<byte> state.Pending
+    /// How much of the front of `pending` has been output.
+    let mutable pendingTaken = 0
+    let mutable bitBuffer = state.BitBuffer
+    let mutable bitCount = state.BitCount
+
+    let mutable availableIn = availableIn
+    let mutable consumed = 0L
+    let mutable availableOut = availableOut
+    let output = ResizeArray<byte> ()
+
+    let mutable phase = state.Phase
+    let mutable lastFlush = state.LastFlush
+    let mutable check = state.Check
+    let mutable totalIn = state.TotalIn
+    let mutable message = state.Message
+
+    let pendingLeft () : int = pending.Count - pendingTaken
+
+    let put (value : byte) : unit =
+        // zlib-ng writes at an offset that is right only while nothing has been output from the front of its buffer.
+        if pendingTaken <> 0 then
+            failwith "BUG: the compressor added to its output while part of that was still waiting for room"
+
+        pending.Add value
+
+    let putLittleEndian (count : int) (value : uint64) : unit =
+        for i = 0 to count - 1 do
+            put (byte<uint64> (value >>> (8 * i)))
+
+    let putBigEndian (count : int) (value : uint64) : unit =
+        for i = count - 1 downto 0 do
+            put (byte<uint64> (value >>> (8 * i)))
+
+    /// Appends the low `count` bits of `value`, whose others are 0. There are fewer than 64.
+    let sendBits (value : uint64) (count : int) : unit =
+        bitBuffer <- bitBuffer ||| (value <<< bitCount)
+
+        if bitCount + count < 64 then
+            bitCount <- bitCount + count
+        else
+            putLittleEndian 8 bitBuffer
+            let sent = 64 - bitCount
+            bitBuffer <- value >>> sent
+            bitCount <- count - sent
+
+    let sendSymbol (book : DeflateCodeBook) (symbol : int) : unit =
+        sendBits (uint64<int> book.Bits.[symbol]) book.Lengths.[symbol]
+
+    /// Moves whole bytes from the bit buffer to `pending`.
+    let flushBits () : unit =
+        let bytes = bitCount / 8
+        putLittleEndian bytes bitBuffer
+        bitBuffer <- bitBuffer >>> (8 * bytes)
+        bitCount <- bitCount - 8 * bytes
+
+    /// Fills up the last byte with zeros.
+    let alignBits () : unit =
+        putLittleEndian ((bitCount + 7) / 8) bitBuffer
+        bitBuffer <- 0UL
+        bitCount <- 0
+
+    /// Outputs as much of what has been made as there is room for.
+    let flushPending () : unit =
+        flushBits ()
+
+        let count =
+            int<int64> (min (int64<int> (pendingLeft ())) (int64<uint32> availableOut))
+
+        if count > 0 then
+            output.AddRange (pending.GetRange (pendingTaken, count))
+            availableOut <- availableOut - uint32<int> count
+            pendingTaken <- pendingTaken + count
+
+            if pendingLeft () = 0 then
+                pending.Clear ()
+                pendingTaken <- 0
+
+    /// Consumes up to `limit` bytes of input.
+    let readInput (limit : int) : ImmutableArray<byte> =
+        let count = int<int64> (min (int64<int> limit) (int64<uint32> availableIn))
+
+        if count = 0 then
+            ImmutableArray.Empty
+        else
+            let bytes = input consumed count
+            availableIn <- availableIn - uint32<int> count
+            consumed <- consumed + int64<int> count
+            totalIn <- totalIn + uint32<int> count
+
+            match parameters.Format with
+            | DeflateFormatWritten.Raw -> ()
+            | DeflateFormatWritten.Zlib -> check <- Adler32.update bytes check
+            | DeflateFormatWritten.Gzip -> check <- Crc32.update bytes check
+
+            bytes
+
+    /// Moves the upper half of the window down over the lower.
+    let slideWindow () : unit =
+        Array.Copy (window, windowSize, window, 0, windowSize)
+        position <- position - windowSize
+        blockStart <- blockStart - windowSize
+
+    /// Reads as much input as there is room for. There is then `minLookahead` of it, or no more: there is always room for
+    /// that much, once the window has moved.
+    let fillWindow () : unit =
+        if position >= window.Length - minLookahead then
+            slideWindow ()
+
+        let bytes = readInput (window.Length - lookahead - position)
+        bytes.CopyTo (window, position + lookahead)
+        lookahead <- lookahead + bytes.Length
+
+    let blockHeader (kind : int) (last : bool) : unit =
+        sendBits (uint64<int> ((kind <<< 1) + (if last then 1 else 0))) 3
+
+    let storedBlockHeader (length : int) (last : bool) : unit =
+        blockHeader 0 last
+        alignBits ()
+        putLittleEndian 2 (uint64<int> length)
+        putLittleEndian 2 (uint64<int> (~~~length &&& 0xFFFF))
+
+    /// The `length` bytes of the window from `blockStart`, as a stored block.
+    let storedBlock (length : int) (last : bool) : unit =
+        storedBlockHeader length last
+
+        for i = blockStart to blockStart + length - 1 do
+            put window.[i]
+
+    let sendSymbols (literals : DeflateCodeBook) (distanceBook : DeflateCodeBook) : unit =
+        for i = 0 to symbolCount - 1 do
+            let distance = int<uint16> distances.[i]
+
+            if distance = 0 then
+                sendSymbol literals (int<byte> values.[i])
+            else
+                let code = int<byte> lengthSymbols.[int<byte> values.[i]]
+                let struct (lengthBase, extraBits) = DeflateFormat.lengthCodes.[code]
+                sendSymbol literals (DeflateFormat.EndOfBlock + 1 + code)
+                sendBits (uint64<int> (int<byte> values.[i] + minMatch - lengthBase)) extraBits
+
+                let code = int<byte> distanceSymbols.[distance]
+                let struct (distanceBase, extraBits) = DeflateFormat.distanceCodes.[code]
+                sendSymbol distanceBook code
+                sendBits (uint64<int> (distance - distanceBase)) extraBits
+
+        sendSymbol literals DeflateFormat.EndOfBlock
+
+    /// Ends the block being made, in whichever way is shortest, and begins another. Outputs what there is room for.
+    let flushBlock (last : bool) : unit =
+        let length = position - blockStart
+
+        if symbolCount = 0 then
+            blockHeader 1 last
+            sendSymbol DeflateHuffman.fixedLiterals DeflateFormat.EndOfBlock
+        else
+            let literalFrequencies = Array.zeroCreate<int> DeflateHuffman.LiteralSymbols
+            let distanceFrequencies = Array.zeroCreate<int> DeflateHuffman.DistanceSymbols
+            literalFrequencies.[DeflateFormat.EndOfBlock] <- 1
+
+            for i = 0 to symbolCount - 1 do
+                let distance = int<uint16> distances.[i]
+
+                if distance = 0 then
+                    let literal = int<byte> values.[i]
+                    literalFrequencies.[literal] <- literalFrequencies.[literal] + 1
+                else
+                    let symbol =
+                        DeflateFormat.EndOfBlock + 1 + int<byte> lengthSymbols.[int<byte> values.[i]]
+
+                    literalFrequencies.[symbol] <- literalFrequencies.[symbol] + 1
+                    let symbol = int<byte> distanceSymbols.[distance]
+                    distanceFrequencies.[symbol] <- distanceFrequencies.[symbol] + 1
+
+            let literalFrequencies = ImmutableArray.CreateRange literalFrequencies
+            let distanceFrequencies = ImmutableArray.CreateRange distanceFrequencies
+
+            let codes = DeflateHuffman.dynamicCodes literalFrequencies distanceFrequencies
+
+            let fixedBits =
+                DeflateHuffman.symbolBits
+                    literalFrequencies
+                    DeflateHuffman.fixedLiterals
+                    distanceFrequencies
+                    DeflateHuffman.fixedDistances
+
+            // In bytes, with the three bits that open a block.
+            let byteCount (bits : int64) : int64 = (bits + 10L) / 8L
+            let shortest = min (byteCount codes.BitCount) (byteCount fixedBits)
+
+            if blockStart >= 0 && int64<int> length + 4L <= shortest then
+                storedBlock length last
+            elif byteCount fixedBits = shortest then
+                blockHeader 1 last
+                sendSymbols DeflateHuffman.fixedLiterals DeflateHuffman.fixedDistances
+            else
+                blockHeader 2 last
+                sendBits (uint64<int> (codes.LiteralCount - 257)) 5
+                sendBits (uint64<int> (codes.DistanceCount - 1)) 5
+                sendBits (uint64<int> (codes.CodeLengthCount - 4)) 4
+
+                for i = 0 to codes.CodeLengthCount - 1 do
+                    sendBits (uint64<int> codes.CodeLengths.Lengths.[DeflateFormat.codeLengthOrder.[i]]) 3
+
+                for symbol in codes.Description do
+                    sendSymbol codes.CodeLengths symbol.Symbol
+                    sendBits (uint64<int> symbol.Extra) symbol.ExtraBits
+
+                sendSymbols codes.Literals codes.Distances
+
+        symbolCount <- 0
+
+        if last then
+            alignBits ()
+
+        blockStart <- position
+        flushPending ()
+
+    /// Adds a symbol to the block. Whether the block is now full.
+    let tally (distance : int) (value : byte) : bool =
+        distances.[symbolCount] <- uint16<int> distance
+        values.[symbolCount] <- value
+        symbolCount <- symbolCount + 1
+        symbolCount = parameters.SymbolBufferSize - 1
+
+    /// Compresses with `step`, which makes one symbol from the lookahead and answers whether the block is then full, for
+    /// as long as there are `enough` bytes to look at, or the end of the input is among them.
+    let compressBy (enough : int) (step : unit -> bool) (flush : DeflateFlush) : DeflateProgress =
+        let mutable progress = ValueNone
+
+        while progress.IsNone do
+            if lookahead < enough then
+                fillWindow ()
+
+            if lookahead < enough && flush = DeflateFlush.NoFlush then
+                progress <- ValueSome DeflateProgress.NeedMore
+            elif lookahead = 0 then
+                let last = (flush = DeflateFlush.Finish)
+
+                if last || symbolCount <> 0 then
+                    flushBlock last
+
+                    progress <-
+                        match availableOut = 0u, last with
+                        | true, true -> DeflateProgress.FinishStarted
+                        | true, false -> DeflateProgress.NeedMore
+                        | false, true -> DeflateProgress.FinishDone
+                        | false, false -> DeflateProgress.BlockDone
+                        |> ValueSome
+                else
+                    progress <- ValueSome DeflateProgress.BlockDone
+            elif step () then
+                flushBlock false
+
+                if availableOut = 0u then
+                    progress <- ValueSome DeflateProgress.NeedMore
+
+        progress.Value
+
+    let literalStep () : bool =
+        let value = window.[position]
+        position <- position + 1
+        lookahead <- lookahead - 1
+        tally 0 value
+
+    let runLengthStep () : bool =
+        let mutable length = 0
+
+        if lookahead >= minMatch && position > 0 then
+            let limit = min lookahead maxMatch
+            let value = window.[position - 1]
+
+            while length < limit && window.[position + length] = value do
+                length <- length + 1
+
+        if length >= minMatch then
+            position <- position + length
+            lookahead <- lookahead - length
+            tally 1 (byte<int> (length - minMatch))
+        else
+            literalStep ()
+
+    /// Stores as much input as there is room for in blocks of its own, and holds or stores the rest.
+    let store (flush : DeflateFlush) : DeflateProgress =
+        let finishing = (flush = DeflateFlush.Finish)
+
+        /// How long the header of a stored block would be, with the bits held before it.
+        let headerLength () : int = (bitCount + 42) >>> 3
+
+        let held () : int = position - blockStart
+
+        /// Whether `length` bytes are all that is held and all of the input.
+        let isEverything (length : int) : bool =
+            // zlib-ng adds the two as 32-bit integers.
+            uint32<int> length = uint32<int> (held ()) + availableIn
+
+        // Blocks are written straight to the output while one of a worthwhile size fits there.
+        let consumedBefore = consumed
+        let worthwhile = min (pendingSize - 5) windowSize
+        let mutable last = false
+        let mutable go = true
+
+        while go do
+            let room = int64<uint32> availableOut - int64<int> (headerLength ())
+
+            if room < 0L then
+                go <- false
+            else
+                let length =
+                    min (int64<int> maxStored) (int64<int> (held ()) + int64<uint32> availableIn)
+                    |> min room
+                    |> int<int64>
+
+                if
+                    length < worthwhile
+                    && ((length = 0 && not finishing)
+                        || flush = DeflateFlush.NoFlush
+                        || not (isEverything length))
+                then
+                    go <- false
+                else
+                    last <- finishing && isEverything length
+                    storedBlockHeader length last
+                    flushPending ()
+
+                    let fromWindow = min (held ()) length
+                    output.AddRange (ArraySegment<byte> (window, blockStart, fromWindow))
+                    blockStart <- blockStart + fromWindow
+                    output.AddRange (readInput (length - fromWindow))
+                    availableOut <- availableOut - uint32<int> length
+                    go <- not last
+
+        // The window moves on past input that went straight to the output. Nothing refers to its bytes again, because the
+        // level of a stream cannot be changed, so they are not put there; but how far on it is decides how much is held later.
+        let direct = consumed - consumedBefore
+
+        if direct > 0L then
+            if direct >= int64<int> windowSize then
+                position <- windowSize
+            else
+                if int64<int> (window.Length - position) <= direct then
+                    position <- position - windowSize
+
+                position <- position + int<int64> direct
+
+            blockStart <- position
+
+        if last then
+            DeflateProgress.FinishDone
+        elif
+            flush <> DeflateFlush.NoFlush
+            && not finishing
+            && availableIn = 0u
+            && held () = 0
+        then
+            DeflateProgress.BlockDone
+        else
+
+        // What is left is held, and becomes a block once there is enough of it.
+        if
+            int64<uint32> availableIn > int64<int> (window.Length - position)
+            && blockStart >= windowSize
+        then
+            slideWindow ()
+
+        let bytes = readInput (window.Length - position)
+        bytes.CopyTo (window, position)
+        position <- position + bytes.Length
+
+        let room = min (pendingSize - headerLength ()) maxStored
+        let left = held ()
+
+        // If there is still input, the window is full, and holds enough.
+        if
+            left >= min room windowSize
+            || ((left > 0 || finishing) && flush <> DeflateFlush.NoFlush)
+        then
+            let length = min left room
+            last <- finishing && availableIn = 0u && length = left
+            storedBlock length last
+            blockStart <- blockStart + length
+            flushPending ()
+
+        if last then
+            DeflateProgress.FinishStarted
+        else
+            DeflateProgress.NeedMore
+
+    let writeHeader () : unit =
+        match parameters.Format with
+        | DeflateFormatWritten.Raw -> ()
+        | DeflateFormatWritten.Zlib ->
+            // RFC 1950 section 2.2. Every method here is one whose level the header calls the fastest.
+            let header = (8 + ((parameters.WindowBits - 8) <<< 4)) <<< 8
+            putBigEndian 2 (uint64<int> (header + 31 - header % 31))
+        | DeflateFormatWritten.Gzip ->
+            // RFC 1952 section 2.3: no optional fields, and no time.
+            List.iter put [ 31uy ; 139uy ; 8uy ; 0uy ; 0uy ; 0uy ; 0uy ; 0uy ]
+            put (if parameters.Level = 9 then 2uy else 4uy)
+
+            match state.Build with
+            | DeflateBuild.Apple -> 19uy
+            | DeflateBuild.Unix -> 3uy
+            |> put
+
+    let writeTrailer () : unit =
+        match parameters.Format with
+        | DeflateFormatWritten.Raw -> ()
+        | DeflateFormatWritten.Zlib -> putBigEndian 4 (uint64<uint32> check)
+        | DeflateFormatWritten.Gzip ->
+            putLittleEndian 4 (uint64<uint32> check)
+            putLittleEndian 4 (uint64<uint32> totalIn)
+
+    let bufferError () : DeflateCode =
+        message <- Some "buffer error"
+        DeflateCode.BufferError
+
+    /// There is no more room, though there may be no more to do either: the next call is not an error in any case.
+    let outOfRoom () : DeflateCode =
+        lastFlush <- None
+        DeflateCode.Ok
+
+    /// The end of a call that has compressed all it can.
+    let finishCall (flush : DeflateFlush) : DeflateCode =
+        if flush <> DeflateFlush.Finish then
+            DeflateCode.Ok
+        else
+            if phase = DeflatePhase.Trailer then
+                writeTrailer ()
+                phase <- DeflatePhase.Ended
+
+            flushPending ()
+
+            if pendingLeft () = 0 then
+                DeflateCode.StreamEnd
+            else
+                DeflateCode.Ok
+
+    let compress (flush : DeflateFlush) : DeflateCode =
+        let progress =
+            match parameters.Method with
+            | DeflateMethod.Stored -> store flush
+            | DeflateMethod.HuffmanOnly -> compressBy 1 literalStep flush
+            | DeflateMethod.RunLength -> compressBy (maxMatch + 1) runLengthStep flush
+
+        match progress with
+        | DeflateProgress.NeedMore -> if availableOut = 0u then outOfRoom () else DeflateCode.Ok
+        | DeflateProgress.FinishStarted ->
+            phase <- DeflatePhase.Trailer
+            DeflateCode.Ok
+        | DeflateProgress.FinishDone ->
+            phase <- DeflatePhase.Trailer
+            finishCall flush
+        | DeflateProgress.BlockDone ->
+            match flush with
+            | DeflateFlush.Block -> ()
+            | DeflateFlush.Partial ->
+                blockHeader 1 false
+                sendSymbol DeflateHuffman.fixedLiterals DeflateFormat.EndOfBlock
+            | DeflateFlush.Sync -> storedBlockHeader 0 false
+            | DeflateFlush.Full ->
+                storedBlockHeader 0 false
+
+                if lookahead = 0 then
+                    position <- 0
+                    blockStart <- 0
+            | DeflateFlush.NoFlush
+            | DeflateFlush.Finish -> failwith $"BUG: the compressor ended a block for no reason, on flush %O{flush}"
+
+            flushPending ()
+
+            if availableOut = 0u then outOfRoom () else finishCall flush
+
+    member _.Run (flush : DeflateFlush) : DeflateCode =
+        let ended = phase = DeflatePhase.Trailer || phase = DeflatePhase.Ended
+
+        if ended && flush <> DeflateFlush.Finish then
+            message <- Some "stream error"
+            DeflateCode.StreamError
+        elif availableOut = 0u then
+            bufferError ()
+        else
+
+        let nothingNew =
+            match lastFlush with
+            | Some last -> DeflateFlush.rank flush <= DeflateFlush.rank last
+            | None -> false
+
+        lastFlush <- Some flush
+        let wasPending = pendingLeft () <> 0
+
+        if wasPending then
+            flushPending ()
+
+        if wasPending && availableOut = 0u then
+            outOfRoom ()
+        elif not wasPending && availableIn = 0u && nothingNew && flush <> DeflateFlush.Finish then
+            bufferError ()
+        elif ended && availableIn <> 0u then
+            bufferError ()
+        else
+
+        if phase = DeflatePhase.Header then
+            writeHeader ()
+            phase <- DeflatePhase.Blocks
+            flushPending ()
+
+        if pendingLeft () <> 0 then
+            DeflateCode.Ok
+        elif
+            availableIn <> 0u
+            || lookahead <> 0
+            || (flush <> DeflateFlush.NoFlush && not ended)
+        then
+            compress flush
+        else
+            finishCall flush
+
+    member _.Outcome (code : DeflateCode) : DeflateOutcome =
+        {
+            State =
+                { state with
+                    Phase = phase
+                    LastFlush = lastFlush
+                    Window = ImmutableCollectionsMarshal.AsImmutableArray window
+                    Position = position
+                    BlockStart = blockStart
+                    Lookahead = lookahead
+                    Distances = ImmutableArray.Create<uint16> (distances, 0, symbolCount)
+                    Values = ImmutableArray.Create<byte> (values, 0, symbolCount)
+                    Pending = ImmutableArray.CreateRange (pending.GetRange (pendingTaken, pendingLeft ()))
+                    BitBuffer = bitBuffer
+                    BitCount = bitCount
+                    Check = check
+                    TotalIn = totalIn
+                    Message = message
+                }
+            Code = code
+            Consumed = consumed
+            Output = output.ToImmutableArray ()
+        }
+
+/// zlib's compressor, as zlib-ng 2.2.5 behaves on a 64-bit little-endian machine: which input it consumes, which output it
+/// writes and what it answers are zlib-ng's for every division of the stream into calls.
+[<RequireQualifiedAccess>]
+module Deflate =
+    /// `deflateInit2`, and equally `deflateReset`, which keeps nothing of the stream but its parameters.
+    let start (build : DeflateBuild) (parameters : DeflateParameters) : DeflateState =
+        {
+            Parameters = parameters
+            Build = build
+            Phase = DeflatePhase.Header
+            LastFlush = None
+            Window = ImmutableCollectionsMarshal.AsImmutableArray (Array.zeroCreate<byte> (2 <<< parameters.WindowBits))
+            Position = 0
+            BlockStart = 0
+            Lookahead = 0
+            Distances = ImmutableArray.Empty
+            Values = ImmutableArray.Empty
+            Pending = ImmutableArray.Empty
+            BitBuffer = 0UL
+            BitCount = 0
+            Check =
+                match parameters.Format with
+                | DeflateFormatWritten.Raw
+                | DeflateFormatWritten.Gzip -> 0u
+                | DeflateFormatWritten.Zlib -> Adler32.Initial
+            TotalIn = 0u
+            Message = None
+        }
+
+    /// zlib's description of the last error that a call answered with, if one has.
+    let message (state : DeflateState) : string option = state.Message
+
+    /// `state` after a call that was given a null pointer where zlib needs a buffer, which it answers with
+    /// `Z_STREAM_ERROR`.
+    let withNullPointer (state : DeflateState) : DeflateState =
+        { state with
+            Message = Some "stream error"
+        }
+
+    /// Whether part of the stream has been made and not all of it, which `deflateEnd` answers with `Z_DATA_ERROR`.
+    let isUnfinished (state : DeflateState) : bool = state.Phase = DeflatePhase.Blocks
+
+    /// `deflate`, offered `availableIn` bytes and room for `availableOut`. `input offset count` is the `count` bytes from
+    /// `offset`. It is asked for each byte consumed once, in order, and for no other.
+    let run
+        (flush : DeflateFlush)
+        (input : int64 -> int -> ImmutableArray<byte>)
+        (availableIn : uint32)
+        (availableOut : uint32)
+        (state : DeflateState)
+        : DeflateOutcome
+        =
+        let call = DeflateRun (state, input, availableIn, availableOut)
+        call.Run flush |> call.Outcome

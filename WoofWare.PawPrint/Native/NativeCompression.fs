@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint
 open System
 open System.Buffers.Binary
 open System.Collections.Immutable
+open WoofWare.PosixKernel
 
 /// `libSystem.IO.Compression.Native`, the shim `System.IO.Compression` calls: zlib's entry points
 /// (`CompressionNative_*`, `pal_zlib.c`), and those of Brotli's decoder, which the shim exports as Brotli defines
@@ -13,6 +14,19 @@ open System.Collections.Immutable
 /// 2.2.5 and 1.1.0 in both supported runtimes.
 [<RequireQualifiedAccess>]
 module NativeCompression =
+    /// What the guest's stream offered to a call of `inflate` or `deflate`, and what the call did with it.
+    type private ZLibTransfer =
+        {
+            NextIn : BufferPointer
+            AvailableIn : uint32
+            Consumed : int64
+            NextOut : BufferPointer
+            AvailableOut : uint32
+            Output : ImmutableArray<byte>
+            /// How many bytes from `NextOut` on the call may have written, which is no fewer than it output.
+            MayWrite : int64
+        }
+
     [<Literal>]
     let private Library = "libSystem.IO.Compression.Native"
 
@@ -70,6 +84,9 @@ module NativeCompression =
     // (pal_zlib.h): four pointers, then two `uint32_t`s.
     [<Literal>]
     let private StreamErrorCode = -2
+
+    [<Literal>]
+    let private DataErrorCode = -3
 
     [<Literal>]
     let private FinishFlush = 4
@@ -287,12 +304,17 @@ module NativeCompression =
         =
         if mayOverlap ctx state (input, inputLength) (output, outputLength) then
             failwith
-                $"%s{operation}: refusing input that the output overwrites, or that PawPrint cannot tell apart from it. zlib writes output before it has read all its input, so the answer would depend on how far ahead it reads. The input is %d{inputLength} bytes at %O{input}, and the output buffer %d{outputLength} bytes at %O{output}."
+                $"%s{operation}: refusing input that the output overwrites, or that PawPrint cannot tell apart from it. zlib writes output before it has read all its input, so the answer would depend on how far ahead it reads. The input is %d{inputLength} bytes at %O{input}, and the output up to %d{outputLength} bytes at %O{output}."
 
     let internal answer (code : int) (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult =
         state
         |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim code)) ctx.Thread
         |> NativeHandlerResult.completed
+
+    /// Refuses a stream that was initialised for the other direction. `does` says which.
+    let private refuseOtherKind (operation : string) (does : string) : 'a =
+        failwith
+            $"%s{operation}: refusing a stream that %s{does}. zlib would read the state of one kind of stream as the other, so the answer would depend on how both are laid out. CoreLib does not do this, so this is a hand-rolled P/Invoke."
 
     let private inflateInit (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -344,6 +366,7 @@ module NativeCompression =
 
             match streamOf ctx stream state, InflateParameters.ofWindowBits windowBits with
             | (_, ZLibStream.Uninitialised), _ -> state |> storeOutcome ctx stream None [] |> answer StreamErrorCode ctx
+            | (_, ZLibStream.Deflating _), _ -> refuseOtherKind operation "compresses"
             | (_, ZLibStream.Inflating inflater), None ->
                 state
                 |> storeOutcome ctx stream (Inflate.message inflater) []
@@ -357,23 +380,24 @@ module NativeCompression =
                 |> answer 0 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (ZStream*, int)"
 
-    let private inflateEnd (ctx : NativeCallContext) : NativeHandlerResult =
+    /// The shim's function `operation`, which frees a stream. `finish` is what zlib answers about the stream.
+    let private endStream
+        (operation : string)
+        (finish : string -> ZLibStream -> int)
+        (ctx : NativeCallContext)
+        : NativeHandlerResult
+        =
         let state = ctx.State
         let instruction = ctx.Instruction
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        // `int32_t CompressionNative_InflateEnd(PAL_ZStream* stream)`
+        // `int32_t CompressionNative_InflateEnd(PAL_ZStream* stream)`, and `CompressionNative_DeflateEnd`.
         | [ ConcretePointer declared ],
           MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
-            let operation = "CompressionNative_InflateEnd"
             let stream, state = streamArgument ctx operation declared instruction.Arguments.[0]
             let block, zlibStream = streamOf ctx stream state
-
-            let code =
-                match zlibStream with
-                | ZLibStream.Uninitialised -> StreamErrorCode
-                | ZLibStream.Inflating _ -> 0
+            let code = finish operation zlibStream
 
             // The shim frees the `z_stream` whatever zlib answers, and does not copy `msg` back, so
             // the guest's still says what the last call left there.
@@ -393,6 +417,96 @@ module NativeCompression =
         | BufferPointer.Storage _ ->
             BufferPointer.dereferenceable pointer
             |> Option.bind (fun storage -> StorageLocation.bytesFrom ctx.BaseClassTypes state storage)
+
+    /// The address `count` bytes on from `pointer`.
+    let private advance
+        (ctx : NativeCallContext)
+        (operation : string)
+        (state : IlMachineState)
+        (count : int64)
+        (pointer : ManagedPointerSource)
+        : ManagedPointerSource
+        =
+        let byteType =
+            NativeCall.requiredByteConcreteType operation ctx.BaseClassTypes state
+
+        ManagedPointerByteView.addByteOffset state byteType (Checked.int count) pointer
+
+    /// Write what a call output, store in the guest's stream how far the call got, and store `message` as its `msg`.
+    let private storeTransfer
+        (ctx : NativeCallContext)
+        (stream : GuestStruct)
+        (transfer : ZLibTransfer)
+        (message : string option)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        let operation = stream.Operation
+
+        let input =
+            if transfer.Consumed = 0L then
+                None
+            else
+                Some (NativeSystemNative.requireUnscreenedStorage operation "nextIn" transfer.NextIn)
+
+        let output =
+            if transfer.Output.IsEmpty then
+                None
+            else
+                Some (NativeSystemNative.requireUnscreenedStorage operation "nextOut" transfer.NextOut)
+
+        match output with
+        | Some output when
+            mayOverlap
+                ctx
+                state
+                (ManagedPointerSource.Byref stream.Address, int64<int> PalStreamBytes)
+                (output, transfer.MayWrite)
+            ->
+            failwith
+                $"%s{operation}: refusing output that overwrites the stream, or that PawPrint cannot tell apart from it. The shim stores to the stream's fields after zlib has written the output, but not to all of them. The output is up to %d{transfer.MayWrite} bytes at %O{output}, and the stream %d{PalStreamBytes} bytes at %O{stream.Address}."
+        | _ -> ()
+
+        match input, output with
+        | Some input, Some output ->
+            requireDisjoint ctx operation input transfer.Consumed output transfer.MayWrite state
+        | _ -> ()
+
+        let state =
+            match output with
+            | None -> state
+            | Some output -> NativeSystemNative.writeBytesThrough ctx operation output transfer.Output state
+
+        // The fields that zlib did not change keep their values. The shim stores them again, which nothing can see,
+        // because the output did not overwrite them.
+        let moved =
+            [
+                match input with
+                | None -> ()
+                | Some input ->
+                    NextInOffset, pointerValue (advance ctx operation state transfer.Consumed input)
+                    AvailableInOffset, uint32Value (transfer.AvailableIn - uint32<int64> transfer.Consumed)
+
+                match output with
+                | None -> ()
+                | Some output ->
+                    let written = transfer.Output.Length
+                    NextOutOffset, pointerValue (advance ctx operation state (int64<int> written) output)
+                    AvailableOutOffset, uint32Value (transfer.AvailableOut - uint32<int> written)
+            ]
+
+        storeOutcome ctx stream message moved state
+
+    let private inflateEnd (ctx : NativeCallContext) : NativeHandlerResult =
+        endStream
+            "CompressionNative_InflateEnd"
+            (fun operation zlibStream ->
+                match zlibStream with
+                | ZLibStream.Uninitialised -> StreamErrorCode
+                | ZLibStream.Deflating _ -> refuseOtherKind operation "compresses"
+                | ZLibStream.Inflating _ -> 0
+            )
+            ctx
 
     let private inflate (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -414,6 +528,7 @@ module NativeCompression =
 
             match zlibStream with
             | ZLibStream.Uninitialised -> state |> storeOutcome ctx stream None [] |> answer StreamErrorCode ctx
+            | ZLibStream.Deflating _ -> refuseOtherKind operation "compresses"
             | ZLibStream.Inflating inflater when isNull nextOut || (isNull nextIn && availableIn <> 0u) ->
                 state
                 |> storeOutcome ctx stream (Inflate.message inflater) []
@@ -424,17 +539,11 @@ module NativeCompression =
                 failwith
                     $"%s{operation}: refusing flush %d{flush} (Z_BLOCK or Z_TREES), which stops at a block's boundary. CoreLib's FlushCode has neither, so this is a hand-rolled P/Invoke."
 
-            let byteType =
-                NativeCall.requiredByteConcreteType operation ctx.BaseClassTypes state
-
-            let advance (count : int64) (pointer : ManagedPointerSource) : ManagedPointerSource =
-                ManagedPointerByteView.addByteOffset state byteType (Checked.int count) pointer
-
             // Only the bytes zlib consumes are read, so an `availIn` that promises more input than the buffer
             // holds is noticed only if zlib would have run out of the buffer.
             let read (index : int64) : byte =
                 let source = NativeSystemNative.requireUnscreenedStorage operation "nextIn" nextIn
-                (NativeSystemNative.readBytesThrough ctx operation (advance index source) 1 state).[0]
+                (NativeSystemNative.readBytesThrough ctx operation (advance ctx operation state index source) 1 state).[0]
 
             // `availOut` may promise more room than the buffer has. The write below refuses output that does not fit,
             // and one byte too many is enough for that, so nothing beyond it need be inflated.
@@ -447,73 +556,164 @@ module NativeCompression =
             let outcome =
                 Inflate.run (flush = FinishFlush) read availableIn outputLimit inflater
 
-            let state =
-                state
-                |> withRegistry (ZLibStreamRegistry.set block (ZLibStream.Inflating outcome.State) state.ZLibStreams)
-
-            let input =
-                if outcome.Consumed = 0L then
-                    None
-                else
-                    Some (NativeSystemNative.requireUnscreenedStorage operation "nextIn" nextIn)
-
-            let output =
-                if outcome.Output.IsEmpty then
-                    None
-                else
-                    Some (NativeSystemNative.requireUnscreenedStorage operation "nextOut" nextOut)
-
-            // The whole of the output buffer is compared, and not only what was written: zlib may write past that, by
-            // an amount that depends on the CPU.
-            match output with
-            | Some output when
-                mayOverlap
-                    ctx
-                    state
-                    (ManagedPointerSource.Byref stream.Address, int64<int> PalStreamBytes)
-                    (output, int64<uint32> availableOut)
-                ->
-                failwith
-                    $"%s{operation}: refusing output that overwrites the stream, or that PawPrint cannot tell apart from it. The shim stores to the stream's fields after zlib has written the output, but not to all of them. The output buffer is %d{availableOut} bytes at %O{output}, and the stream %d{PalStreamBytes} bytes at %O{stream.Address}."
-            | _ -> ()
-
-            match input, output with
-            | Some input, Some output ->
-                requireDisjoint ctx operation input outcome.Consumed output (int64<uint32> availableOut) state
-            | _ -> ()
-
-            let state =
-                match output with
-                | None -> state
-                | Some output -> NativeSystemNative.writeBytesThrough ctx operation output outcome.Output state
-
-            // The fields that zlib did not change keep their values. The shim stores them again, which nothing can
-            // see, because the output did not overwrite them.
-            let moved =
-                [
-                    match input with
-                    | None -> ()
-                    | Some input ->
-                        NextInOffset, pointerValue (advance outcome.Consumed input)
-                        AvailableInOffset, uint32Value (availableIn - uint32<int64> outcome.Consumed)
-
-                    match output with
-                    | None -> ()
-                    | Some output ->
-                        NextOutOffset, pointerValue (advance (int64<int> outcome.Output.Length) output)
-                        AvailableOutOffset, uint32Value (availableOut - uint32<int> outcome.Output.Length)
-                ]
-
             let code =
                 match outcome.Code with
                 | InflateCode.Ok -> 0
                 | InflateCode.StreamEnd -> 1
                 | InflateCode.NeedDictionary -> 2
-                | InflateCode.DataError -> -3
+                | InflateCode.DataError -> DataErrorCode
                 | InflateCode.BufferError -> -5
 
             state
-            |> storeOutcome ctx stream (Inflate.message outcome.State) moved
+            |> withRegistry (ZLibStreamRegistry.set block (ZLibStream.Inflating outcome.State) state.ZLibStreams)
+            |> storeTransfer
+                ctx
+                stream
+                {
+                    NextIn = nextIn
+                    AvailableIn = availableIn
+                    Consumed = outcome.Consumed
+                    NextOut = nextOut
+                    AvailableOut = availableOut
+                    Output = outcome.Output
+                    // zlib may write past the end of its output, by an amount that depends on the CPU.
+                    MayWrite = int64<uint32> availableOut
+                }
+                (Inflate.message outcome.State)
+            |> answer code ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (ZStream*, int)"
+
+    let private deflateInit (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let concreteTypes = state.TypeSystem.ConcreteTypes
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CompressionNative_DeflateInit2_(PAL_ZStream* stream, int32_t level, int32_t method, int32_t windowBits,
+        // int32_t memLevel, int32_t strategy)`
+        | [ ConcretePointer declared
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
+            ConcretePrimitive concreteTypes PrimitiveType.Int32
+            ConcretePrimitive concreteTypes PrimitiveType.Int32
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            let operation = "CompressionNative_DeflateInit2_"
+            let stream, state = streamArgument ctx operation declared instruction.Arguments.[0]
+
+            let argument (index : int) : int =
+                NativeCall.int32Argument operation instruction.Arguments.[index]
+
+            let build =
+                match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+                | SimulatedUnixFlavour.Darwin -> DeflateBuild.Apple
+                | SimulatedUnixFlavour.Linux -> DeflateBuild.Unix
+
+            let zlibStream, code =
+                match
+                    DeflateParameters.ofArguments (argument 1) (argument 2) (argument 3) (argument 4) (argument 5)
+                with
+                | DeflateArguments.Valid parameters -> ZLibStream.Deflating (Deflate.start build parameters), 0
+                | DeflateArguments.Invalid -> ZLibStream.Uninitialised, StreamErrorCode
+                | DeflateArguments.Unimplemented what ->
+                    failwith
+                        $"TODO: %s{operation}: PawPrint does not implement zlib's compressor at %s{what}, but only at level 0 (Z_NO_COMPRESSION, CompressionLevel.NoCompression) and with strategies 2 (Z_HUFFMAN_ONLY) and 3 (Z_RLE)"
+
+            // As for `inflateInit`, the shim allocates the `z_stream` whatever zlib makes of the arguments.
+            let pointer, state =
+                IlMachineState.allocateNativeMemory
+                    MemoryBlockInitialization.Uninitialized
+                    NativeBlockAlignment.malloc
+                    ZStreamBytes
+                    state
+
+            state
+            |> withRegistry (ZLibStreamRegistry.set (blockOf operation pointer) zlibStream state.ZLibStreams)
+            |> storeOutcome ctx stream None [ InternalStateOffset, pointerValue pointer ]
+            |> answer code ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (ZStream*, int, int, int, int, int)"
+
+    let private deflateEnd (ctx : NativeCallContext) : NativeHandlerResult =
+        endStream
+            "CompressionNative_DeflateEnd"
+            (fun operation zlibStream ->
+                match zlibStream with
+                | ZLibStream.Uninitialised -> StreamErrorCode
+                | ZLibStream.Inflating _ -> refuseOtherKind operation "decompresses"
+                | ZLibStream.Deflating deflater -> if Deflate.isUnfinished deflater then DataErrorCode else 0
+            )
+            ctx
+
+    let private deflate (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CompressionNative_Deflate(PAL_ZStream* stream, int32_t flush)`
+        | [ ConcretePointer declared ; NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            let operation = "CompressionNative_Deflate"
+            let stream, state = streamArgument ctx operation declared instruction.Arguments.[0]
+            let flush = NativeCall.int32Argument operation instruction.Arguments.[1]
+            let block, zlibStream = streamOf ctx stream state
+            let nextIn = loadPointer ctx stream NextInOffset "nextIn" state
+            let nextOut = loadPointer ctx stream NextOutOffset "nextOut" state
+            let availableIn = loadUInt32 ctx stream AvailableInOffset state
+            let availableOut = loadUInt32 ctx stream AvailableOutOffset state
+
+            match zlibStream, DeflateFlush.ofInt flush with
+            | ZLibStream.Inflating _, _ -> refuseOtherKind operation "decompresses"
+            | ZLibStream.Uninitialised, _ -> state |> storeOutcome ctx stream None [] |> answer StreamErrorCode ctx
+            | ZLibStream.Deflating deflater, None ->
+                state
+                |> storeOutcome ctx stream (Deflate.message deflater) []
+                |> answer StreamErrorCode ctx
+            | ZLibStream.Deflating deflater, Some _ when isNull nextOut || (isNull nextIn && availableIn <> 0u) ->
+                let deflater = Deflate.withNullPointer deflater
+
+                state
+                |> withRegistry (ZLibStreamRegistry.set block (ZLibStream.Deflating deflater) state.ZLibStreams)
+                |> storeOutcome ctx stream (Deflate.message deflater) []
+                |> answer StreamErrorCode ctx
+            | ZLibStream.Deflating deflater, Some flush ->
+
+            // As for `inflate`, only the bytes zlib consumes are read.
+            let read (offset : int64) (count : int) : ImmutableArray<byte> =
+                let source = NativeSystemNative.requireUnscreenedStorage operation "nextIn" nextIn
+
+                NativeSystemNative.readBytesThrough
+                    ctx
+                    operation
+                    (advance ctx operation state offset source)
+                    count
+                    state
+
+            let outcome = Deflate.run flush read availableIn availableOut deflater
+
+            let code =
+                match outcome.Code with
+                | DeflateCode.Ok -> 0
+                | DeflateCode.StreamEnd -> 1
+                | DeflateCode.StreamError -> StreamErrorCode
+                | DeflateCode.BufferError -> -5
+
+            state
+            |> withRegistry (ZLibStreamRegistry.set block (ZLibStream.Deflating outcome.State) state.ZLibStreams)
+            |> storeTransfer
+                ctx
+                stream
+                {
+                    NextIn = nextIn
+                    AvailableIn = availableIn
+                    Consumed = outcome.Consumed
+                    NextOut = nextOut
+                    AvailableOut = availableOut
+                    Output = outcome.Output
+                    MayWrite = int64<int> outcome.Output.Length
+                }
+                (Deflate.message outcome.State)
             |> answer code ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (ZStream*, int)"
 
@@ -955,6 +1155,9 @@ module NativeCompression =
     let handlers : (NativeIdentity * KeyedNativeHandler) list =
         [
             NativeIdentity.PInvoke (Library, "CompressionNative_Crc32"), crc32
+            NativeIdentity.PInvoke (Library, "CompressionNative_DeflateInit2_"), deflateInit
+            NativeIdentity.PInvoke (Library, "CompressionNative_Deflate"), deflate
+            NativeIdentity.PInvoke (Library, "CompressionNative_DeflateEnd"), deflateEnd
             NativeIdentity.PInvoke (Library, "CompressionNative_InflateInit2_"), inflateInit
             NativeIdentity.PInvoke (Library, "CompressionNative_Inflate"), inflate
             NativeIdentity.PInvoke (Library, "CompressionNative_InflateReset2_"), inflateReset
