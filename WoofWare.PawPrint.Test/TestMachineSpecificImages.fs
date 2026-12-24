@@ -69,15 +69,14 @@ module TestMachineSpecificImages =
         | Exited of int
         | Refused of message : string
 
-    /// Run `entry` on `kernel` and the pinned pack of its flavour, binding its other assemblies from
-    /// `dir`, which holds it as `Entry.dll`.
-    let private run
-        (kernel : SimulatedUnixPlatform)
-        (flavour : SimulatedUnixFlavour)
-        (dir : string)
-        (entry : byte[])
-        : Ending
-        =
+    let private entryPath (dir : string) : string = Path.Combine (dir, "Entry.dll")
+
+    let private write (dir : string) (fileName : string) (image : byte[]) : unit =
+        File.WriteAllBytes (Path.Combine (dir, fileName), image)
+
+    /// Run the `Entry.dll` in `dir` on `kernel` and the pinned pack of its flavour, binding its other
+    /// assemblies from `dir`.
+    let private run (kernel : SimulatedUnixPlatform) (flavour : SimulatedUnixFlavour) (dir : string) : Ending =
         // Outside the devshell `PinnedPackOf` is the host's framework, whose architecture these
         // cases do not predict; ignore them there.
         FrameworkUnderTest.requireFrameworkPackDirectory flavour |> ignore<string>
@@ -90,7 +89,7 @@ module TestMachineSpecificImages =
                 (GuestFramework.PinnedPackOf kernel)
                 (GuestApplication.DirectoryWithoutDepsJson (dir, "Entry.dll"))
 
-        use peImage = new MemoryStream (entry)
+        use peImage = new MemoryStream (File.ReadAllBytes (entryPath dir))
 
         let config =
             { HostConfig.Default runtimeDirs with
@@ -104,8 +103,7 @@ module TestMachineSpecificImages =
             }
 
         try
-            let outcome =
-                Program.run loggerFactory (Some (Path.Combine (dir, "Entry.dll"))) peImage config
+            let outcome = Program.run loggerFactory (Some (entryPath dir)) peImage config
 
             FrameworkUnderTest.assertOutcomeServes outcome
 
@@ -145,7 +143,11 @@ module TestMachineSpecificImages =
                 []
                 "public static class Program { public static int Main() => 42; }"
 
-        let ending = withDirectory (fun dir -> run kernel flavour dir entry)
+        let ending =
+            withDirectory (fun dir ->
+                write dir "Entry.dll" entry
+                run kernel flavour dir
+            )
 
         if architectureOf platform = packArchitecture then
             ending |> shouldEqual (Ending.Exited 42)
@@ -183,8 +185,9 @@ module TestMachineSpecificImages =
 
         let ending =
             withDirectory (fun dir ->
-                File.WriteAllBytes (Path.Combine (dir, "Library.dll"), library)
-                run kernel flavour dir entry
+                write dir "Library.dll" library
+                write dir "Entry.dll" entry
+                run kernel flavour dir
             )
 
         if architectureOf platform = packArchitecture then
@@ -223,11 +226,11 @@ module TestMachineSpecificImages =
         let entry = entryCalling library
 
         withDirectory (fun dir ->
-            File.WriteAllBytes (Path.Combine (dir, "Library.dll"), library)
-            File.WriteAllBytes (Path.Combine (dir, "Entry.dll"), entry)
+            write dir "Library.dll" library
+            write dir "Entry.dll" entry
 
-            let real = RealRuntime.executeAssemblyInPlace [||] (Path.Combine (dir, "Entry.dll"))
-            let pawPrint = run kernel flavour dir entry
+            let real = RealRuntime.executeAssemblyInPlace [||] (entryPath dir)
+            let pawPrint = run kernel flavour dir
 
             match real, pawPrint with
             | RealRuntimeResult.NormalExit 42, Ending.Exited 42 -> ()
