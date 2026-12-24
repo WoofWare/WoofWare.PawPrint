@@ -618,7 +618,7 @@ module NativeCompression =
                 | DeflateArguments.Invalid -> ZLibStream.Uninitialised, StreamErrorCode
                 | DeflateArguments.Unimplemented what ->
                     failwith
-                        $"TODO: %s{operation}: PawPrint does not implement zlib's compressor at %s{what}, but only at level 0 (Z_NO_COMPRESSION, CompressionLevel.NoCompression) and with strategies 2 (Z_HUFFMAN_ONLY) and 3 (Z_RLE)"
+                        $"TODO: %s{operation}: PawPrint does not implement zlib's compressor at %s{what}, but only at levels 0 (CompressionLevel.NoCompression), 1 (CompressionLevel.Fastest) and 2, and with strategies 2 (Z_HUFFMAN_ONLY) and 3 (Z_RLE)"
 
             // As for `inflateInit`, the shim allocates the `z_stream` whatever zlib makes of the arguments.
             let pointer, state =

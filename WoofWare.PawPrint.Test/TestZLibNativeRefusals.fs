@@ -173,7 +173,7 @@ public static unsafe class Program
     [<TestCase("Store(s); return End(s);", "refusing a stream that compresses")>]
     // Levels and strategies that search for matches.
     [<TestCase("return DeflateInit(s, -1, 8, -15, 8, 0);", "zlib's compressor at level 6 with strategy 0")>]
-    [<TestCase("return DeflateInit(s, 1, 8, 15, 8, 4);", "zlib's compressor at level 1 with strategy 4")>]
+    [<TestCase("return DeflateInit(s, 3, 8, 15, 8, 4);", "zlib's compressor at level 3 with strategy 4")>]
     let ``a call is refused`` (body : string, expected : string) : unit =
         let exc =
             Assert.Throws<GuestFailureException> (fun () -> run body |> ignore<RunEnd>)
