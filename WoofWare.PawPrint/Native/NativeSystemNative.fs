@@ -7353,15 +7353,17 @@ module NativeSystemNative =
             // from the start of the file. `FileStream.Lock` and `FileStream.Unlock` call it, but
             // not on an Apple platform, where they throw instead.
             let operation = "SystemNative_LockFileRegion"
-            let fd = fdArgument operation instruction.Arguments.[0]
             let offset = NativeCall.int64Argument operation instruction.Arguments.[1]
             let length = NativeCall.int64Argument operation instruction.Arguments.[2]
 
+            // Ahead of the descriptor, which the C has not looked at yet.
             if offset < 0L || length < 0L then
                 withErrnoOnly ctx UnixError.EINVAL state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
             else
+
+            let fd = fdArgument operation instruction.Arguments.[0]
 
             let lock =
                 {
@@ -7402,12 +7404,13 @@ module NativeSystemNative =
         : NativeHandlerResult
         =
         let state = ctx.State
-        let fd = fdArgument operation ctx.Instruction.Arguments.[0]
 
         let answer, system =
             match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
             | SimulatedUnixFlavour.Darwin -> SyscallAnswer.Failed UnixError.ENOTSUP, state.Kernel.System
             | SimulatedUnixFlavour.Linux ->
+                let fd = fdArgument operation ctx.Instruction.Arguments.[0]
+
                 try
                     UnixDescriptor.fcntl (state.Kernel.Caller ctx.Thread) fd command argument state.Kernel.System
                 with :? UnmodelledException as e ->

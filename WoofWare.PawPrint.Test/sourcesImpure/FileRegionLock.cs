@@ -67,6 +67,9 @@ unsafe class Program
         if (Lock(fd, 0, -1, LockType.F_UNLCK) != -EINVAL) return check;
         check = 3;
         if (Lock(-1, 0, -1, LockType.F_RDLCK) != -EINVAL) return check;
+        check = 6;
+        // No descriptor at all, which the shim has not looked at.
+        if (Lock(typeof(int).TypeHandle.Value, -1, 1, LockType.F_WRLCK) != -EINVAL) return check;
 
         if (!linux)
         {

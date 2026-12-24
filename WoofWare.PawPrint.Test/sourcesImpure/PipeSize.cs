@@ -59,6 +59,11 @@ unsafe class Program
             if (Get(-1) != -DarwinENOTSUP) return check;
             check = 5;
             if (Set(-1, -1) != -DarwinENOTSUP) return check;
+            // No descriptor at all, which the shim does not look at.
+            check = 6;
+            if (Get(typeof(int).TypeHandle.Value) != -DarwinENOTSUP) return check;
+            check = 7;
+            if (Set(typeof(int).TypeHandle.Value, 4096) != -DarwinENOTSUP) return check;
             return 100;
         }
 
