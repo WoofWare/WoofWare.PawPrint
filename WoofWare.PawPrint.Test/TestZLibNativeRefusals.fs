@@ -4,6 +4,7 @@ open System.IO
 open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
+open WoofWare.PosixKernel
 
 /// Calls of the zlib natives that PawPrint refuses, each because what real .NET would do is undefined or not
 /// implemented.
@@ -40,6 +41,24 @@ public static unsafe class Program
     [DllImport(Lib, EntryPoint = "CompressionNative_InflateEnd")]
     private static extern int End(Stream* stream);
 
+    [DllImport(Lib, EntryPoint = "CompressionNative_InflateReset2_")]
+    private static extern int Reset(Stream* stream, int windowBits);
+
+    [DllImport(Lib, EntryPoint = "CompressionNative_DeflateInit2_")]
+    private static extern int DeflateInit(Stream* stream, int level, int method, int windowBits, int memLevel, int strategy);
+
+    [DllImport(Lib, EntryPoint = "CompressionNative_Deflate")]
+    private static extern int Deflate(Stream* stream, int flush);
+
+    [DllImport(Lib, EntryPoint = "CompressionNative_DeflateEnd")]
+    private static extern int DeflateEnd(Stream* stream);
+
+    // `s`, as a stream that stores without a header, so that its output is five bytes and then its input.
+    private static void Store(Stream* s)
+    {
+        if (DeflateInit(s, 0, 8, -15, 8, 0) != 0) throw new Exception("DeflateInit");
+    }
+
     // Named as `System.IO.Compression` names its enums, but one is not over int, and the other is a struct.
     private enum ErrorCode : long { }
     private struct FlushCode { public int value__; }
@@ -72,20 +91,32 @@ public static unsafe class Program
 }
 """
 
-    let private run (body : string) : RunEnd =
+    let private runOn (platform : SimulatedUnixPlatform) (body : string) : RunEnd =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
         use peImage = new MemoryStream (Roslyn.compile [ source body ])
 
         let host =
             HostConfig.Default (
-                FrameworkUnderTest.assembliesFor
-                    (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
-                    GuestApplication.InMemory
+                FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
             )
+
+        let host =
+            { host with
+                Guest =
+                    { host.Guest with
+                        Kernel =
+                            { host.Guest.Kernel with
+                                UnixPlatform = platform
+                            }
+                    }
+            }
 
         let name = "ZLibNativeRefusal.cs"
         BoundedRun.runWith loggerFactory BoundedRun.defaultMaxSteps name (Some name) peImage host
+
+    let private run (body : string) : RunEnd =
+        runOn KernelConfig.Default.UnixPlatform body
 
     [<TestCase("return Inflate(s, 5);", "refusing flush 5")>]
     [<TestCase("return Inflate(s, 6);", "refusing flush 6")>]
@@ -120,6 +151,29 @@ public static unsafe class Program
     [<TestCase("s->InternalState = IntPtr.Zero; return Inflate(s, 0);", "refusing a stream whose internalState is")>]
     [<TestCase("Stream copy = stream; End(s); return Inflate(&copy, 0);",
                "which is not the address of a live allocation")>]
+    // The output's first byte is the input's last.
+    [<TestCase("Store(s); s->NextOut = input + 16; s->AvailOut = 24; return Deflate(s, 4);",
+               "refusing input that the output overwrites")>]
+    // The output's last byte is the input's first.
+    [<TestCase("Store(s); s->NextIn = input + 21; s->NextOut = input; s->AvailOut = 24; return Deflate(s, 4);",
+               "refusing input that the output overwrites")>]
+    // The output's last byte is the stream's first.
+    [<TestCase("Store(s); byte* p = (byte*)NativeMemory.Alloc(88); Stream* t = (Stream*)(p + 24); *t = *s; t->AvailIn = 20; t->NextOut = p; return Deflate(t, 4);",
+               "refusing output that overwrites the stream")>]
+    // `AvailIn` promises more input than there is, and zlib would read it all.
+    [<TestCase("Store(s); s->NextIn = (byte*)NativeMemory.Alloc(4); s->AvailIn = 5; return Deflate(s, 0);",
+               "the call would read 5 bytes")>]
+    [<TestCase("Store(s); s->NextOut = (byte*)NativeMemory.Alloc(21); return Deflate(s, 4);",
+               "the call would write 22 bytes")>]
+    // Each function on a stream of the other kind.
+    [<TestCase("return Deflate(s, 4);", "refusing a stream that decompresses")>]
+    [<TestCase("return DeflateEnd(s);", "refusing a stream that decompresses")>]
+    [<TestCase("Store(s); return Inflate(s, 0);", "refusing a stream that compresses")>]
+    [<TestCase("Store(s); return Reset(s, 15);", "refusing a stream that compresses")>]
+    [<TestCase("Store(s); return End(s);", "refusing a stream that compresses")>]
+    // Levels and strategies that search for matches.
+    [<TestCase("return DeflateInit(s, -1, 8, -15, 8, 0);", "zlib's compressor at level 6 with strategy 0")>]
+    [<TestCase("return DeflateInit(s, 1, 8, 15, 8, 4);", "zlib's compressor at level 1 with strategy 4")>]
     let ``a call is refused`` (body : string, expected : string) : unit =
         let exc =
             Assert.Throws<GuestFailureException> (fun () -> run body |> ignore<RunEnd>)
@@ -136,6 +190,18 @@ public static unsafe class Program
         | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode |> shouldEqual 0
         | other -> failwith $"expected a normal exit, got %O{other}"
 
+    /// The tenth byte of a gzip header is the operating system that the compressor was built for: *measured* as 3 from a
+    /// build of zlib-ng 2.2.5 on Linux, and 19 on macOS.
+    [<Test>]
+    let ``a gzip header names the emulated operating system`` () : unit =
+        let body =
+            "return DeflateInit(s, 0, 8, 31, 8, 0) == 0 && Deflate(s, 4) == 1 ? output[9] : 0;"
+
+        for platform, expected in [ SimulatedUnixPlatform.linuxX64, 3 ; SimulatedUnixPlatform.macOsArm64, 19 ] do
+            match runOn platform body |> ExpectRun.ended with
+            | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode |> shouldEqual expected
+            | other -> failwith $"expected a normal exit, got %O{other}"
+
     /// The refusal of an overlap must let through ranges that only touch. Each call reads all 17 bytes of input, and
     /// fills an output buffer of 24.
     [<TestCase("s->NextOut = input + 17; s->AvailOut = 24; return Inflate(s, 0) == 1 && input[17] == 'h' ? 0 : 2;")>]
@@ -143,6 +209,8 @@ public static unsafe class Program
     // The same of the stream, which is after the output and then before it.
     [<TestCase("byte* p = (byte*)NativeMemory.Alloc(64); Stream* t = (Stream*)(p + 24); *t = *s; t->NextOut = p; t->AvailOut = 24; return Inflate(t, 0) == 1 && p[23] == '\\n' && t->AvailOut == 0 ? 0 : 2;")>]
     [<TestCase("byte* p = (byte*)NativeMemory.Alloc(64); Stream* t = (Stream*)p; *t = *s; t->NextOut = p + 40; t->AvailOut = 24; return Inflate(t, 0) == 1 && p[40] == 'h' && t->AvailOut == 0 ? 0 : 2;")>]
+    [<TestCase("Store(s); s->NextOut = input + 17; return Deflate(s, 4) == 1 && s->AvailOut == 42 ? 0 : 2;")>]
+    [<TestCase("Store(s); s->AvailIn = 10; s->NextIn = input + 15; s->NextOut = input; s->AvailOut = 24; return Deflate(s, 4) == 1 && s->NextOut == input + 15 ? 0 : 2;")>]
     let ``output beside the input or the stream is not refused`` (body : string) : unit =
         match run body |> ExpectRun.ended with
         | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode |> shouldEqual 0

@@ -1,7 +1,6 @@
 # Implement the compression primitives behind System.IO.Compression
 
-Status: stages 1, 2, 3 and 6 done, and the first part of 7. Decision A, under "Decisions for Patrick", is open, and stage 4 waits
-for it.
+Status: stages 1, 2, 3, 6 and 7 done, and the first part of 4.
 
 Written 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
 pins (v10.0.15 and v11.0.0). Neither the shim's C nor the vendored libraries are in the pinned sparse checkout, so they
@@ -37,9 +36,14 @@ All of it is one library, `libSystem.IO.Compression.Native`, whose exports are l
   whose managed assemblies the guests run on.
 * **The emulated platform, in one place (read).** The gzip header that `deflate` writes names the operating system: 19
   on Darwin and 3 on Linux (`OS_CODE` in zlib-ng's `zutil.h`).
-* **The CPU, for speed and not for answers, as far as read.** zlib-ng picks vectorised versions of its checksums, match
-  search and copying at run time (`functable.c`), each of which is meant to compute what its generic version does. This
-  is not measured for `deflate`; stage 4 must measure it, by comparing with the host on both x64 (CI) and Arm.
+* **The CPU, for speed and not for answers.** zlib-ng picks vectorised versions of its checksums, match
+  search and copying at run time (`functable.c`), each of which is meant to compute what its generic version does.
+  *Measured* for `deflate`: over 6,000 random streams, of every level, strategy, window size and `memLevel`, in random calls with
+  random flushes, five builds of the vendored C gave the same bytes, return codes and counts: on x64, a machine with AVX-512, one
+  build with all vector code, one with nothing past SSE4.2, and one with none; and on Arm, one with NEON and one with none.
+* **The operating system, in one byte.** The header of a gzip stream says which system the library was built for: 19 on
+  Apple's, 3 on other Unixes (`OS_CODE` in `zutil.h`). *Measured*: with that byte made equal, the builds above for Linux and for
+  macOS agree on everything. PawPrint takes it from the emulated kernel's flavour.
 * **CPU-dependent bytes in the unused part of an output buffer (read).** `inflate_fast` copies matches in chunks as wide
   as the CPU's vectors, and may write past the end of its output while staying inside `availOut`. The guest can see
   those bytes in the rest of its array. The API does not specify them.
@@ -78,6 +82,18 @@ A `z_stream`, a Brotli decoder and the rest are allocated by the shim, and the g
 2. **A transcription of zlib-ng's two loops and lookup tables.** Closer to the C, but the second loop exists only for
    speed.
 
+### How the compressor is written
+
+1. **Follow zlib-ng's buffers and its order of work (chosen).** How much input a call consumes depends on the room in zlib-ng's
+   window, and whether a block may be stored depends on whether its start is still there. So `Deflate.fs` has the same window,
+   which moves at the same moments, and the same limits on a block and on the output held back.
+2. **Buffer the input, and compress it all at the end.** The bytes would be right for a stream that is never flushed, but no call's
+   counts would be.
+
+Between calls the state is an immutable value, and a call copies the window (64 KiB, by default) into an array of its own.
+Sharing what did not change between two states would save memory where a run keeps many of them. It would make every access to the
+window slower and more complicated, and nothing has needed it.
+
 ### How the Zstandard decoder is written
 
 *Read*: the C has more than one decoder for most things, and picks by the sizes involved and by the CPU. On valid data they agree.
@@ -110,16 +126,11 @@ know where two dictionaries are, nor whether one of no bytes has an address at a
 
 ### A. Where the large encoders live
 
-CRC-32, `inflate` and the Brotli decoder are small enough that there is no question: F# in this repository, tested
-against the host. The encoders are not. zlib-ng's compressor is about 4,000 lines of C, and Zstandard's about 23,000
-before its dictionary trainer.
-
-1. **F# in this repository, in modules that use nothing of PawPrint's (recommended to begin with).** Changes to an
-   encoder and to its handler land together while its interface is still moving.
-2. **A package of our own from the start**, as `WoofWare.CorrectlyRoundedMath` is for `System.Math`. Usable by others,
-   at the cost of a release for each change. Option 1 can become this mechanically.
-3. **An existing managed port.** Rejected unless one reproduces the vendored version's bytes: a port of classic zlib
-   does not, because zlib-ng's match search, hashing and levels differ from it.
+Decided on 2026-12-24: F# in this repository, in modules that use nothing of PawPrint's. zlib-ng's compressor is about 4,000 lines
+of C. Changes to it and to its handler land together while its interface is still moving, and it can become a package of its own, as
+`WoofWare.CorrectlyRoundedMath` is for `System.Math`, mechanically. The other options were such a package from the start, at the cost
+of a release for each change, and an existing managed port. No port of classic zlib gives the vendored version's bytes, because
+zlib-ng's match search, hashing and levels differ from it.
 
 ### B. Whether to do the Brotli and Zstandard encoders at all
 
@@ -137,9 +148,12 @@ One PR each, unless a stage says otherwise.
    the output buffer alone.
 3. **Widen the pinned checkout** (done) to the shim and to `src/native/external`'s compression libraries, so that the stages
    below are written and reviewed against the pinned source.
-4. **`deflate`**, as a stack: the block writer and Huffman trees with level 0 and the Huffman-only, run-length and fixed
-   strategies; then levels 1 and 2; then 3 to 6, which hold the default; then 7 to 9. A level not yet implemented is
-   refused by name. Needs decision A.
+4. **`deflate`**, one PR for each part. A level not yet implemented is refused by name, when the stream is initialised.
+   1. The block writer and Huffman codes, with level 0 and the Huffman-only and run-length strategies (done).
+   2. Levels 1 and 2, which bring the hash table and the match search. *Read*: both look at bytes past the end of the input held,
+      so what the window has there, from earlier input or from never having been written, can affect the output.
+   3. Levels 3 to 6, which hold the default.
+   4. Levels 7 to 9.
 5. **.NET 11's `DeflateReset` and `CompressBound`.**
 6. **The Brotli decoder**, with its 122,784-byte static dictionary. *Read and measured*: the decoder of the devshell's
    1.2.1 differs from the runtime's 1.1.0 in one case, a metablock with only one type of block that has more elements

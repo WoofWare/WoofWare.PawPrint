@@ -51,6 +51,8 @@
     <Compile Include="Adler32.fs" />
     <Compile Include="DeflateFormat.fs" />
     <Compile Include="Inflate.fs" />
+    <Compile Include="DeflateHuffman.fs" />
+    <Compile Include="Deflate.fs" />
     <EmbeddedResource Include="BrotliDictionary.bin" LogicalName="WoofWare.PawPrint.BrotliDictionary.bin" />
     <Compile Include="BrotliDictionary.fs" />
     <Compile Include="BrotliTables.fs" />
