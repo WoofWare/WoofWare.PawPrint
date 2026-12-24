@@ -2128,7 +2128,7 @@ staying the same has a bug that PawPrint does not expose.
 
 ## Error messages of the compression libraries are writable
 
-**CoreCLR**: The `msg` that the inflate natives store in the guest's stream, and what `ZSTD_getErrorName` returns, point to
+**CoreCLR**: The `msg` that the zlib natives store in the guest's stream, and what `ZSTD_getErrorName` returns, point to
 string constants inside the library, in read-only memory. A guest that writes through it dies with SIGBUS on macOS arm64.
 
 **PawPrint**: The message is an ordinary block of the emulated native heap, so the write succeeds, and whatever
