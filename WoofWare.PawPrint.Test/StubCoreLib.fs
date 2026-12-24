@@ -19,7 +19,7 @@ module StubCoreLib =
     /// runtime. So whatever refuses it for its major asked for the major before anything else.
     ///
     /// Assembly binding is by simple name and ignores the referenced version, so a directory
-    /// holding this at the head of `DotnetRuntimeDirs` is where the guest's CoreLib comes from.
+    /// holding this at the head of `Assemblies` is where the guest's CoreLib comes from.
     let write (major : uint16) (dir : string) : string =
         let fileName = "System.Private.CoreLib.dll"
         let metadata = MetadataBuilder ()

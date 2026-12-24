@@ -174,7 +174,7 @@ module IlMachineRuntimeMetadata =
         let typeSystem, result =
             TypeSystemState.lookupTypeDefn
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 activeAssy
@@ -192,13 +192,7 @@ module IlMachineRuntimeMetadata =
         : IlMachineState * Result<TypeDefn * DumpedAssembly, TypeBindingFailure>
         =
         let typeSystem, result =
-            TypeSystemState.lookupTypeRef
-                loggerFactory
-                state.DotnetRuntimeDirs
-                baseClassTypes
-                state.TypeSystem
-                activeAssy
-                ref
+            TypeSystemState.lookupTypeRef loggerFactory state.Assemblies baseClassTypes state.TypeSystem activeAssy ref
 
         state.WithTypeSystem typeSystem, result
 
@@ -214,7 +208,7 @@ module IlMachineRuntimeMetadata =
         let typeSystem, result =
             TypeSystemState.resolveBaseTypeInfo
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 currentAssembly
@@ -233,7 +227,7 @@ module IlMachineRuntimeMetadata =
         let typeSystem, result =
             TypeSystemState.resolveBaseConcreteType
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 concreteType
@@ -1366,7 +1360,7 @@ module IlMachineRuntimeMetadata =
         let typeSystem, result =
             TypeSystemState.resolveTypeMetadataToken
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 activeAssy
@@ -1391,7 +1385,7 @@ module IlMachineRuntimeMetadata =
         : IlMachineState * bool
         =
         let typeSystem, result =
-            TypeSystemState.isEnumValueType loggerFactory state.DotnetRuntimeDirs baseClassTypes state.TypeSystem handle
+            TypeSystemState.isEnumValueType loggerFactory state.Assemblies baseClassTypes state.TypeSystem handle
 
         state.WithTypeSystem typeSystem, BindingStop.bound result
 
@@ -1403,12 +1397,7 @@ module IlMachineRuntimeMetadata =
         (handle : ConcreteTypeHandle)
         : (IlMachineState * ConcreteTypeHandle) option
         =
-        TypeSystemState.enumUnderlyingHandle
-            loggerFactory
-            state.DotnetRuntimeDirs
-            baseClassTypes
-            state.TypeSystem
-            handle
+        TypeSystemState.enumUnderlyingHandle loggerFactory state.Assemblies baseClassTypes state.TypeSystem handle
         |> Option.map (fun (typeSystem, result) -> state.WithTypeSystem typeSystem, result)
 
     /// CoreCLR `MethodTable::GetPrimitiveCorElementType`, restricted to the question `unbox` asks
@@ -1724,7 +1713,7 @@ module IlMachineRuntimeMetadata =
             TypeAssignability.isConcreteTypeAssignableToVisiting
                 visited
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 objType
@@ -1744,7 +1733,7 @@ module IlMachineRuntimeMetadata =
         let typeSystem, result =
             TypeAssignability.isConcreteTypeAssignableTo
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 objType
@@ -2467,7 +2456,7 @@ module IlMachineRuntimeMetadata =
                         let typeSystem, flag =
                             ConcreteInterfaceDispatch.closedMayHaveOpenInterfacesInInterfaceMap
                                 loggerFactory
-                                state.DotnetRuntimeDirs
+                                state.Assemblies
                                 baseClassTypes
                                 "isRuntimeTypeHandleTargetAssignableTo"
                                 state.TypeSystem

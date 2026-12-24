@@ -55,7 +55,7 @@ type ConstraintVerdict =
 /// is the caller's to decide.
 ///
 /// Whatever loads an assembly or registers a concrete type on the way returns the state it leaves
-/// behind; `dotnetRuntimeDirs` is where the loader looks for an assembly not yet loaded.
+/// behind; `trustedAssemblies` is where the loader looks for an assembly not yet loaded.
 [<RequireQualifiedAccess>]
 module ConstraintSatisfaction =
 
@@ -157,7 +157,7 @@ module ConstraintSatisfaction =
     /// </remarks>
     let satisfiesClosed
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (declaringAssembly : string)
@@ -222,7 +222,7 @@ module ConstraintSatisfaction =
                 match
                     TypeSystemState.concretizeType
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         state
                         declaringAssembly
@@ -238,7 +238,7 @@ module ConstraintSatisfaction =
                 match
                     TypeAssignability.isConcreteTypeAssignableTo
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         state
                         argument
@@ -298,7 +298,7 @@ module ConstraintSatisfaction =
     /// </remarks>
     let classConstraints
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (instantiation : ConcreteTypeHandle)
@@ -316,7 +316,7 @@ module ConstraintSatisfaction =
         match
             satisfiesClosed
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 state
                 typeInfo.AssemblyFullName

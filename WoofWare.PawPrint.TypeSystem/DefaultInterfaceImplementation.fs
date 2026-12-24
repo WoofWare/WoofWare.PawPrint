@@ -9,7 +9,7 @@ open Microsoft.Extensions.Logging
 /// itself, and on any other interface only one a MethodImpl names the method for.
 ///
 /// Whatever loads an assembly or registers a concrete type on the way returns the state it leaves
-/// behind; `dotnetRuntimeDirs` is where the loader looks for an assembly not yet loaded.
+/// behind; `trustedAssemblies` is where the loader looks for an assembly not yet loaded.
 [<RequireQualifiedAccess>]
 module internal DefaultInterfaceImplementation =
 
@@ -109,7 +109,7 @@ module internal DefaultInterfaceImplementation =
     /// search reaches that does not bind is the failure.
     let internal implementationOnType
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (level : ConcreteTypeHandle)
         (method : SlotIdentity)
@@ -142,7 +142,7 @@ module internal DefaultInterfaceImplementation =
             match
                 ConcreteInterfaceDispatch.interfaceMethodImplDeclaration
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     operation
                     statics
@@ -160,7 +160,7 @@ module internal DefaultInterfaceImplementation =
                 | state, Ok true ->
                     ConcreteMethodTable.methodImplBody
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         operation
                         state
@@ -258,7 +258,7 @@ module internal DefaultInterfaceImplementation =
                 match
                     ConcreteMethodTable.slotTableOfDefinition
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         operation
                         state
@@ -284,14 +284,14 @@ module internal DefaultInterfaceImplementation =
     /// Whether `from` casts to `target`, which for two interfaces is identity or variance.
     let internal castsTo
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (target : ConcreteTypeHandle)
         (state : TypeSystemState)
         (from : ConcreteTypeHandle)
         : TypeSystemState * Result<bool, TypeBindingFailure>
         =
-        TypeAssignability.isConcreteTypeAssignableTo loggerFactory dotnetRuntimeDirs baseClassTypes state from target
+        TypeAssignability.isConcreteTypeAssignableTo loggerFactory trustedAssemblies baseClassTypes state from target
 
     /// What the interface `candidate` supplies for `method` of the instantiation `target`, if it
     /// supplies anything (`TryGetCandidateImplementation`): on `target` itself, the method's own body;
@@ -299,7 +299,7 @@ module internal DefaultInterfaceImplementation =
     /// instantiation's; on a more specific interface, a MethodImpl of its own naming the method.
     let private candidateOn
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (allowVariance : bool)
         (target : ConcreteTypeHandle)
@@ -322,7 +322,7 @@ module internal DefaultInterfaceImplementation =
             state, Ok (own ())
         else
 
-        match castsTo loggerFactory dotnetRuntimeDirs baseClassTypes target state candidate with
+        match castsTo loggerFactory trustedAssemblies baseClassTypes target state candidate with
         | state, Error failure -> state, Error failure
         | state, Ok false -> state, Ok None
         | state, Ok true ->
@@ -339,14 +339,14 @@ module internal DefaultInterfaceImplementation =
             if declaredOn = target then
                 state, Ok true
             elif allowVariance && sameDefinition state declaredOn target then
-                castsTo loggerFactory dotnetRuntimeDirs baseClassTypes target state declaredOn
+                castsTo loggerFactory trustedAssemblies baseClassTypes target state declaredOn
             else
                 state, Ok false
 
         let state, body =
             implementationOnType
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 candidate
                 (method.DeclaringAssemblyFullName, method.IdentityKey)
@@ -370,7 +370,7 @@ module internal DefaultInterfaceImplementation =
     /// candidate a more specific one displaced.
     let private insertCandidate
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (allowVariance : bool)
         (current : Candidate)
@@ -401,7 +401,7 @@ module internal DefaultInterfaceImplementation =
                 else
 
                 match
-                    castsTo loggerFactory dotnetRuntimeDirs baseClassTypes existing.Interface state current.Interface
+                    castsTo loggerFactory trustedAssemblies baseClassTypes existing.Interface state current.Interface
                 with
                 | state, Error failure -> state, Error failure
                 | state, Ok true ->
@@ -411,7 +411,7 @@ module internal DefaultInterfaceImplementation =
                 | state, Ok false ->
 
                 match
-                    castsTo loggerFactory dotnetRuntimeDirs baseClassTypes current.Interface state existing.Interface
+                    castsTo loggerFactory trustedAssemblies baseClassTypes current.Interface state existing.Interface
                 with
                 | state, Error failure -> state, Error failure
                 | state, Ok true ->
@@ -440,7 +440,7 @@ module internal DefaultInterfaceImplementation =
     /// A type the search reaches that does not bind is the failure.
     let internal search
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (allowVariance : bool)
         (receiver : ConcreteTypeHandle)
@@ -455,11 +455,11 @@ module internal DefaultInterfaceImplementation =
             (on : ConcreteTypeHandle)
             : TypeSystemState * Result<Candidate option list, TypeBindingFailure>
             =
-            match candidateOn loggerFactory dotnetRuntimeDirs baseClassTypes allowVariance target method on state with
+            match candidateOn loggerFactory trustedAssemblies baseClassTypes allowVariance target method on state with
             | state, Error failure -> state, Error failure
             | state, Ok None -> state, Ok candidates
             | state, Ok (Some current) ->
-                insertCandidate loggerFactory dotnetRuntimeDirs baseClassTypes allowVariance current state candidates
+                insertCandidate loggerFactory trustedAssemblies baseClassTypes allowVariance current state candidates
 
         // The receiver itself, when it is an interface.
         let state, candidates =
@@ -482,7 +482,7 @@ module internal DefaultInterfaceImplementation =
                 match
                     ConcreteInterfaceDispatch.interfaceMapOf
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         operation
                         state
@@ -498,7 +498,7 @@ module internal DefaultInterfaceImplementation =
             | Ok candidates ->
 
             match
-                TypeSystemState.resolveBaseConcreteType loggerFactory dotnetRuntimeDirs baseClassTypes state level
+                TypeSystemState.resolveBaseConcreteType loggerFactory trustedAssemblies baseClassTypes state level
             with
             | state, Error failure -> state, Error failure
             | state, Ok None -> state, Ok candidates

@@ -310,7 +310,7 @@ module SignatureComparison =
     /// `ref int` — which differ only by a `modreq(InAttribute)` — are different signatures.
     let rec compareSignatureTypes
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (assemblies : LoadedAssemblies)
         (leftAssembly : DumpedAssembly)
@@ -320,7 +320,7 @@ module SignatureComparison =
         : LoadedAssemblies * Result<bool, TypeBindingFailure>
         =
         let recurse assemblies l r =
-            compareSignatureTypes loggerFactory dotnetRuntimeDirs operation assemblies leftAssembly l rightAssembly r
+            compareSignatureTypes loggerFactory trustedAssemblies operation assemblies leftAssembly l rightAssembly r
 
         // `first`, and if it finds them equal, `next`.
         let andThen
@@ -430,7 +430,7 @@ module SignatureComparison =
                 let operation = Operation.Described operation
 
                 compareNominal
-                    (TypeResolution.directoryLoader loggerFactory dotnetRuntimeDirs)
+                    (TypeResolution.directoryLoader loggerFactory trustedAssemblies)
                     operation
                     0
                     assemblies
@@ -443,7 +443,7 @@ module SignatureComparison =
     /// return type and each parameter in order.
     let compareDecodedSignatures
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (assemblies : LoadedAssemblies)
         (leftAssembly : DumpedAssembly)
@@ -478,7 +478,7 @@ module SignatureComparison =
         else
 
         let compare assemblies l r =
-            compareSignatureTypes loggerFactory dotnetRuntimeDirs operation assemblies leftAssembly l rightAssembly r
+            compareSignatureTypes loggerFactory trustedAssemblies operation assemblies leftAssembly l rightAssembly r
 
         // The return type first, then each parameter, as `MetaSig::CompareMethodSigs` walks them.
         allEqual
@@ -495,7 +495,7 @@ module SignatureComparison =
     /// shape each declare a property of their own local type.
     let signaturesAreEqual
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (assemblies : LoadedAssemblies)
         (leftAssembly : DumpedAssembly)
@@ -514,7 +514,7 @@ module SignatureComparison =
         else
             compareDecodedSignatures
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 operation
                 assemblies
                 leftAssembly

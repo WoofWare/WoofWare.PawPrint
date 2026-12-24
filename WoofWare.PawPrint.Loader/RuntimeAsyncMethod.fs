@@ -71,7 +71,7 @@ module RuntimeAsyncMethod =
     /// is CoreLib, and a TypeRef when it binds to a definition there.
     let private definedInCoreLib
         (loggerFactory : ILoggerFactory)
-        (runtimeDirs : AssemblySource)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (coreLib : DumpedAssembly)
         (declaringAssembly : DumpedAssembly)
         (token : TypeDefn)
@@ -100,7 +100,7 @@ module RuntimeAsyncMethod =
     /// and binds a TypeRef only when its name matches, which may load the assembly it names.
     let classifyReturn
         (loggerFactory : ILoggerFactory)
-        (runtimeDirs : AssemblySource)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (coreLib : DumpedAssembly)
         (declaringAssembly : DumpedAssembly)
         (returnType : MethodReturnType<TypeDefn>)
@@ -167,7 +167,7 @@ module RuntimeAsyncMethod =
     /// promise type, which reflection does not see; `hasAsyncCallingConvention` answers for either.
     let isAsyncCall
         (loggerFactory : ILoggerFactory)
-        (runtimeDirs : AssemblySource)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (coreLib : DumpedAssembly)
         (declaringAssembly : DumpedAssembly)
         (method : MetadataMethodFacts)
@@ -199,7 +199,7 @@ module RuntimeAsyncMethod =
     /// methodtablebuilder.cpp). A TypeRef is bound only when its name matches.
     let private isDelegate
         (loggerFactory : ILoggerFactory)
-        (runtimeDirs : AssemblySource)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (coreLib : DumpedAssembly)
         (declaringAssembly : DumpedAssembly)
         (typeDef : WoofWare.PawPrint.TypeInfo<GenericParamFromMetadata, TypeDefn>)
@@ -295,7 +295,7 @@ module RuntimeAsyncMethod =
     /// </remarks>
     let asyncVariantOf
         (loggerFactory : ILoggerFactory)
-        (runtimeDirs : AssemblySource)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (coreLib : DumpedAssembly)
         (declaringAssembly : DumpedAssembly)
         (method : MethodInfo<'typeGenerics, 'methodGenerics, TypeDefn>)
@@ -389,7 +389,7 @@ module RuntimeAsyncMethod =
     /// </remarks>
     let hasAsyncCallingConvention
         (loggerFactory : ILoggerFactory)
-        (runtimeDirs : AssemblySource)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (coreLib : DumpedAssembly)
         (declaringAssembly : DumpedAssembly)
         (method : MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars>)

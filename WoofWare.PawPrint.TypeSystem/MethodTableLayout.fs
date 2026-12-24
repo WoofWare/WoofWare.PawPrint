@@ -18,7 +18,7 @@ module MethodTableLayout =
 
     let private signaturesEquivalent
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (skipReturnType : bool)
         (caller : TypeConcretization.SignatureComparand)
@@ -28,7 +28,7 @@ module MethodTableLayout =
         let equivalent, ctx =
             TypeConcretization.signaturesEquivalent
                 ctx
-                (TypeResolution.directoryLoader loggerFactory dotnetRuntimeDirs)
+                (TypeResolution.directoryLoader loggerFactory trustedAssemblies)
                 skipReturnType
                 caller
                 callee
@@ -37,7 +37,7 @@ module MethodTableLayout =
 
     let private methodConstraintsMatch
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (impl : TypeConcretization.ConstraintComparand)
         (decl : TypeConcretization.ConstraintComparand)
@@ -46,7 +46,7 @@ module MethodTableLayout =
         let matches, ctx =
             TypeConcretization.methodConstraintsMatch
                 ctx
-                (TypeResolution.directoryLoader loggerFactory dotnetRuntimeDirs)
+                (TypeResolution.directoryLoader loggerFactory trustedAssemblies)
                 impl
                 decl
 
@@ -56,7 +56,7 @@ module MethodTableLayout =
     /// whether or not it succeeds.
     let private resolveTypeFromRef
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (referencedInAssembly : DumpedAssembly)
         (target : TypeRef)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
@@ -65,7 +65,7 @@ module MethodTableLayout =
         let assemblies, resolved =
             TypeResolution.resolveTypeFromRef
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 referencedInAssembly
                 target
                 ImmutableArray.Empty
@@ -94,7 +94,7 @@ module MethodTableLayout =
     /// A type either signature names that does not bind is the failure.
     let internal candidateFillsSlot
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (candidate : VtableSlot)
         (slot : VtableSlot)
@@ -118,7 +118,7 @@ module MethodTableLayout =
                 DeclaringTypeGenerics = slot.DeclaredBy.Substitution
             }
 
-        signaturesEquivalent loggerFactory dotnetRuntimeDirs ctx false (comparand candidate) (comparand slot)
+        signaturesEquivalent loggerFactory trustedAssemblies ctx false (comparand candidate) (comparand slot)
 
     /// One side of the constraint comparison CoreCLR runs once it has chosen which parent slot a
     /// generic override fills.
@@ -302,7 +302,7 @@ module MethodTableLayout =
     /// failure.
     let internal nominalIdentityOfSpelling
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (assembly : DumpedAssembly)
@@ -311,7 +311,7 @@ module MethodTableLayout =
         =
         match ty with
         | TypeDefn.FromDefinition (identity, _) -> ctx, Ok identity
-        | TypeDefn.FromReference (typeRef, _) -> resolveTypeFromRef loggerFactory dotnetRuntimeDirs assembly typeRef ctx
+        | TypeDefn.FromReference (typeRef, _) -> resolveTypeFromRef loggerFactory trustedAssemblies assembly typeRef ctx
         | TypeDefn.PrimitiveType PrimitiveType.Object ->
             // A TypeSpec may spell System.Object as a bare `ELEMENT_TYPE_OBJECT`, which names the same
             // type as the nominal form; CoreCLR resolves the two alike (`CompareElementTypeToToken`,
@@ -329,7 +329,7 @@ module MethodTableLayout =
     /// CoreCLR refuses to load the owner (`IDS_CLASSLOAD_MI_ILLEGAL_BODY`).
     let internal methodImplBody
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (owner : SlotOwner)
@@ -373,14 +373,14 @@ module MethodTableLayout =
                 | MetadataToken.TypeDefinition parent ->
                     ctx, Ok (ResolvedTypeIdentity.ofDefinitionInAssembly assembly.DefinitionFullName parent)
                 | MetadataToken.TypeReference parent ->
-                    resolveTypeFromRef loggerFactory dotnetRuntimeDirs assembly assembly.TypeRefs.[parent] ctx
+                    resolveTypeFromRef loggerFactory trustedAssemblies assembly assembly.TypeRefs.[parent] ctx
                 | MetadataToken.TypeSpecification parent ->
                     let spelling =
                         match assembly.TypeSpecs.[parent].Signature with
                         | TypeDefn.GenericInstantiation (generic, _) -> generic
                         | nominal -> nominal
 
-                    nominalIdentityOfSpelling loggerFactory dotnetRuntimeDirs operation ctx assembly spelling
+                    nominalIdentityOfSpelling loggerFactory trustedAssemblies operation ctx assembly spelling
                 | _ -> refuse ctx "whose parent is not a type"
 
             match parentIdentity with
@@ -471,7 +471,7 @@ module MethodTableLayout =
     /// the failure.
     let internal baseOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (owner : SlotOwner)
@@ -504,7 +504,7 @@ module MethodTableLayout =
                     ImmutableArray.Empty
                 )
             | BaseTypeInfo.TypeRef handle ->
-                resolveTypeFromRef loggerFactory dotnetRuntimeDirs assembly assembly.TypeRefs.[handle] ctx
+                resolveTypeFromRef loggerFactory trustedAssemblies assembly assembly.TypeRefs.[handle] ctx
                 |> fun (ctx, identity) -> ctx, identity |> Result.map (fun identity -> identity, ImmutableArray.Empty)
             | BaseTypeInfo.TypeSpec handle ->
                 // A TypeSpec blob may begin with custom modifiers, which CoreCLR passes over when it
@@ -519,7 +519,7 @@ module MethodTableLayout =
                 | TypeDefn.FromDefinition _
                 | TypeDefn.FromReference _
                 | TypeDefn.PrimitiveType PrimitiveType.Object ->
-                    nominalIdentityOfSpelling loggerFactory dotnetRuntimeDirs operation ctx assembly generic
+                    nominalIdentityOfSpelling loggerFactory trustedAssemblies operation ctx assembly generic
                     |> fun (ctx, identity) -> ctx, identity |> Result.map (fun identity -> identity, arguments)
                 | other ->
                     // Malformed metadata can spell an extends clause that names no class at all (an
@@ -637,7 +637,7 @@ module MethodTableLayout =
     /// shares this answer.
     let rec internal placeVirtualMethodsOfDefinitionOwner
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (owner : SlotOwner)
@@ -645,7 +645,7 @@ module MethodTableLayout =
         =
         let _, typeInfo = definitionMetadata operation ctx.LoadedAssemblies owner.Identity
 
-        match baseOfDefinition loggerFactory dotnetRuntimeDirs operation ctx owner typeInfo with
+        match baseOfDefinition loggerFactory trustedAssemblies operation ctx owner typeInfo with
         | ctx, Error failure -> ctx, Error failure
         | ctx, Ok baseType ->
 
@@ -660,7 +660,7 @@ module MethodTableLayout =
                 // type's arguments make two of its distinct declarations coincide.
                 match
                     ownerOfDefinition operation ctx.LoadedAssemblies baseIdentity
-                    |> placeVirtualMethodsOfDefinitionOwner loggerFactory dotnetRuntimeDirs operation ctx
+                    |> placeVirtualMethodsOfDefinitionOwner loggerFactory trustedAssemblies operation ctx
                 with
                 | ctx, Error failure -> ctx, Error failure
                 | ctx, Ok parent ->
@@ -785,7 +785,7 @@ module MethodTableLayout =
                     ([], List.indexed slots)
                     ||> StateResult.fold
                             (fun ctx acc (i, slot) ->
-                                candidateFillsSlot loggerFactory dotnetRuntimeDirs ctx candidate slot
+                                candidateFillsSlot loggerFactory trustedAssemblies ctx candidate slot
                                 |> fun (ctx, fills) ->
                                     ctx, fills |> Result.map (fun fills -> if fills then i :: acc else acc)
                             )
@@ -866,7 +866,7 @@ module MethodTableLayout =
                     else
                         methodConstraintsMatch
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             ctx
                             (constraintComparand candidate)
                             (constraintComparand occupant)
@@ -938,14 +938,14 @@ module MethodTableLayout =
     /// it shares.
     let vtableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
         : TypeConcretization.ConcretizationContext<DumpedAssembly> * Result<VtableSlot list, TypeBindingFailure>
         =
         ownerOfDefinition operation ctx.LoadedAssemblies identity
-        |> placeVirtualMethodsOfDefinitionOwner loggerFactory dotnetRuntimeDirs operation ctx
+        |> placeVirtualMethodsOfDefinitionOwner loggerFactory trustedAssemblies operation ctx
         |> fun (ctx, placed) -> ctx, placed |> Result.map _.Vtable
 
     /// One entry of a type's *content* table: the method a call through this slot actually runs,
@@ -1023,7 +1023,7 @@ module MethodTableLayout =
     /// undetected.
     let private declarationSlot
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (table : PlacedVtable)
@@ -1066,7 +1066,7 @@ module MethodTableLayout =
                 | MetadataToken.TypeDefinition handle ->
                     ctx, Ok (Some (ResolvedTypeIdentity.ofDefinitionInAssembly assembly.DefinitionFullName handle))
                 | MetadataToken.TypeReference handle ->
-                    resolveTypeFromRef loggerFactory dotnetRuntimeDirs assembly assembly.TypeRefs.[handle] ctx
+                    resolveTypeFromRef loggerFactory trustedAssemblies assembly assembly.TypeRefs.[handle] ctx
                     |> fun (ctx, identity) -> ctx, identity |> Result.map Some
                 | MetadataToken.TypeSpecification handle ->
                     // Only the generic type is wanted, not its arguments: the instantiation is not
@@ -1076,7 +1076,7 @@ module MethodTableLayout =
                         | TypeDefn.GenericInstantiation (generic, _) -> generic
                         | nominal -> nominal
 
-                    nominalIdentityOfSpelling loggerFactory dotnetRuntimeDirs operation ctx assembly spelling
+                    nominalIdentityOfSpelling loggerFactory trustedAssemblies operation ctx assembly spelling
                     |> fun (ctx, identity) -> ctx, identity |> Result.map Some
                 | _ ->
                     // A MemberRef parent may also be a ModuleRef or a MethodDef (the vararg case),
@@ -1199,7 +1199,7 @@ module MethodTableLayout =
 
                             signaturesEquivalent
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 ctx
                                 false
                                 declarationComparand
@@ -1266,7 +1266,7 @@ module MethodTableLayout =
                             else
                                 signaturesEquivalent
                                     loggerFactory
-                                    dotnetRuntimeDirs
+                                    trustedAssemblies
                                     ctx
                                     false
                                     declarationComparand
@@ -1366,7 +1366,7 @@ module MethodTableLayout =
     /// are slots, so the cap below cannot fire on metadata that converges at all.
     let private contentAfterBuildMethodTable
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (table : PlacedVtable)
@@ -1426,7 +1426,7 @@ module MethodTableLayout =
               Result<SlotContent list * Map<int, SlotIdentity>, TypeBindingFailure>
             =
             let ctx, declared =
-                declarationSlot loggerFactory dotnetRuntimeDirs operation ctx table assembly impl.Declaration
+                declarationSlot loggerFactory trustedAssemblies operation ctx table assembly impl.Declaration
 
             match declared with
             | Error failure -> ctx, Error failure
@@ -1434,7 +1434,7 @@ module MethodTableLayout =
             | Ok (DeclarationTarget.Names (declaration, declaredSlot)) ->
 
             let ctx, bodyMethod =
-                methodImplBody loggerFactory dotnetRuntimeDirs operation ctx table.Owner typeInfo assembly impl.Body
+                methodImplBody loggerFactory trustedAssemblies operation ctx table.Owner typeInfo assembly impl.Body
 
             match bodyMethod |> Result.bind (instanceOverrideBody operation table.Owner) with
             | Error failure -> ctx, Error failure
@@ -1480,7 +1480,7 @@ module MethodTableLayout =
             match
                 signaturesEquivalent
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     ctx
                     declarationIsOnAnAncestor
                     (comparandOf declaration)
@@ -1499,7 +1499,7 @@ module MethodTableLayout =
                 else
                     methodConstraintsMatch
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         ctx
                         (constraintComparand bodySlot)
                         (constraintComparand declaration)
@@ -1590,7 +1590,7 @@ module MethodTableLayout =
     /// placement here would put the declaration back.
     let rec internal contentOfDefinitionOwner
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (table : PlacedVtable)
@@ -1602,7 +1602,7 @@ module MethodTableLayout =
         let ctx, parentContent =
             match table.Parent with
             | None -> ctx, Ok []
-            | Some parent -> contentOfDefinitionOwner loggerFactory dotnetRuntimeDirs operation ctx parent
+            | Some parent -> contentOfDefinitionOwner loggerFactory trustedAssemblies operation ctx parent
 
         match parentContent with
         | Error failure -> ctx, Error failure
@@ -1613,7 +1613,7 @@ module MethodTableLayout =
         // content, and what it is used for -- naming a method and, in stage 3, concretising it against
         // the receiver's chain -- reads the substitution off the occupant rather than off the slot, so
         // rebasing the parent's content list would rebase the same owners twice.
-        contentAfterBuildMethodTable loggerFactory dotnetRuntimeDirs operation ctx table parentContent typeInfo
+        contentAfterBuildMethodTable loggerFactory trustedAssemblies operation ctx table parentContent typeInfo
 
     /// What each vtable slot of a definition holds, in slot order: the method a `callvirt` through
     /// slot `i` runs, as against `vtableOfDefinition`, which names the declaration that *owns* slot
@@ -1630,7 +1630,7 @@ module MethodTableLayout =
     /// `.override` names the immediately-overridden method rather than skipping a live slot.
     let contentVtableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
@@ -1638,12 +1638,12 @@ module MethodTableLayout =
         =
         match
             ownerOfDefinition operation ctx.LoadedAssemblies identity
-            |> placeVirtualMethodsOfDefinitionOwner loggerFactory dotnetRuntimeDirs operation ctx
+            |> placeVirtualMethodsOfDefinitionOwner loggerFactory trustedAssemblies operation ctx
         with
         | ctx, Error failure -> ctx, Error failure
         | ctx, Ok table ->
 
-        contentOfDefinitionOwner loggerFactory dotnetRuntimeDirs operation ctx table
+        contentOfDefinitionOwner loggerFactory trustedAssemblies operation ctx table
         |> fun (ctx, content) -> ctx, content |> Result.map (List.map (fun entry -> entry.Occupant))
 
     /// The slot each declaration in a definition's chain owns, base-first: `MethodDesc::GetSlot()`
@@ -1655,14 +1655,14 @@ module MethodTableLayout =
     /// MethodImpl naming `A::M` writes means knowing which slot `A.M` owns.
     let placedSlotsOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
         : TypeConcretization.ConcretizationContext<DumpedAssembly> * Result<(VtableSlot * int) list, TypeBindingFailure>
         =
         ownerOfDefinition operation ctx.LoadedAssemblies identity
-        |> placeVirtualMethodsOfDefinitionOwner loggerFactory dotnetRuntimeDirs operation ctx
+        |> placeVirtualMethodsOfDefinitionOwner loggerFactory trustedAssemblies operation ctx
         |> fun (ctx, placed) -> ctx, placed |> Result.map _.Placed
 
     /// The occupants of the region of a type's method table that follows its vtable, in slot order,
@@ -1896,13 +1896,13 @@ module MethodTableLayout =
     /// declaring type a guest names is the definition itself.
     let slotTableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
         : TypeConcretization.ConcretizationContext<DumpedAssembly> * Result<MethodSlotTable, TypeBindingFailure>
         =
-        match vtableOfDefinition loggerFactory dotnetRuntimeDirs operation ctx identity with
+        match vtableOfDefinition loggerFactory trustedAssemblies operation ctx identity with
         | ctx, Error failure -> ctx, Error failure
         | ctx, Ok virtualSlots ->
 
@@ -1950,11 +1950,11 @@ module MethodTableLayout =
     /// instantiation of it inherits: slot layout is a property of the definition.
     let numVirtualsOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
         : TypeConcretization.ConcretizationContext<DumpedAssembly> * Result<int, TypeBindingFailure>
         =
-        vtableOfDefinition loggerFactory dotnetRuntimeDirs operation ctx identity
+        vtableOfDefinition loggerFactory trustedAssemblies operation ctx identity
         |> fun (ctx, slots) -> ctx, slots |> Result.map List.length

@@ -48,7 +48,7 @@ module internal EnumBackingType =
 
     let rec private resolveEnum
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (stripping : Set<ConcreteTypeHandle>)
@@ -113,7 +113,7 @@ module internal EnumBackingType =
                     match
                         TypeSystemState.concretizeType
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             baseClassTypes
                             state
                             concrete.AssemblyFullName
@@ -126,7 +126,7 @@ module internal EnumBackingType =
                         match
                             TypeSystemState.isEnumValueType
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 state
                                 underlying
@@ -138,7 +138,7 @@ module internal EnumBackingType =
                             // turn a VALUETYPE reference to System.Int32 into an I4 field.
                             resolveEnum
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 state
                                 (stripping.Add handle)
@@ -165,17 +165,17 @@ module internal EnumBackingType =
     /// A cycle is refused; a chain beyond 64 enums reports a PawPrint limit rather than a CLR refusal.
     let tryResolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (handle : ConcreteTypeHandle)
         : TypeSystemState * Result<PrimitiveType option, TypeBindingFailure>
         =
-        match TypeSystemState.isEnumValueType loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
+        match TypeSystemState.isEnumValueType loggerFactory trustedAssemblies baseClassTypes state handle with
         | state, Error failure -> state, Error failure
         | state, Ok false -> state, Ok None
         | state, Ok true ->
             let state, result =
-                resolveEnum loggerFactory dotnetRuntimeDirs baseClassTypes state Set.empty handle
+                resolveEnum loggerFactory trustedAssemblies baseClassTypes state Set.empty handle
 
             state, result |> Result.map Some

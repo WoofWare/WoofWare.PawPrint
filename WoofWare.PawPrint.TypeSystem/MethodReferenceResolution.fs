@@ -264,7 +264,7 @@ module MethodReferenceResolution =
     /// </remarks>
     let resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (referencingAssembly : DumpedAssembly)
         (reference : MemberReferenceHandle)
@@ -282,7 +282,7 @@ module MethodReferenceResolution =
         let operation =
             $"resolving the reference to %s{name} from %s{referencingAssembly.DefinitionFullName}"
 
-        let loader = TypeResolution.directoryLoader loggerFactory dotnetRuntimeDirs
+        let loader = TypeResolution.directoryLoader loggerFactory trustedAssemblies
 
         let withAssemblies
             (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
@@ -354,7 +354,7 @@ module MethodReferenceResolution =
             : TypeConcretization.ConcretizationContext<DumpedAssembly> *
               Result<VtableSlot list * VtableSlot list, TypeBindingFailure>
             =
-            MethodTableLayout.slotTableOfDefinition loggerFactory dotnetRuntimeDirs operation ctx searched.Identity
+            MethodTableLayout.slotTableOfDefinition loggerFactory trustedAssemblies operation ctx searched.Identity
             |> fun (ctx, table) ->
                 ctx,
                 table
@@ -430,7 +430,7 @@ module MethodReferenceResolution =
                     }
 
                 match
-                    MethodTableLayout.baseOfDefinition loggerFactory dotnetRuntimeDirs operation ctx owner typeInfo
+                    MethodTableLayout.baseOfDefinition loggerFactory trustedAssemblies operation ctx owner typeInfo
                 with
                 | ctx, Error failure -> ctx, MethodReferenceTarget.Unbound failure
                 | ctx, Ok None -> ctx, MethodReferenceTarget.Missing
@@ -455,7 +455,7 @@ module MethodReferenceResolution =
                 MethodTableLayout.definitionMetadata operation ctx.LoadedAssemblies identity
 
             // Classifying each type on the way walks its base types, so they must all be loaded.
-            match TypeResolution.tryPrimeBaseChain loggerFactory dotnetRuntimeDirs ctx.LoadedAssemblies assembly ty with
+            match TypeResolution.tryPrimeBaseChain loggerFactory trustedAssemblies ctx.LoadedAssemblies assembly ty with
             | assemblies, Some failure ->
                 withAssemblies ctx assemblies, MethodReferenceTarget.Unbound (TypeBindingFailure.ofBaseChain failure)
             | assemblies, None ->
@@ -533,7 +533,7 @@ module MethodReferenceResolution =
         match
             MemberReferenceParent.resolve
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 ctx.BaseTypes
                 ctx.LoadedAssemblies
                 referencingAssembly

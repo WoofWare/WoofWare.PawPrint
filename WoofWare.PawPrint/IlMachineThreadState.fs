@@ -408,7 +408,7 @@ module IlMachineThreadState =
 
     let initial
         (lf : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (native : NativeRuntimeMachine)
         (entryAssembly : DumpedAssembly)
         : IlMachineState
@@ -428,7 +428,7 @@ module IlMachineThreadState =
                         Logger = logger
                         LoggerFactory = lf
                         EntryAssembly = entryAssembly.Name
-                        DotnetRuntimeDirs = dotnetRuntimeDirs
+                        Assemblies = trustedAssemblies
                         HardwareIntrinsics = HardwareIntrinsicsProfile.ScalarOnly
                         Debugger = DebuggerState.Detached
                         CheckCallSiteTargetHits = isDebugBuild

@@ -36,7 +36,7 @@ module MemberReferenceParent =
     /// and instantiations, and reading a primitive or `void` as its CoreLib type.
     let private identityOfSpelling
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -47,7 +47,7 @@ module MemberReferenceParent =
             let assemblies, identity =
                 TypeResolution.tryResolveTypeRefIdentity
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     spellingAssembly
                     typeRef
                     assemblies
@@ -86,7 +86,7 @@ module MemberReferenceParent =
     /// naming it takes.
     let resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (assemblies : LoadedAssemblies)
         (referencingAssembly : DumpedAssembly)
@@ -111,7 +111,7 @@ module MemberReferenceParent =
         // member.
         let loaded (spelling : TypeDefn) (answer : LoadedAssemblies -> LoadedAssemblies * MemberReferenceParent) =
             match
-                TypeLoad.loadMiss loggerFactory dotnetRuntimeDirs baseClassTypes referencingAssembly spelling assemblies
+                TypeLoad.loadMiss loggerFactory trustedAssemblies baseClassTypes referencingAssembly spelling assemblies
             with
             | assemblies, Some miss -> assemblies, unloadable miss
             | assemblies, None -> answer assemblies
@@ -133,7 +133,7 @@ module MemberReferenceParent =
                     let assemblies, identity =
                         TypeResolution.tryResolveTypeRefIdentity
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             referencingAssembly
                             typeRef
                             assemblies
@@ -154,7 +154,7 @@ module MemberReferenceParent =
                 | _ ->
                     identityOfSpelling
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         referencingAssembly
                         spelling

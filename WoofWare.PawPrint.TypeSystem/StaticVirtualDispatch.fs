@@ -39,7 +39,7 @@ type ConstrainedStaticImplementation =
 ///    interface or a compatible instantiation of it is in the type's interface map.
 ///
 /// Whatever loads an assembly or registers a concrete type on the way returns the state it leaves
-/// behind; `dotnetRuntimeDirs` is where the loader looks for an assembly not yet loaded.
+/// behind; `trustedAssemblies` is where the loader looks for an assembly not yet loaded.
 [<RequireQualifiedAccess>]
 module StaticVirtualDispatch =
 
@@ -66,7 +66,7 @@ module StaticVirtualDispatch =
     /// decides (`InterfaceMethodCaller`).
     let private defaultBody
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (caller : InterfaceMethodCaller)
         (allowVariance : bool)
@@ -79,7 +79,7 @@ module StaticVirtualDispatch =
         let state, candidates =
             DefaultInterfaceImplementation.search
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 allowVariance
                 constrained
@@ -107,7 +107,7 @@ module StaticVirtualDispatch =
     /// must be a type with a TypeDef row. A type the search reaches that does not bind is the failure.
     let internal search
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (caller : InterfaceMethodCaller)
         (constrained : ConcreteTypeHandle)
@@ -131,7 +131,7 @@ module StaticVirtualDispatch =
             match
                 DefaultInterfaceImplementation.implementationOnType
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     level
                     slot
@@ -151,7 +151,7 @@ module StaticVirtualDispatch =
                 match
                     ConcreteInterfaceDispatch.interfaceMapOf
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         operation
                         state
@@ -176,7 +176,7 @@ module StaticVirtualDispatch =
                         match
                             DefaultInterfaceImplementation.castsTo
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 target
                                 state
@@ -191,7 +191,7 @@ module StaticVirtualDispatch =
                             match
                                 DefaultInterfaceImplementation.implementationOnType
                                     loggerFactory
-                                    dotnetRuntimeDirs
+                                    trustedAssemblies
                                     baseClassTypes
                                     level
                                     slot
@@ -211,7 +211,7 @@ module StaticVirtualDispatch =
             | Ok None ->
 
             match
-                TypeSystemState.resolveBaseConcreteType loggerFactory dotnetRuntimeDirs baseClassTypes state level
+                TypeSystemState.resolveBaseConcreteType loggerFactory trustedAssemblies baseClassTypes state level
             with
             | state, Error failure -> state, Error failure
             | state, Ok None -> state, Ok None
@@ -231,7 +231,7 @@ module StaticVirtualDispatch =
             match
                 defaultBody
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     caller
                     allowVariance
@@ -292,7 +292,7 @@ module StaticVirtualDispatch =
     /// it.
     let rec resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (constrained : ConcreteTypeHandle)
         (method : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
@@ -305,17 +305,17 @@ module StaticVirtualDispatch =
         match method with
         | MethodInfo.Metadata (_, facts, MethodVariant.AsyncVariant) ->
             match
-                AsyncVariantDispatch.ordinarySibling loggerFactory dotnetRuntimeDirs baseClassTypes method facts state
+                AsyncVariantDispatch.ordinarySibling loggerFactory trustedAssemblies baseClassTypes method facts state
             with
             | state, Error failure -> state, Error failure
             | state, Ok ordinary ->
 
-            match resolve loggerFactory dotnetRuntimeDirs baseClassTypes constrained ordinary state with
+            match resolve loggerFactory trustedAssemblies baseClassTypes constrained ordinary state with
             | state, Error failure -> state, Error failure
             | state, Ok found ->
                 AsyncVariantDispatch.ofSiblingImplementation
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     operation
                     method
@@ -356,7 +356,7 @@ module StaticVirtualDispatch =
         match
             search
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 InterfaceMethodCaller.Call
                 constrained
@@ -417,7 +417,7 @@ module StaticVirtualDispatch =
     /// before it.
     let resolveConstrainedStaticInterfaceMethod
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (opName : string)
         (constrainedTypeHandle : ConcreteTypeHandle)
@@ -453,7 +453,7 @@ module StaticVirtualDispatch =
                 $"%s{opName}: static interface dispatch for non-concrete constrained type %O{constrainedTypeHandle} is not implemented"
 
         let state, implementation =
-            resolve loggerFactory dotnetRuntimeDirs baseClassTypes constrainedTypeHandle concretizedMethod state
+            resolve loggerFactory trustedAssemblies baseClassTypes constrainedTypeHandle concretizedMethod state
 
         match implementation with
         | Error failure -> state, Error failure
@@ -476,7 +476,7 @@ module StaticVirtualDispatch =
             match
                 MethodConcretisation.concretizeMethodWithAllGenerics
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     implementation.TypeGenerics
                     implementation.Definition

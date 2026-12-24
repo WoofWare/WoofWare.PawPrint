@@ -7,7 +7,7 @@ open Microsoft.Extensions.Logging
 /// A method instantiated for execution: its declaring type and its own generic parameters bound to
 /// concrete types, and its signature and locals concretised against them. Whatever loads an
 /// assembly or registers a concrete type on the way returns the state it leaves behind;
-/// `dotnetRuntimeDirs` is where the loader looks for an assembly not yet loaded.
+/// `trustedAssemblies` is where the loader looks for an assembly not yet loaded.
 [<RequireQualifiedAccess>]
 module MethodConcretisation =
 
@@ -18,7 +18,7 @@ module MethodConcretisation =
     /// its own.
     let methodConstraintVerdict
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (method : WoofWare.PawPrint.MethodInfo<'ty, GenericParamFromMetadata, TypeDefn>)
         (typeGenerics : ImmutableArray<ConcreteTypeHandle>)
@@ -36,7 +36,7 @@ module MethodConcretisation =
         // it, which in shared code is when the instruction naming it first runs.
         ConstraintSatisfaction.satisfiesClosed
             loggerFactory
-            dotnetRuntimeDirs
+            trustedAssemblies
             baseClassTypes
             state
             (MethodOwner.requireDeclaringType "checking a method instantiation's constraints" method.Owner)
@@ -54,7 +54,7 @@ module MethodConcretisation =
     /// `ConstraintSatisfaction` leaves undecided is a failure PawPrint does not model.
     let private methodConstraints
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (method : WoofWare.PawPrint.MethodInfo<'ty, GenericParamFromMetadata, TypeDefn>)
         (declaringType : ConcreteTypeHandle)
@@ -72,7 +72,7 @@ module MethodConcretisation =
         match
             methodConstraintVerdict
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 method
                 declaring.Generics
@@ -100,7 +100,7 @@ module MethodConcretisation =
 
     let concretizeMethodWithAllGenerics
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (typeGenerics : ImmutableArray<ConcreteTypeHandle>)
         (methodToCall : WoofWare.PawPrint.MethodInfo<'ty, GenericParamFromMetadata, TypeDefn>)
@@ -123,7 +123,7 @@ module MethodConcretisation =
         | Some hit -> state, Ok (hit.Method, hit.DeclaringTypeHandle)
         | None ->
 
-        let loader = TypeResolution.directoryLoader loggerFactory dotnetRuntimeDirs
+        let loader = TypeResolution.directoryLoader loggerFactory trustedAssemblies
 
         let declaringTypeHandle, newConcreteTypes, newAssemblies =
             Concretization.concretizeMethodDeclaringType
@@ -145,7 +145,7 @@ module MethodConcretisation =
         match
             methodConstraints
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 methodToCall
                 declaringTypeHandle
@@ -191,7 +191,7 @@ module MethodConcretisation =
     /// or MemberRef token does, and fails on a generic method.
     let concretizeMethodWithTypeGenerics
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (typeGenerics : ImmutableArray<ConcreteTypeHandle>)
         (methodToCall : WoofWare.PawPrint.MethodInfo<'ty, GenericParamFromMetadata, TypeDefn>)
@@ -230,7 +230,7 @@ module MethodConcretisation =
                 match
                     TypeSystemState.concretizeType
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         state
                         callingAssemblyFullName
@@ -248,7 +248,7 @@ module MethodConcretisation =
         // Now concretize the entire method
         concretizeMethodWithAllGenerics
             loggerFactory
-            dotnetRuntimeDirs
+            trustedAssemblies
             baseClassTypes
             typeGenerics
             methodToCall
@@ -260,7 +260,7 @@ module MethodConcretisation =
     /// what CoreCLR loads when it compiles the method. A dynamic method's are not memoised.
     let concretizeLocals
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (method : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
         (state : TypeSystemState)
@@ -276,7 +276,7 @@ module MethodConcretisation =
         let locals, concreteTypes, assemblies =
             Concretization.concretizeLocals
                 state.ConcreteTypes
-                (TypeResolution.directoryLoader loggerFactory dotnetRuntimeDirs)
+                (TypeResolution.directoryLoader loggerFactory trustedAssemblies)
                 state._LoadedAssemblies
                 baseClassTypes
                 method

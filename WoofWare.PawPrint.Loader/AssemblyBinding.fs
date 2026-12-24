@@ -302,7 +302,7 @@ module AssemblyBinding =
     /// </remarks>
     let tryBind
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (request : AssemblyLoadRequest)
         (assemblies : LoadedAssemblies)
         : AssemblyBindResult
@@ -401,7 +401,7 @@ module AssemblyBinding =
         | None ->
 
         let probed =
-            AssemblyProbe.tryRead loggerFactory assemblies.NativeRuntime dotnetRuntimeDirs request.SimpleName
+            AssemblyProbe.tryRead loggerFactory assemblies.NativeRuntime trustedAssemblies request.SimpleName
 
         match probed with
         | None -> AssemblyBindResult.NotFound
@@ -450,7 +450,7 @@ module AssemblyBinding =
     /// </remarks>
     let tryBindReference
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (reference : WoofWare.PawPrint.AssemblyReference)
         (assemblies : LoadedAssemblies)
         : AssemblyBindResult
@@ -484,7 +484,7 @@ module AssemblyBinding =
                     AssemblyBindResult.Bound (assemblies, loaded)
                 | None ->
 
-                match AssemblyProbe.tryRead loggerFactory assemblies.NativeRuntime dotnetRuntimeDirs coreLib with
+                match AssemblyProbe.tryRead loggerFactory assemblies.NativeRuntime trustedAssemblies coreLib with
                 | None -> AssemblyBindResult.NotFound
                 | Some read -> AssemblyBindResult.Bound (assemblies, read)
             else
@@ -518,7 +518,7 @@ module AssemblyBinding =
                     Architecture = RequestedArchitecture.ofFlags (int reference.Flags)
                 }
 
-            tryBind loggerFactory dotnetRuntimeDirs request assemblies
+            tryBind loggerFactory trustedAssemblies request assemblies
 
         match bound with
         | AssemblyBindResult.NotFound -> AssemblyBindResult.NotFound

@@ -147,7 +147,7 @@ public static class Driver
 
             use _loggerFactoryResource = loggerFactory
 
-            let dotnetRuntimeDirs =
+            let trustedAssemblies =
                 FrameworkUnderTest.assembliesFor
                     (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
                     (GuestApplication.DirectoryWithoutDepsJson (tempDir, Path.GetFileName driverPath))
@@ -157,7 +157,7 @@ public static class Driver
             let actual =
                 try
                     match
-                        Program.run loggerFactory (Some driverPath) peImage (HostConfig.Default dotnetRuntimeDirs)
+                        Program.run loggerFactory (Some driverPath) peImage (HostConfig.Default trustedAssemblies)
                         |> ExpectRun.ended
                     with
                     | RunOutcome.NormalExit (state, _, _)

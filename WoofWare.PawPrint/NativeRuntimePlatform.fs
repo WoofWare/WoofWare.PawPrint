@@ -14,7 +14,7 @@ module NativeRuntimePlatform =
     /// that CoreLib's <c>AssemblyVersion</c> major is not in <c>EmulatedRuntime.supported</c>, and
     /// fails if they name no CoreLib that is there, or if the CoreLib names no native runtime.
     /// </summary>
-    let ofAssemblies (loggerFactory : ILoggerFactory) (assemblies : AssemblySource) : NativeRuntimeMachine =
+    let ofAssemblies (loggerFactory : ILoggerFactory) (assemblies : TrustedPlatformAssemblies) : NativeRuntimeMachine =
         match AssemblyProbe.tryReadCoreLib loggerFactory assemblies with
         | None ->
             let named =

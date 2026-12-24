@@ -49,7 +49,7 @@ module ConcreteMethodTable =
     /// `MethodTableLayout.nominalIdentityOfSpelling` against a type system's load context.
     let internal nominalIdentityOfSpelling
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -61,13 +61,13 @@ module ConcreteMethodTable =
             baseClassTypes
             state
             (fun ctx ->
-                MethodTableLayout.nominalIdentityOfSpelling loggerFactory dotnetRuntimeDirs operation ctx assembly ty
+                MethodTableLayout.nominalIdentityOfSpelling loggerFactory trustedAssemblies operation ctx assembly ty
             )
 
     /// `MethodTableLayout.baseOfDefinition` against a type system's load context.
     let internal baseOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -82,12 +82,12 @@ module ConcreteMethodTable =
         inContext
             baseClassTypes
             state
-            (fun ctx -> MethodTableLayout.baseOfDefinition loggerFactory dotnetRuntimeDirs operation ctx owner typeInfo)
+            (fun ctx -> MethodTableLayout.baseOfDefinition loggerFactory trustedAssemblies operation ctx owner typeInfo)
 
     /// `MethodTableLayout.methodImplBody` against a type system's load context.
     let internal methodImplBody
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -104,7 +104,7 @@ module ConcreteMethodTable =
             (fun ctx ->
                 MethodTableLayout.methodImplBody
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     operation
                     ctx
                     owner
@@ -116,7 +116,7 @@ module ConcreteMethodTable =
     /// `MethodTableLayout.vtableOfDefinition` against a type system's load context.
     let vtableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -126,12 +126,12 @@ module ConcreteMethodTable =
         inContext
             baseClassTypes
             state
-            (fun ctx -> MethodTableLayout.vtableOfDefinition loggerFactory dotnetRuntimeDirs operation ctx identity)
+            (fun ctx -> MethodTableLayout.vtableOfDefinition loggerFactory trustedAssemblies operation ctx identity)
 
     /// `MethodTableLayout.contentVtableOfDefinition` against a type system's load context.
     let contentVtableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -142,13 +142,13 @@ module ConcreteMethodTable =
             baseClassTypes
             state
             (fun ctx ->
-                MethodTableLayout.contentVtableOfDefinition loggerFactory dotnetRuntimeDirs operation ctx identity
+                MethodTableLayout.contentVtableOfDefinition loggerFactory trustedAssemblies operation ctx identity
             )
 
     /// `MethodTableLayout.placedSlotsOfDefinition` against a type system's load context.
     let placedSlotsOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -159,13 +159,13 @@ module ConcreteMethodTable =
             baseClassTypes
             state
             (fun ctx ->
-                MethodTableLayout.placedSlotsOfDefinition loggerFactory dotnetRuntimeDirs operation ctx identity
+                MethodTableLayout.placedSlotsOfDefinition loggerFactory trustedAssemblies operation ctx identity
             )
 
     /// `MethodTableLayout.slotTableOfDefinition` against a type system's load context.
     let slotTableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -175,12 +175,12 @@ module ConcreteMethodTable =
         inContext
             baseClassTypes
             state
-            (fun ctx -> MethodTableLayout.slotTableOfDefinition loggerFactory dotnetRuntimeDirs operation ctx identity)
+            (fun ctx -> MethodTableLayout.slotTableOfDefinition loggerFactory trustedAssemblies operation ctx identity)
 
     /// `MethodTableLayout.numVirtualsOfDefinition` against a type system's load context.
     let numVirtualsOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -191,7 +191,7 @@ module ConcreteMethodTable =
             baseClassTypes
             state
             (fun ctx ->
-                MethodTableLayout.numVirtualsOfDefinition loggerFactory dotnetRuntimeDirs operation ctx identity
+                MethodTableLayout.numVirtualsOfDefinition loggerFactory trustedAssemblies operation ctx identity
             )
 
     /// Both halves of what answering a `callvirt` on a receiver of this runtime type needs, from one
@@ -213,7 +213,7 @@ module ConcreteMethodTable =
     /// a table that was built is memoised.
     let rec dispatchTableOfClosed
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -234,7 +234,7 @@ module ConcreteMethodTable =
             let state, baseHandle =
                 TypeSystemState.resolveBaseConcreteType
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     state
                     concreteType
@@ -246,7 +246,7 @@ module ConcreteMethodTable =
             match baseHandle with
             | None -> state, Ok None
             | Some baseHandle ->
-                dispatchTableOfClosed loggerFactory dotnetRuntimeDirs baseClassTypes operation state baseHandle
+                dispatchTableOfClosed loggerFactory trustedAssemblies baseClassTypes operation state baseHandle
         | ConcreteTypeHandle.Concrete _ ->
             let concreteTypeInfo, _ =
                 TypeSystemState.tryGetConcreteTypeInfo state concreteType
@@ -273,14 +273,14 @@ module ConcreteMethodTable =
                                 concreteTypeInfo.Identity
                             |> MethodTableLayout.placeVirtualMethodsOfDefinitionOwner
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 operation
                                 ctx
                         with
                         | ctx, Error failure -> ctx, Error failure
                         | ctx, Ok table ->
 
-                        MethodTableLayout.contentOfDefinitionOwner loggerFactory dotnetRuntimeDirs operation ctx table
+                        MethodTableLayout.contentOfDefinitionOwner loggerFactory trustedAssemblies operation ctx table
                         |> fun (ctx, content) -> ctx, content |> Result.map (fun content -> table, content)
                     )
 
@@ -319,7 +319,7 @@ module ConcreteMethodTable =
     /// and a synthesised array's slots are `System.Array`'s.
     let rec vtableOfClosed
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -343,7 +343,7 @@ module ConcreteMethodTable =
             let state, baseHandle =
                 TypeSystemState.resolveBaseConcreteType
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     state
                     concreteType
@@ -354,7 +354,7 @@ module ConcreteMethodTable =
 
             match baseHandle with
             | None -> state, Ok []
-            | Some bh -> vtableOfClosed loggerFactory dotnetRuntimeDirs baseClassTypes operation state bh
+            | Some bh -> vtableOfClosed loggerFactory trustedAssemblies baseClassTypes operation state bh
         | ConcreteTypeHandle.Concrete _ ->
             // A nominal type's own generic arguments say nothing about which slot anything occupies:
             // CoreCLR hands the method-table builder its parent as a raw `SigPointer` into the
@@ -370,11 +370,11 @@ module ConcreteMethodTable =
                     failwith $"%s{operation}: concrete type handle was not registered: %O{concreteType}"
                 )
 
-            vtableOfDefinition loggerFactory dotnetRuntimeDirs baseClassTypes operation state concreteTypeInfo.Identity
+            vtableOfDefinition loggerFactory trustedAssemblies baseClassTypes operation state concreteTypeInfo.Identity
 
     let slotTableOfClosed
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -383,7 +383,7 @@ module ConcreteMethodTable =
         =
         // Only the vtable walk recurses through the base chain; the region beyond it is this type's
         // alone, so it is computed once here rather than once per ancestor and discarded.
-        match vtableOfClosed loggerFactory dotnetRuntimeDirs baseClassTypes operation state concreteType with
+        match vtableOfClosed loggerFactory trustedAssemblies baseClassTypes operation state concreteType with
         | state, Error failure -> state, Error failure
         | state, Ok virtualSlots ->
 
@@ -439,7 +439,7 @@ module ConcreteMethodTable =
     /// `MethodTable::GetNumVirtuals()`.
     let numVirtualsOfClosed
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -450,5 +450,5 @@ module ConcreteMethodTable =
         // because `PopulateMethods` compares it against `RuntimeMethodHandle.GetSlot`'s answer:
         // two walks that had to agree by discipline would disagree silently, and the symptom
         // would be a wrong `isVirtual` rather than a crash.
-        vtableOfClosed loggerFactory dotnetRuntimeDirs baseClassTypes operation state concreteType
+        vtableOfClosed loggerFactory trustedAssemblies baseClassTypes operation state concreteType
         |> fun (state, slots) -> state, slots |> Result.map List.length

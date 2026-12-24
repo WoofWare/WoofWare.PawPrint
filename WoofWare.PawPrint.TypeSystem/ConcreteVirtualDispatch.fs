@@ -152,7 +152,7 @@ module AsyncVariantDispatch =
     /// `variant` is.
     let ordinarySibling
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (variant : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
         (facts : MetadataMethodFacts)
@@ -172,7 +172,7 @@ module AsyncVariantDispatch =
         match
             MethodConcretisation.concretizeMethodWithAllGenerics
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 variant.DeclaringTypeGenerics
                 declaringAssy.Methods.[facts.Handle]
@@ -191,7 +191,7 @@ module AsyncVariantDispatch =
     /// override of `Task` does, where CoreCLR runs a return-dropping thunk.
     let ofSiblingImplementation
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (variant : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
@@ -221,7 +221,7 @@ module AsyncVariantDispatch =
         let assemblies, implementingVariant =
             RuntimeAsyncMethod.asyncVariantOf
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes.Corelib
                 implementingAssy
                 implementing
@@ -240,7 +240,7 @@ module AsyncVariantDispatch =
         match
             MethodConcretisation.concretizeMethodWithAllGenerics
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 found.TypeGenerics
                 implementingVariant
@@ -269,7 +269,7 @@ module AsyncVariantDispatch =
 /// MethodImpls, its dispatch map, default interface bodies, variance, and the SZ-array carve-out.
 /// A static virtual is dispatched by `StaticVirtualDispatch` instead.
 /// Whatever loads an assembly or registers a concrete type on the way returns the state it leaves
-/// behind; `dotnetRuntimeDirs` is where the loader looks for an assembly not yet loaded.
+/// behind; `trustedAssemblies` is where the loader looks for an assembly not yet loaded.
 [<RequireQualifiedAccess>]
 module ConcreteVirtualDispatch =
     /// An SZ array implicitly implements five generic interfaces (see
@@ -286,7 +286,7 @@ module ConcreteVirtualDispatch =
     /// ordinary resolution to run.
     let private tryResolveSzArrayImplicitInterfaceMethod
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (methodToCall : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
         (dispatchTypeHandle : ConcreteTypeHandle)
@@ -408,7 +408,7 @@ module ConcreteVirtualDispatch =
                 LoadedTypeInfo.typeInfoToTypeDefn' baseClassTypes state._LoadedAssemblies baseClassTypes.Object
                 |> TypeSystemState.concretizeType
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     state
                     baseClassTypes.Corelib.DefinitionFullName
@@ -442,7 +442,7 @@ module ConcreteVirtualDispatch =
     /// At a conflict at `target` exactly, `caller` decides (`InterfaceMethodCaller`).
     let private searchDefaultBodies
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (caller : InterfaceMethodCaller)
         (receiver : ConcreteTypeHandle)
@@ -455,7 +455,7 @@ module ConcreteVirtualDispatch =
         let search (allowVariance : bool) (state : TypeSystemState) =
             DefaultInterfaceImplementation.search
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 allowVariance
                 receiver
@@ -492,7 +492,7 @@ module ConcreteVirtualDispatch =
     /// and so searches no default bodies. A type the search reaches that does not bind is the failure.
     let internal searchInstanceInterfaceMethod
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (caller : InterfaceMethodCaller)
         (receiver : ConcreteTypeHandle)
@@ -508,7 +508,7 @@ module ConcreteVirtualDispatch =
         match
             ConcreteInterfaceDispatch.tryFindImplementationSlot
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 "callvirt"
                 state
@@ -522,7 +522,7 @@ module ConcreteVirtualDispatch =
             match
                 ConcreteMethodTable.dispatchTableOfClosed
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     "callvirt"
                     state
@@ -554,7 +554,7 @@ module ConcreteVirtualDispatch =
                     let state, baseType =
                         TypeSystemState.resolveBaseConcreteType
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             baseClassTypes
                             state
                             level
@@ -599,7 +599,7 @@ module ConcreteVirtualDispatch =
 
         searchDefaultBodies
             loggerFactory
-            dotnetRuntimeDirs
+            trustedAssemblies
             baseClassTypes
             caller
             receiver
@@ -610,7 +610,7 @@ module ConcreteVirtualDispatch =
 
     let private tryResolveVirtualImplementationForSlot
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (methodGenerics : ImmutableArray<ConcreteTypeHandle>)
         (methodToCall : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
@@ -643,7 +643,7 @@ module ConcreteVirtualDispatch =
             if walkBaseTypes then
                 tryResolveSzArrayImplicitInterfaceMethod
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     methodToCall
                     dispatchTypeHandle
@@ -710,7 +710,7 @@ module ConcreteVirtualDispatch =
             match
                 TypeSystemState.signaturesEquivalent
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     state
                     true
@@ -725,7 +725,7 @@ module ConcreteVirtualDispatch =
                 candidateSignature.ReturnType
                 |> TypeSystemState.concretizeReturnColumn
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     state
                     candidateAssemblyFullName
@@ -740,7 +740,7 @@ module ConcreteVirtualDispatch =
             | MethodReturnType.Returns retType, MethodReturnType.Returns targetType ->
                 TypeAssignability.isConcreteTypeAssignableTo
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     state
                     retType
@@ -793,7 +793,7 @@ module ConcreteVirtualDispatch =
                 match
                     TypeSystemState.concretizeType
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         state
                         declaringAssemblyFullName
@@ -850,7 +850,7 @@ module ConcreteVirtualDispatch =
                 let state, resolved =
                     MemberReferenceInstantiation.resolveMemberWithGenerics
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         relativeAssembly
                         contextTypeGenerics
@@ -984,7 +984,7 @@ module ConcreteVirtualDispatch =
                         let state, body =
                             ConcreteMethodTable.methodImplBody
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 operation
                                 state
@@ -1038,7 +1038,7 @@ module ConcreteVirtualDispatch =
                     let state, baseHandle =
                         TypeSystemState.resolveBaseConcreteType
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             baseClassTypes
                             state
                             handle
@@ -1090,7 +1090,7 @@ module ConcreteVirtualDispatch =
             match
                 ConcreteMethodTable.dispatchTableOfClosed
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     "callvirt"
                     state
@@ -1190,7 +1190,7 @@ module ConcreteVirtualDispatch =
                         let state, baseType =
                             TypeSystemState.resolveBaseConcreteType
                                 loggerFactory
-                                dotnetRuntimeDirs
+                                trustedAssemblies
                                 baseClassTypes
                                 state
                                 currentTypeHandle
@@ -1330,7 +1330,7 @@ module ConcreteVirtualDispatch =
                     let state, map =
                         ConcreteInterfaceDispatch.interfaceMapOf
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             baseClassTypes
                             "callvirt"
                             state
@@ -1410,7 +1410,7 @@ module ConcreteVirtualDispatch =
             match
                 searchInstanceInterfaceMethod
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     InterfaceMethodCaller.Call
                     dispatchTypeHandle
@@ -1446,7 +1446,7 @@ module ConcreteVirtualDispatch =
         match
             searchDefaultBodies
                 loggerFactory
-                dotnetRuntimeDirs
+                trustedAssemblies
                 baseClassTypes
                 InterfaceMethodCaller.Call
                 dispatchTypeHandle
@@ -1469,7 +1469,7 @@ module ConcreteVirtualDispatch =
     /// diamonds at the *first* occurrence; `interfaceMapHandles` reports the resulting order.
     let rec private expandInterfaceEntry
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (visited : Set<ConcreteTypeHandle>)
@@ -1490,7 +1490,7 @@ module ConcreteVirtualDispatch =
                 match
                     ConcreteInterfaceDispatch.resolveImplementedInterface
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         ifaceTy
                         impl
@@ -1502,7 +1502,7 @@ module ConcreteVirtualDispatch =
                 match
                     expandInterfaceEntry
                         loggerFactory
-                        dotnetRuntimeDirs
+                        trustedAssemblies
                         baseClassTypes
                         state
                         visited
@@ -1543,7 +1543,7 @@ module ConcreteVirtualDispatch =
     /// it must not be reordered or set-ified.
     let rec private collectInterfaceMap
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (walkBaseTypes : bool)
         (state : TypeSystemState)
@@ -1592,7 +1592,7 @@ module ConcreteVirtualDispatch =
             | ConcreteTypeHandle.Continuation _ ->
 
             let state, baseType =
-                TypeSystemState.resolveBaseConcreteType loggerFactory dotnetRuntimeDirs baseClassTypes state typeHandle
+                TypeSystemState.resolveBaseConcreteType loggerFactory trustedAssemblies baseClassTypes state typeHandle
 
             match baseType with
             | Error failure -> state, Error failure
@@ -1601,7 +1601,7 @@ module ConcreteVirtualDispatch =
             match baseType with
             | None -> state, Ok (visited, [])
             | Some baseType ->
-                collectInterfaceMap loggerFactory dotnetRuntimeDirs baseClassTypes walkBaseTypes state visited baseType
+                collectInterfaceMap loggerFactory trustedAssemblies baseClassTypes walkBaseTypes state visited baseType
 
         match inherited with
         | Error failure -> state, Error failure
@@ -1616,7 +1616,7 @@ module ConcreteVirtualDispatch =
                     match
                         ConcreteInterfaceDispatch.resolveImplementedInterface
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             baseClassTypes
                             ty
                             impl
@@ -1628,7 +1628,7 @@ module ConcreteVirtualDispatch =
                     match
                         expandInterfaceEntry
                             loggerFactory
-                            dotnetRuntimeDirs
+                            trustedAssemblies
                             baseClassTypes
                             state
                             visited
@@ -1649,14 +1649,14 @@ module ConcreteVirtualDispatch =
     /// An interface on the way that does not bind is the failure, returned with what loaded before it.
     let interfaceMapHandles
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (receiverType : ConcreteTypeHandle)
         : TypeSystemState * Result<ConcreteTypeHandle list, TypeBindingFailure>
         =
         let state, entries =
-            collectInterfaceMap loggerFactory dotnetRuntimeDirs baseClassTypes true state Set.empty receiverType
+            collectInterfaceMap loggerFactory trustedAssemblies baseClassTypes true state Set.empty receiverType
 
         state, entries |> Result.map (fun (_, entries) -> entries |> List.map _.Handle)
 
@@ -1684,7 +1684,7 @@ module ConcreteVirtualDispatch =
     /// it: CoreCLR would have failed to load that type before any call could dispatch on it.
     let tryResolveVirtualImplementation
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (trustedAssemblies : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (methodGenerics : ImmutableArray<ConcreteTypeHandle>)
         (methodToCall : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
@@ -1702,7 +1702,7 @@ module ConcreteVirtualDispatch =
             match
                 AsyncVariantDispatch.ordinarySibling
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     methodToCall
                     facts
@@ -1714,7 +1714,7 @@ module ConcreteVirtualDispatch =
             match
                 tryResolveVirtualImplementationForSlot
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     methodGenerics
                     ordinary
@@ -1726,7 +1726,7 @@ module ConcreteVirtualDispatch =
             | state, Ok found ->
                 AsyncVariantDispatch.ofSiblingImplementation
                     loggerFactory
-                    dotnetRuntimeDirs
+                    trustedAssemblies
                     baseClassTypes
                     "virtual dispatch"
                     methodToCall
@@ -1738,7 +1738,7 @@ module ConcreteVirtualDispatch =
 
         tryResolveVirtualImplementationForSlot
             loggerFactory
-            dotnetRuntimeDirs
+            trustedAssemblies
             baseClassTypes
             methodGenerics
             methodToCall

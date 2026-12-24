@@ -119,14 +119,14 @@ module CrossAssemblyHarness =
         use _loggerFactoryResource = loggerFactory
 
         // `HostConfig.Default` boots `KernelConfig.Default`, so this is its kernel's flavour.
-        let dotnetRuntimeDirs =
+        let trustedAssemblies =
             FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform) application
 
         use peImage = new MemoryStream (entryBytes)
 
         try
             let outcome =
-                Program.run loggerFactory (Some entryPath) peImage (HostConfig.Default dotnetRuntimeDirs)
+                Program.run loggerFactory (Some entryPath) peImage (HostConfig.Default trustedAssemblies)
 
             FrameworkUnderTest.assertOutcomeServes outcome
 
