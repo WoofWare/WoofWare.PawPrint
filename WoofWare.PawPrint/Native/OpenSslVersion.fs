@@ -38,6 +38,15 @@ module OpenSslVersion =
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 -> true
 
+    /// Whether it is OpenSSL 3 or later, whose keys providers make (`EVP_PKEY_fromdata`).
+    let hasProviders (version : OpenSslVersion) : bool =
+        match version with
+        | OpenSslVersion.V1_1_1w -> false
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 -> true
+
     /// Whether it has `EVP_KDF_fetch`, and with it HKDF and KBKDF.
     let hasEvpKdf (version : OpenSslVersion) : bool =
         match version with
