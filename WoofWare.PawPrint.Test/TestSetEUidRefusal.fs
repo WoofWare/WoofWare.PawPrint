@@ -7,7 +7,7 @@ open WoofWare.PawPrint
 open WoofWare.PosixKernel
 
 /// What `SystemNative_SetEUid` refuses, each named by the ID asked for. What it answers is in
-/// `sourcesImpure`'s `SetEffectiveUserId.cs`.
+/// `sourcesImpure`'s `SetEffectiveUserId.cs` and `SetEffectiveUserIdUnchanged.cs`.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestSetEUidRefusal =
@@ -56,16 +56,16 @@ public class Program
         refusal.Message
 
     [<Test>]
-    let ``Darwin's seteuid is refused, since the kernel does not model it`` () : unit =
+    let ``Darwin's root is refused another user, since the kernel holds no process whose IDs differ there`` () : unit =
         let refusal =
             refusalOn
                 { KernelConfig.Default with
                     UnixPlatform = SimulatedUnixPlatform.macOsArm64
+                    UserId = Some 0u
                 }
 
-        refusal |> shouldContainText "SystemNative_SetEUid: "
-        refusal |> shouldContainText "effective user ID 501"
-        refusal |> shouldContainText "does not model Darwin's seteuid(2)"
+        refusal |> shouldContainText "SystemNative_SetEUid: effective user ID 501"
+        refusal |> shouldContainText "real, effective and saved IDs differ"
 
     [<Test>]
     let ``a Linux process that writes core dumps is refused another user`` () : unit =
