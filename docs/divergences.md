@@ -2039,7 +2039,8 @@ and reads its buffer anyway.
 
 **Where this lives in code**: in the kernel, [WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel):
 `UnixPathResolution.getcwd` returns `GetCwdAnswer.Failed` carrying an errno and nothing else, and the
-measurements are recorded on `GetCwdOrphanAnswer.ShortestPathFirst`.
+measurements are recorded on `SimulatedUnixPlatform.getCwdDestinationFault` and in the kernel's
+`docs/probes/getcwd`.
 
 ## A faulting `getsockname` copies out no partial address
 
