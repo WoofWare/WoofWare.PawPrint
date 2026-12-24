@@ -247,6 +247,12 @@ type private ZstandardWindow (history : ZstandardHistory, dictionary : int64 -> 
 
     member _.History : ZstandardHistory = settled ()
 
+    /// The history without the current segment's bytes, for when no match will refer to them again.
+    member _.HistoryWithoutOutput : ZstandardHistory =
+        { history with
+            Current = ZstandardSegment.empty
+        }
+
     /// Where in the C's buffer the current segment begins.
     member _.Start : int64 = history.CurrentStart
 
@@ -1420,11 +1426,7 @@ module private ZstandardOneShot =
                     (isNull && output.Count = 0)
                     (room - uint64<int> output.Count)
 
-            // Nothing refers to what the frame output again.
-            let last =
-                { window.History with
-                    Current = ZstandardSegment.empty
-                }
+            let last = window.HistoryWithoutOutput
 
             match outcome with
             // More likely to be something else that follows the frames than another that is corrupted.
