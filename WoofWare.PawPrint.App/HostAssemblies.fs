@@ -5,7 +5,6 @@ open System.IO
 open System.Reflection.Metadata
 open System.Reflection.PortableExecutable
 open System.Text
-open System.Text.Json
 open System.Text.RegularExpressions
 open Microsoft.Extensions.Logging
 open WoofWare.DotnetRuntimeLocator
@@ -23,10 +22,10 @@ type internal HostAssembliesError =
     | UnsupportedRuntime of UnsupportedRuntime
     /// The runtime is built for a platform whose host PawPrint does not model.
     | UnsupportedPlatform of native : NativeRuntimeMachine
-    /// The installed runtime is built for the target `found` (as its `deps.json` names it, if it
-    /// names one), not for the portable runtime identifier `expected`, so its host may choose assets
-    /// by other runtime identifiers.
-    | NotPortable of found : string option * expected : string
+    /// The installed runtime is built for the target `found`, as its `deps.json` names it, not for the
+    /// portable runtime identifier `expected`, so its host may choose assets by other runtime
+    /// identifiers.
+    | NotPortable of found : string * expected : string
     /// `DOTNET_RUNTIME_ID` is set, so the host chooses assets for that runtime identifier.
     | RuntimeIdSet of value : string
     /// `HostPolicy.resolveTpa` refused the launch.
@@ -55,7 +54,7 @@ module internal HostAssemblies =
         | HostAssembliesError.UnsupportedPlatform native ->
             $"the application's runtime is built for %O{native}, whose host PawPrint does not model"
         | HostAssembliesError.NotPortable (found, expected) ->
-            $"the installed runtime is built for %A{found}, not for the portable %s{expected}, so PawPrint cannot say which assets its host would choose"
+            $"the installed runtime is built for %s{found}, not for the portable %s{expected}, so PawPrint cannot say which assets its host would choose"
         | HostAssembliesError.RuntimeIdSet value ->
             $"DOTNET_RUNTIME_ID is set to %s{value}, and PawPrint does not model a host told to use another runtime identifier. Unset it."
         | HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible (HostPolicyUnreproducible.UnmodelledSettings settings)) ->
@@ -67,38 +66,46 @@ module internal HostAssemblies =
         | HostAssembliesError.CoreClrMismatch reason ->
             $"the application's runtime is not laid out as PawPrint expects: %s{reason}"
 
-    /// `read path`, or `None` if nothing is there.
-    let private readIfExists (path : string) : Result<byte[] option, HostAssembliesError> =
+    /// `read ()`, which reads the file or directory `path`, or the refusal that says why it could not.
+    let private reading (path : string) (read : unit -> 'a) : Result<'a, HostAssembliesError> =
         try
-            Ok (Some (File.ReadAllBytes path))
-        with
-        | :? FileNotFoundException
-        | :? DirectoryNotFoundException -> Ok None
-        | :? IOException
-        | :? UnauthorizedAccessException as e -> Error (HostAssembliesError.Unreadable (path, e.Message))
-
-    /// The simple name and culture (`None` if neutral) of the assembly at `path`, from its metadata.
-    let private entryOf (path : string) : Result<string * string option, HostAssembliesError> =
-        try
-            use stream = File.OpenRead path
-            use pe = new PEReader (stream)
-            let metadata = pe.GetMetadataReader ()
-            let definition = metadata.GetAssemblyDefinition ()
-
-            let culture =
-                let culture = metadata.GetString definition.Culture
-
-                if AssemblyBinding.isNeutralCulture (Some culture) then
-                    None
-                else
-                    Some culture
-
-            Ok (metadata.GetString definition.Name, culture)
+            Ok (read ())
         with
         | :? IOException
         | :? UnauthorizedAccessException
+        // The next two are what the metadata reader throws for a file that is not an assembly.
         | :? BadImageFormatException
         | :? InvalidOperationException as e -> Error (HostAssembliesError.Unreadable (path, e.Message))
+
+    /// The contents of the file `path`, or `None` if nothing is there.
+    let private readIfExists (path : string) : Result<byte[] option, HostAssembliesError> =
+        reading
+            path
+            (fun () ->
+                try
+                    Some (File.ReadAllBytes path)
+                with
+                | :? FileNotFoundException
+                | :? DirectoryNotFoundException -> None
+            )
+
+    /// The simple name and culture (`None` if neutral) of the assembly at `path`, from its metadata.
+    let private entryOf (path : string) : Result<string * string option, HostAssembliesError> =
+        reading
+            path
+            (fun () ->
+                use stream = File.OpenRead path
+                use pe = new PEReader (stream)
+                let metadata = pe.GetMetadataReader ()
+                let definition = metadata.GetAssemblyDefinition ()
+                let culture = metadata.GetString definition.Culture
+
+                metadata.GetString definition.Name,
+                (if AssemblyBinding.isNeutralCulture (Some culture) then
+                     None
+                 else
+                     Some culture)
+            )
 
     /// Whether a runtimeconfig with these contents may have a member named `name`. This errs towards
     /// saying so: it looks for the quoted name anywhere in the file, comments and values included,
@@ -180,23 +187,6 @@ module internal HostAssemblies =
         | [| os ; architecture |] -> [ identifier ; os ; $"unix-%s{architecture}" ; "unix" ; "any" ]
         | _ -> failwith $"logic error: %s{identifier} is not an OS and an architecture"
 
-    /// The runtime identifier for which a framework's `deps.json` says it was built: what follows the
-    /// `/` in the name of its `runtimeTarget`.
-    let private targetIdentifier (depsJson : byte[]) : string option =
-        try
-            use document = JsonDocument.Parse (ReadOnlyMemory depsJson)
-
-            match document.RootElement.GetProperty("runtimeTarget").GetProperty("name").GetString () with
-            | null -> None
-            | name ->
-                match name.Split '/' with
-                | [| _ ; identifier |] -> Some identifier
-                | _ -> None
-        with
-        | :? JsonException
-        | :? InvalidOperationException
-        | :? System.Collections.Generic.KeyNotFoundException -> None
-
     /// The names in `directory` as the host's `pal::readdir` lists them, which it does when the
     /// application has no `deps.json`: those of regular files and directories, links followed.
     ///
@@ -221,9 +211,8 @@ module internal HostAssemblies =
                 | Ok target -> not (Directory.Exists target) && FileInfo(target).Length = 0L
             )
 
-        try
-            let all = Directory.EnumerateFileSystemEntries directory |> List.ofSeq
-
+        reading directory (fun () -> Directory.EnumerateFileSystemEntries directory |> List.ofSeq)
+        |> Result.bind (fun all ->
             match all |> List.tryFind isMisspelt with
             | Some misspelt ->
                 Error (HostAssembliesError.Unreadable (misspelt, "its name is not UTF-8, so .NET cannot name it"))
@@ -231,18 +220,19 @@ module internal HostAssemblies =
 
             let entries = all |> List.filter HostPath.exists
 
-            match entries |> List.tryFind isEmptyAssembly with
-            | Some empty ->
-                Error (
-                    HostAssembliesError.Unreadable (
-                        empty,
-                        "it is empty, or not a regular file, and PawPrint cannot tell which, as the host does. Remove it."
+            reading directory (fun () -> entries |> List.tryFind isEmptyAssembly)
+            |> Result.bind (fun empty ->
+                match empty with
+                | Some empty ->
+                    Error (
+                        HostAssembliesError.Unreadable (
+                            empty,
+                            "it is empty, or not a regular file, and PawPrint cannot tell which, as the host does. Remove it."
+                        )
                     )
-                )
-            | None -> entries |> List.map (Path.GetFileName >> nonNull) |> List.sort |> Ok
-        with
-        | :? IOException
-        | :? UnauthorizedAccessException as e -> Error (HostAssembliesError.Unreadable (directory, e.Message))
+                | None -> entries |> List.map (Path.GetFileName >> nonNull) |> List.sort |> Ok
+            )
+        )
 
     /// Whether `properties` set the host's switch `name`, in any case, to anything but `false`. The
     /// host takes only `true` as on, and one of the two switches only in its exact case.
@@ -283,14 +273,29 @@ module internal HostAssemblies =
                     probingPaths ($"additionalProbingPaths in %s{path}" :: found) rest
                 | Ok _ -> probingPaths found rest
 
+        let rec frameworkProperties
+            (found : AppContextProperties list)
+            (dlls : string list)
+            : Result<AppContextProperties list, HostAssembliesError>
+            =
+            match dlls with
+            | [] -> Ok found
+            | dll :: rest ->
+                let path = RuntimeConfig.pathForAssembly dll
+
+                match reading path (fun () -> HostRuntimeConfig.tryForAssembly environment dll) with
+                | Error e -> Error e
+                | Ok (Error reason) -> Error (HostAssembliesError.Unreadable (path, reason))
+                | Ok (Ok properties) -> frameworkProperties (properties :: found) rest
+
         configured
         |> List.collect (fun dll -> [ RuntimeConfig.pathForAssembly dll ; RuntimeConfig.devPathForAssembly dll ])
         |> probingPaths []
-        |> Result.map (fun probingPaths ->
-            let allProperties =
-                properties
-                :: (configured |> List.tail |> List.map (HostRuntimeConfig.forAssembly environment))
-
+        |> Result.bind (fun probingPaths ->
+            frameworkProperties [] (List.tail configured)
+            |> Result.map (fun fromFrameworks -> probingPaths, properties :: fromFrameworks)
+        )
+        |> Result.map (fun (probingPaths, allProperties) ->
             // A framework's directory is `<root>/shared/<name>/<version>`, and the store is beside
             // the `dotnet` in `<root>`.
             let stores =
@@ -406,12 +411,7 @@ module internal HostAssemblies =
         else
 
         let coreLib =
-            try
-                Ok (Assembly.readFile loggerFactory coreLibPath)
-            with
-            | :? IOException
-            | :? UnauthorizedAccessException
-            | :? BadImageFormatException as e -> Error (HostAssembliesError.Unreadable (coreLibPath, e.Message))
+            reading coreLibPath (fun () -> Assembly.readFile loggerFactory coreLibPath)
 
         match coreLib with
         | Error e -> Error e
@@ -499,9 +499,10 @@ module internal HostAssemblies =
 
                 // The host ships with the lowest framework, and was built for the same target. One not
                 // built for the portable identifier, such as a musl build, has a list of its own.
-                match lowest.DepsJson |> Option.bind targetIdentifier with
-                | found when lowest.DepsJson.IsSome && found <> Some identifier ->
-                    Error (HostAssembliesError.NotPortable (found, identifier))
+                // `HostPolicy.resolveTpa` says what is wrong with a manifest that names no target.
+                match lowest.DepsJson |> Option.map DepsJson.runtimeTarget with
+                | Some (Ok target) when not (target.EndsWith ("/" + identifier, StringComparison.Ordinal)) ->
+                    Error (HostAssembliesError.NotPortable (target, identifier))
                 | _ ->
                     HostPolicyLaunch.FrameworkDependent (
                         HostPolicyApplication.OnDisk appDirectory,

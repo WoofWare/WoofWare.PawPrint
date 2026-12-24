@@ -324,25 +324,54 @@ module TestHostAssemblies =
                         |> shouldEqual true
                 )
 
+    /// Text, an empty file, and an image that holds no metadata, each of which the metadata reader
+    /// refuses in its own way.
     [<Test>]
     let ``A self-contained application whose CoreLib is not an assembly is refused`` () : unit =
-        withLaunch
-            ""
-            (fun launch ->
-                let coreLib =
-                    Path.Combine (Path.GetDirectoryName launch.Application, "System.Private.CoreLib.dll")
-
-                File.WriteAllText (coreLib, "not an assembly")
-
-                File.WriteAllText (
-                    RuntimeConfig.pathForAssembly launch.Application,
-                    """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}"""
+        let withoutMetadata =
+            let builder =
+                Reflection.PortableExecutable.ManagedPEBuilder (
+                    Reflection.PortableExecutable.PEHeaderBuilder (),
+                    Reflection.Metadata.Ecma335.MetadataRootBuilder (Reflection.Metadata.Ecma335.MetadataBuilder ()),
+                    Reflection.Metadata.BlobBuilder ()
                 )
 
-                match resolve [] launch with
-                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual coreLib
-                | other -> failwith $"expected Unreadable, got %A{other}"
-            )
+            let image = Reflection.Metadata.BlobBuilder ()
+            builder.Serialize image |> ignore<Reflection.Metadata.BlobContentId>
+            let image = image.ToArray ()
+
+            // Zero the data directory's entry for the CLI header.
+            use reader = new Reflection.PortableExecutable.PEReader (new MemoryStream (image))
+
+            let optionalHeader = reader.PEHeaders.PEHeaderStartOffset
+
+            let directories =
+                match (nonNull reader.PEHeaders.PEHeader).Magic with
+                | Reflection.PortableExecutable.PEMagic.PE32 -> optionalHeader + 96
+                | Reflection.PortableExecutable.PEMagic.PE32Plus -> optionalHeader + 112
+                | other -> failwith $"unexpected magic %O{other}"
+
+            Array.fill image (directories + 14 * 8) 8 0uy
+            image
+
+        for contents in [ Encoding.UTF8.GetBytes "not an assembly" ; [||] ; withoutMetadata ] do
+            withLaunch
+                ""
+                (fun launch ->
+                    let coreLib =
+                        Path.Combine (Path.GetDirectoryName launch.Application, "System.Private.CoreLib.dll")
+
+                    File.WriteAllBytes (coreLib, contents)
+
+                    File.WriteAllText (
+                        RuntimeConfig.pathForAssembly launch.Application,
+                        """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}"""
+                    )
+
+                    match resolve [] launch with
+                    | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual coreLib
+                    | other -> failwith $"expected Unreadable, got %A{other}"
+                )
 
     /// The stub is an IL-only CoreLib of a supported version.
     [<Test>]
@@ -540,14 +569,29 @@ module TestHostAssemblies =
                     ()
                 | other -> failwith $"expected UsesRidGraph, got %A{other}"
 
+                // The host refuses this launch, as it does an application's own `APP_PATHS`.
+                File.WriteAllText (config, """{"runtimeOptions":{"configProperties":{"APP_PATHS":"/nowhere"}}}""")
+
+                match resolveThrough muxer [] launch with
+                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual config
+                | other -> failwith $"expected Unreadable, got %A{other}"
+
                 // A build for one distribution, whose host prefers that distribution's assets.
                 File.WriteAllText (config, """{"runtimeOptions":{}}""")
                 let deps = Path.ChangeExtension (Path.ChangeExtension (config, null), ".deps.json")
                 let contents = File.ReadAllText deps
+
+                // The host skips a byte order mark.
+                File.WriteAllText (deps, contents, UTF8Encoding true)
+
+                match resolveThrough muxer [] launch with
+                | Error e -> failwith (HostAssemblies.describe e)
+                | Ok _ -> ()
+
                 let name = Text.RegularExpressions.Regex "(\"name\": *\"[^\"/]*)/[^\"]*\""
                 File.WriteAllText (deps, name.Replace (contents, "$1/fedora.39-x64\"", 1))
 
                 match resolveThrough muxer [] launch with
-                | Error (HostAssembliesError.NotPortable (Some "fedora.39-x64", _)) -> ()
+                | Error (HostAssembliesError.NotPortable (found, _)) -> found |> shouldContainText "/fedora.39-x64"
                 | other -> failwith $"expected NotPortable, got %A{other}"
             )
