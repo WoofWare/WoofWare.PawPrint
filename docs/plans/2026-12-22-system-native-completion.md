@@ -44,8 +44,8 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
    `pread`s, since another thread could run between them. `ReadV` and `WriteV` need the kernel to gain `readv` and
    `writev`, which unlike the first two can sleep. The other two are the shim's loops over `read` or `write` and `poll`.
 5. **libc compositions over system calls the kernel has.** `RealPath`, `MkdTemp`, `MksTemps`, `GetRawSockOpt`,
-   `SetRawSockOpt`, `GetBootTimeTicks`, `SetEUid`. Done, but for `SetEUid` on Darwin, for which the kernel has no
-   `seteuid`.
+   `SetRawSockOpt`, `GetBootTimeTicks`, `SetEUid`. Done, but that root's `SetEUid` to another user
+   is refused on Darwin, where the kernel holds no process whose real, effective and saved IDs differ.
 6. **Output and formatting.** `Log`, `LogError`, `SNPrintF_1I`, `SNPrintF_1S`. The last two take a `printf` format,
    which the BCL gives only the conversions terminfo strings use. Implement those and refuse the rest.
 7. **The console with no terminal.** `GetWindowSize`, `GetControlCharacters`, `StdinReady`, `ReadStdin`,
