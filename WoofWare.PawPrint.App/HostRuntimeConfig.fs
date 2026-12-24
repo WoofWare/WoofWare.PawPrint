@@ -37,7 +37,7 @@ module HostRuntimeConfig =
 
     /// The value of the variable `name` in an environment block of `NAME=value` entries: the
     /// first one's, as `getenv` gives.
-    let private environmentVariable (name : string) (environment : string list) : string option =
+    let internal environmentVariable (name : string) (environment : string list) : string option =
         let prefix = name + "="
 
         environment

@@ -1,0 +1,419 @@
+namespace WoofWare.PawPrint
+
+open System
+open System.IO
+open System.Reflection.Metadata
+open System.Reflection.PortableExecutable
+open System.Runtime.InteropServices
+open System.Text
+open System.Text.RegularExpressions
+open Microsoft.Extensions.Logging
+open WoofWare.DotnetRuntimeLocator
+
+/// Why the App cannot say which trusted platform assemblies a real host would give a guest.
+[<RequireQualifiedAccess>]
+type internal HostAssembliesError =
+    /// A file or directory the host reads could not be read.
+    | Unreadable of path : string * reason : string
+    /// The frameworks the application runs on could not be resolved.
+    | FrameworksUnresolved of reason : string
+    /// The directory that should hold the application's runtime holds no CoreLib.
+    | NoCoreLib of path : string
+    /// The runtime the application runs on is not one PawPrint supports.
+    | UnsupportedRuntime of UnsupportedRuntime
+    /// The runtime is built for a platform whose host PawPrint does not model.
+    | UnsupportedPlatform of native : NativeRuntimeMachine
+    /// The host of this machine, whose runtime identifier is `found`, may choose assets by other
+    /// runtime identifiers than a host built for `expected`, which the installed runtime is.
+    | UnsupportedHost of found : string * expected : string
+    /// `DOTNET_RUNTIME_ID` is set, so the host chooses assets for that runtime identifier.
+    | RuntimeIdSet of value : string
+    /// `HostPolicy.resolveTpa` refused the launch.
+    | Refused of HostPolicyRefusal
+    /// The CoreLib that CoreCLR would load is not the one the trusted platform assemblies name.
+    | CoreClrMismatch of reason : string
+
+/// The trusted platform assemblies a real host would launch a guest with: the filesystem and
+/// environment reads which `HostPolicy.resolveTpa` needs.
+///
+/// A framework-dependent application is launched as `dotnet <app>.dll` launches it, and a
+/// self-contained one as its own executable does.
+[<RequireQualifiedAccess>]
+module internal HostAssemblies =
+
+    let private coreLibFileName : string = "System.Private.CoreLib.dll"
+
+    let describe (error : HostAssembliesError) : string =
+        match error with
+        | HostAssembliesError.Unreadable (path, reason) -> $"%s{path} could not be read: %s{reason}"
+        | HostAssembliesError.FrameworksUnresolved reason ->
+            $"the frameworks the application runs on could not be resolved: %s{reason}"
+        | HostAssembliesError.NoCoreLib path -> $"there is no CoreLib at %s{path}"
+        | HostAssembliesError.UnsupportedRuntime unsupported ->
+            $"the CoreLib %s{unsupported.CoreLib} is .NET major %d{unsupported.FoundMajor}, which PawPrint does not support"
+        | HostAssembliesError.UnsupportedPlatform native ->
+            $"the application's runtime is built for %O{native}, whose host PawPrint does not model"
+        | HostAssembliesError.UnsupportedHost (found, expected) ->
+            $"this machine's runtime identifier is %s{found}, but the installed runtime is built for %s{expected}, and PawPrint cannot say which assets the host would choose"
+        | HostAssembliesError.RuntimeIdSet value ->
+            $"DOTNET_RUNTIME_ID is set to %s{value}, and PawPrint does not model a host told to use another runtime identifier. Unset it."
+        | HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible (HostPolicyUnreproducible.UnmodelledSettings settings)) ->
+            $"these settings may make a real host look for assemblies outside the application and its frameworks, which PawPrint does not model: %A{settings}. Remove them."
+        | HostAssembliesError.Refused (HostPolicyRefusal.HostWouldFail failure) ->
+            $"a real host would fail to launch the application: %A{failure}"
+        | HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible reason) ->
+            $"PawPrint cannot reproduce which assemblies a real host would launch the application with: %A{reason}"
+        | HostAssembliesError.CoreClrMismatch reason ->
+            $"the application's runtime is not laid out as PawPrint expects: %s{reason}"
+
+    /// `read path`, or `None` if nothing is there.
+    let private readIfExists (path : string) : Result<byte[] option, HostAssembliesError> =
+        try
+            Ok (Some (File.ReadAllBytes path))
+        with
+        | :? FileNotFoundException
+        | :? DirectoryNotFoundException -> Ok None
+        | :? IOException
+        | :? UnauthorizedAccessException as e -> Error (HostAssembliesError.Unreadable (path, e.Message))
+
+    /// The simple name and culture (`None` if neutral) of the assembly at `path`, from its metadata.
+    let private entryOf (path : string) : Result<string * string option, HostAssembliesError> =
+        try
+            use stream = File.OpenRead path
+            use pe = new PEReader (stream)
+            let metadata = pe.GetMetadataReader ()
+            let definition = metadata.GetAssemblyDefinition ()
+
+            let culture =
+                match metadata.GetString definition.Culture with
+                | "" -> None
+                | culture -> Some culture
+
+            Ok (metadata.GetString definition.Name, culture)
+        with
+        | :? IOException
+        | :? UnauthorizedAccessException
+        | :? BadImageFormatException
+        | :? InvalidOperationException as e -> Error (HostAssembliesError.Unreadable (path, e.Message))
+
+    /// The frameworks a real host resolves for the application, highest level first, through the
+    /// `dotnet` at `muxer`, or the one the locator finds. A self-contained application has none.
+    let private frameworksOf
+        (muxer : string option)
+        (application : string)
+        : Result<ResolvedFramework list, HostAssembliesError>
+        =
+        try
+            DotnetRuntime.ResolveFrameworksForDll (application, Option.toObj muxer)
+            |> List.ofSeq
+            |> Ok
+        with
+        // What `ResolveFrameworksForDll` documents.
+        | :? ArgumentException
+        | :? FileNotFoundException
+        | :? DirectoryNotFoundException
+        | :? InvalidDataException
+        | :? NotSupportedException as e -> Error (HostAssembliesError.FrameworksUnresolved e.Message)
+
+    /// The portable runtime identifier of a host built with `native`, and the platform which names
+    /// its CoreCLR library.
+    let private identifierOf
+        (native : NativeRuntimeMachine)
+        : Result<string * HostPolicyPlatform, HostAssembliesError>
+        =
+        let architecture =
+            match native.Architecture with
+            | NativeArchitecture.X64 -> "x64"
+            | NativeArchitecture.Arm64 -> "arm64"
+
+        match native.OperatingSystem with
+        | NativeOperatingSystem.Linux -> Ok ($"linux-%s{architecture}", HostPolicyPlatform.Linux)
+        | NativeOperatingSystem.Apple -> Ok ($"osx-%s{architecture}", HostPolicyPlatform.MacOS)
+        | NativeOperatingSystem.FreeBSD
+        | NativeOperatingSystem.OpenBSD
+        | NativeOperatingSystem.NetBSD
+        | NativeOperatingSystem.SunOS
+        | NativeOperatingSystem.WithoutOverride -> Error (HostAssembliesError.UnsupportedPlatform native)
+
+    /// The runtime identifiers which a portable host built for `identifier` (as `identifierOf`
+    /// spells it) chooses assets by, most specific first (`s_host_rids`,
+    /// `hostpolicy/deps_format.cpp`).
+    let private identifiersOf (identifier : string) : string list =
+        match identifier.Split '-' with
+        | [| os ; architecture |] -> [ identifier ; os ; $"unix-%s{architecture}" ; "unix" ; "any" ]
+        | _ -> failwith $"logic error: %s{identifier} is not an OS and an architecture"
+
+    /// The names in `directory`, which the host lists when the application has no `deps.json`: its
+    /// `pal::readdir` omits an entry whose link leads nowhere.
+    let private listing (directory : string) : Result<string list, HostAssembliesError> =
+        try
+            Directory.EnumerateFileSystemEntries directory
+            |> Seq.filter Path.Exists
+            |> Seq.map (Path.GetFileName >> nonNull)
+            |> Seq.sort
+            |> List.ofSeq
+            |> Ok
+        with
+        | :? IOException
+        | :? UnauthorizedAccessException as e -> Error (HostAssembliesError.Unreadable (directory, e.Message))
+
+    /// Whether a runtimeconfig with these contents may set `additionalProbingPaths`. This errs
+    /// towards saying so: it looks for the name anywhere in the file, comments and values
+    /// included, with JSON's `\u` escapes read.
+    let internal mayAddProbingPaths (contents : byte[]) : bool =
+        let text =
+            Regex.Replace (
+                Encoding.UTF8.GetString contents,
+                @"\\u([0-9A-Fa-f]{4})",
+                fun (m : Match) -> string<char> (char (Convert.ToInt32 (m.Groups.[1].Value, 16)))
+            )
+
+        text.Contains ("additionalProbingPaths", StringComparison.Ordinal)
+
+    /// Whether `properties` set the host's switch `name`, in any case, to anything but `false`. The
+    /// host takes only `true` as on, and one of the two switches only in its exact case.
+    let private isOn (name : string) (properties : AppContextProperties list) : bool =
+        properties
+        |> Seq.collect (AppContextProperties.toMap >> Map.toSeq)
+        |> Seq.exists (fun (key, value) ->
+            String.Equals (key, name, StringComparison.OrdinalIgnoreCase)
+            && not (String.Equals (value, "false", StringComparison.OrdinalIgnoreCase))
+        )
+
+    /// The settings that may make the host look beyond the application and its frameworks. A
+    /// variable that gives one counts whatever it names, even if nothing is there.
+    let private settingsOf
+        (environment : string list)
+        (workingDirectory : string)
+        (properties : AppContextProperties)
+        (application : string)
+        (frameworks : ResolvedFramework list)
+        : Result<HostPolicySettings, HostAssembliesError>
+        =
+        let variable (name : string) : string list =
+            HostRuntimeConfig.environmentVariable name environment
+            |> Option.filter (fun value -> value <> "")
+            |> Option.toList
+
+        // `<Directory>/<Name>.runtimeconfig.json` is spelled as the runtimeconfig of `<Name>.dll`.
+        let configured =
+            application
+            :: (frameworks |> List.map (fun f -> Path.Combine (f.Directory, f.Name + ".dll")))
+
+        let rec probingPaths (found : string list) (paths : string list) : Result<string list, HostAssembliesError> =
+            match paths with
+            | [] -> Ok (List.rev found)
+            | path :: rest ->
+                match readIfExists path with
+                | Error e -> Error e
+                | Ok (Some contents) when mayAddProbingPaths contents ->
+                    probingPaths ($"additionalProbingPaths in %s{path}" :: found) rest
+                | Ok _ -> probingPaths found rest
+
+        configured
+        |> List.collect (fun dll -> [ RuntimeConfig.pathForAssembly dll ; RuntimeConfig.devPathForAssembly dll ])
+        |> probingPaths []
+        |> Result.map (fun probingPaths ->
+            let allProperties =
+                properties
+                :: (configured |> List.tail |> List.map (HostRuntimeConfig.forAssembly environment))
+
+            // A framework's directory is `<root>/shared/<name>/<version>`, and the store is beside
+            // the `dotnet` in `<root>`.
+            let stores =
+                frameworks
+                |> List.map (fun f -> Path.GetFullPath (Path.Combine (f.Directory, "..", "..", "..", "store")))
+                |> List.distinct
+                |> List.filter Path.Exists
+
+            // `pal::get_default_servicing_directory` spells its fallback without a leading `/`.
+            let servicing =
+                variable "CORE_SERVICING"
+                @ ([ Path.Combine (workingDirectory, "opt", "coreservicing") ]
+                   |> List.filter Path.Exists)
+
+            {
+                UseRidGraph = isOn "System.Runtime.Loader.UseRidGraph" allProperties
+                SetAppPaths = isOn "Microsoft.NETCore.DotNetHostPolicy.SetAppPaths" allProperties
+                AdditionalProbingPaths = probingPaths
+                AdditionalDepsJsons = variable "DOTNET_ADDITIONAL_DEPS"
+                SharedStores = variable "DOTNET_SHARED_STORE" @ stores
+                ServicingDirectory = List.tryHead servicing
+            }
+        )
+
+    /// The check which `HostPolicyResolution.CoreClr` asks of a caller that can see links.
+    let private checkCoreClr
+        (platform : HostPolicyPlatform)
+        (resolution : HostPolicyResolution)
+        : Result<TrustedPlatformAssemblies, HostAssembliesError>
+        =
+        let libraryName =
+            match platform with
+            | HostPolicyPlatform.Linux -> "libcoreclr.so"
+            | HostPolicyPlatform.MacOS -> "libcoreclr.dylib"
+
+        let beside (path : string) (name : string) : string =
+            Path.Combine (nonNull (Path.GetDirectoryName path), name)
+
+        let mismatch (reason : string) : Result<TrustedPlatformAssemblies, HostAssembliesError> =
+            Error (HostAssembliesError.CoreClrMismatch reason)
+
+        match HostPath.realPath resolution.CoreClr with
+        | Error reason -> mismatch reason
+        | Ok found when (beside found coreLibFileName).Contains ':' ->
+            mismatch $"CoreCLR splits the path %s{beside found coreLibFileName} at its colon"
+        | Ok found ->
+
+        match HostPath.realPath (beside found libraryName) with
+        | Error reason -> mismatch reason
+        | Ok loaded ->
+
+        match TrustedPlatformAssemblies.tryFindIgnoringCase "System.Private.CoreLib" resolution.Tpa with
+        | None -> failwith "logic error: HostPolicy.resolveTpa gave a TPA without a CoreLib"
+        | Some (_, named) ->
+
+        match HostPath.realPath (beside loaded coreLibFileName), HostPath.realPath named with
+        | Error reason, _
+        | _, Error reason -> mismatch reason
+        | Ok loaded, Ok named when loaded = named -> Ok resolution.Tpa
+        | Ok loaded, Ok named ->
+            mismatch $"CoreCLR loads the CoreLib %s{loaded}, but the trusted platform assemblies name %s{named}"
+
+    /// The trusted platform assemblies a real host would give the application at `application`, an
+    /// absolute path with its links resolved, or why PawPrint cannot say.
+    ///
+    /// `environment` (as `NAME=value` entries) and `workingDirectory` are those it is launched in,
+    /// and `properties` what `HostRuntimeConfig.forAssembly environment application` gave.
+    /// `muxer` is the `dotnet` that launches a framework-dependent application, or `None` for the
+    /// one `DotnetRuntime.ResolveFrameworksForDll` finds. That function reads this process's own
+    /// `DOTNET_ROLL_FORWARD` variables, not `environment`'s.
+    ///
+    /// Settings that may make a host look for assemblies elsewhere are refused, not followed.
+    let resolve
+        (loggerFactory : ILoggerFactory)
+        (muxer : string option)
+        (environment : string list)
+        (workingDirectory : string)
+        (properties : AppContextProperties)
+        (application : string)
+        : Result<TrustedPlatformAssemblies, HostAssembliesError>
+        =
+        let directory = nonNull (Path.GetDirectoryName application)
+
+        match HostRuntimeConfig.environmentVariable "DOTNET_RUNTIME_ID" environment with
+        | Some value when value <> "" -> Error (HostAssembliesError.RuntimeIdSet value)
+        | _ ->
+
+        match entryOf application with
+        | Error e -> Error e
+        | Ok (entryName, entryCulture) ->
+
+        match frameworksOf muxer application with
+        | Error e -> Error e
+        | Ok frameworks ->
+
+        // The host that computes the list comes with the runtime, so the runtime's CoreLib says
+        // which host that is.
+        let coreLibPath =
+            match List.tryLast frameworks with
+            | Some lowest -> Path.Combine (lowest.Directory, coreLibFileName)
+            | None -> Path.Combine (directory, coreLibFileName)
+
+        if not (File.Exists coreLibPath) then
+            Error (HostAssembliesError.NoCoreLib coreLibPath)
+        else
+
+        let coreLib = Assembly.readFile loggerFactory coreLibPath
+
+        match EmulatedRuntime.classify coreLib with
+        | Error unsupported -> Error (HostAssembliesError.UnsupportedRuntime unsupported)
+        | Ok runtime ->
+
+        match identifierOf (NativeRuntimeMachine.ofCoreLib coreLib) with
+        | Error e -> Error e
+        | Ok (identifier, platform) ->
+
+        match settingsOf environment workingDirectory properties application frameworks with
+        | Error e -> Error e
+        | Ok settings ->
+
+        let manifest =
+            match readIfExists (Path.ChangeExtension (application, ".deps.json")) with
+            | Error e -> Error e
+            | Ok (Some contents) -> Ok (HostPolicyAppManifest.DepsJson contents)
+            | Ok None ->
+                listing directory
+                |> Result.map (fun names ->
+                    let library =
+                        match platform with
+                        | HostPolicyPlatform.Linux -> "libcoreclr.so"
+                        | HostPolicyPlatform.MacOS -> "libcoreclr.dylib"
+
+                    HostPolicyAppManifest.Listing (names, Path.Exists (Path.Combine (directory, library)))
+                )
+
+        match manifest with
+        | Error e -> Error e
+        | Ok manifest ->
+
+        let appDirectory : HostPolicyAppDirectory =
+            {
+                Directory = directory
+                Manifest = manifest
+                EntryFileName = nonNull (Path.GetFileName application)
+            }
+
+        let rec read
+            (found : HostPolicyFramework list)
+            (rest : ResolvedFramework list)
+            : Result<HostPolicyFramework list, HostAssembliesError>
+            =
+            match rest with
+            | [] -> Ok (List.rev found)
+            | framework :: rest ->
+                match readIfExists (Path.Combine (framework.Directory, framework.Name + ".deps.json")) with
+                | Error e -> Error e
+                | Ok depsJson ->
+                    let framework : HostPolicyFramework =
+                        {
+                            Name = framework.Name
+                            Directory = framework.Directory
+                            DepsJson = depsJson
+                        }
+
+                    read (framework :: found) rest
+
+        let launch =
+            match read [] frameworks with
+            | Error e -> Error e
+            | Ok [] -> Ok (HostPolicyLaunch.SelfContained appDirectory)
+            | Ok read ->
+                // The frameworks are installed on this machine, so its host is the one that runs.
+                // One not built for the portable identifier, such as a musl build, has its own list.
+                if RuntimeInformation.RuntimeIdentifier <> identifier then
+                    Error (HostAssembliesError.UnsupportedHost (RuntimeInformation.RuntimeIdentifier, identifier))
+                else
+                    HostPolicyLaunch.FrameworkDependent (
+                        HostPolicyApplication.OnDisk appDirectory,
+                        identifiersOf identifier,
+                        List.take (read.Length - 1) read,
+                        List.last read
+                    )
+                    |> Ok
+
+        match launch with
+        | Error e -> Error e
+        | Ok launch ->
+
+        HostPolicy.resolveTpa
+            {
+                Runtime = runtime
+                Platform = platform
+                Launch = launch
+                EntryAssemblyName = entryName
+                EntryAssemblyCulture = entryCulture
+                Settings = settings
+            }
+        |> Result.mapError HostAssembliesError.Refused
+        |> Result.bind (checkCoreClr platform)
