@@ -14,6 +14,8 @@ type OpenSslError =
     | HkdfWrongOutputLength
     /// The shim's check of an RSA key it has decoded.
     | InvalidRsaKey of RsaKeyFault
+    /// `EVP_PKEY_sign` for RSA, or the shim's check before it.
+    | RsaSigning of RsaSigningFailure
 
 /// What a guest can learn of an `OpenSslError`.
 type OpenSslErrorReport =
@@ -50,6 +52,10 @@ module OpenSslError =
             OpenSslError.InvalidRsaKey RsaKeyFault.BadDQ
             OpenSslError.InvalidRsaKey RsaKeyFault.PrimesNotCoprime
             OpenSslError.InvalidRsaKey RsaKeyFault.BadInverseQ
+            OpenSslError.RsaSigning RsaSigningFailure.NoPrivateKey
+            OpenSslError.RsaSigning RsaSigningFailure.WrongHashLength
+            OpenSslError.RsaSigning (RsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pkcs1)
+            OpenSslError.RsaSigning (RsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pss)
         ]
 
     /// The code and text of an error in an RSA key, the text without the code.
@@ -86,6 +92,27 @@ module OpenSslError =
         | RsaKeyFault.PrimesNotCoprime -> bignum 0x6Cu "BN_mod_inverse" 0x6Eu "no inverse"
         | RsaKeyFault.BadInverseQ -> rsa 0x7Eu "iqmp not inverse of q"
 
+    /// The code and text of a failure to sign, the text without the code.
+    let private rsaSigningReport (version : OpenSslVersion) (failure : RsaSigningFailure) : uint32 * string =
+        match version with
+        | OpenSslVersion.V1_1_1w ->
+            match failure with
+            // The shim's own, under a function that OpenSSL has no name for.
+            | RsaSigningFailure.NoPrivateKey -> 0x04084093u, "rsa routines::value missing"
+            | RsaSigningFailure.WrongHashLength -> 0x0408E08Fu, "rsa routines:pkey_rsa_sign:invalid digest length"
+            | RsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pkcs1 ->
+                0x04075070u, "rsa routines:RSA_sign:digest too big for rsa key"
+            | RsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pss ->
+                0x0409806Eu, "rsa routines:RSA_padding_add_PKCS1_PSS_mgf1:data too large for key size"
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22 ->
+            match failure with
+            | RsaSigningFailure.WrongHashLength -> 0x1C8000A6u, "Provider routines::invalid digest length"
+            | RsaSigningFailure.NoPrivateKey
+            | RsaSigningFailure.KeyTooSmall _ -> 0x1C880004u, "Provider routines::RSA lib"
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 -> 0x030000EAu, "digital envelope routines::provider signature failure"
+
     /// How `version` reports `error`, or `None` if it has not been seen to.
     let tryReport (version : OpenSslVersion) (error : OpenSslError) : OpenSslErrorReport option =
         // The version decides how the parts are packed into the code, and only 1.1.1 names the function.
@@ -114,6 +141,7 @@ module OpenSslError =
             report 0x1C80008Bu "Provider routines::wrong output buffer size"
         | (OpenSslError.HkdfNoOutput | OpenSslError.HkdfWrongOutputLength), OpenSslVersion.V1_1_1w -> None
         | OpenSslError.InvalidRsaKey fault, version -> rsaKeyReport version fault ||> report
+        | OpenSslError.RsaSigning failure, version -> rsaSigningReport version failure ||> report
 
     /// How `version` reports `error`. Throws if it has not been seen to.
     let report (version : OpenSslVersion) (error : OpenSslError) : OpenSslErrorReport =
