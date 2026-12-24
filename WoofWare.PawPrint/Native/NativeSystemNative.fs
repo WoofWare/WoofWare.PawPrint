@@ -251,6 +251,18 @@ module NativeSystemNative =
 
         state.MapKernel (EmulatedKernel.withLastSystemError ctx.Thread (UnixError.toRawErrnoUnder numbering error))
 
+    /// Record what a C library function that succeeded left in errno.
+    let private withErrnoOnSuccess
+        (ctx : NativeCallContext)
+        (errno : ErrnoOnSuccess)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        match errno with
+        | ErrnoOnSuccess.Untouched -> state
+        | ErrnoOnSuccess.Cleared -> state.MapKernel (EmulatedKernel.withLastSystemError ctx.Thread 0)
+        | ErrnoOnSuccess.Left error -> withErrnoOnly ctx error state
+
     /// Write back the system a syscall failed from, and record the errno that
     /// failure produced. A failure still changes the system in general: `flock`
     /// advances the descriptor table before it discovers the conflict.
@@ -3793,7 +3805,7 @@ module NativeSystemNative =
                     $"%s{operation}: refusing to honour the allocating `getcwd(NULL, %d{bufferSize})` extension (PawPrint models only the caller-supplied-buffer form, which is the only one CoreLib uses)"
             else
 
-            let cwd =
+            let answer, system =
                 try
                     UnixPathResolution.getcwd
                         (state.Kernel.Caller ctx.Thread)
@@ -3815,7 +3827,7 @@ module NativeSystemNative =
                             ])
                         e
 
-            match cwd with
+            match answer with
             | GetCwdAnswer.Failed error ->
                 // Nothing is written here, and the buffer pointer is
                 // deliberately not resolved: a call that writes nothing cannot
@@ -3823,15 +3835,14 @@ module NativeSystemNative =
                 // Darwin's own failure paths do scribble on the destination;
                 // docs/divergences.md records what they leave and why this does
                 // not reproduce it.
-                fail error state
+                withAnswered system state |> fail error
             | GetCwdAnswer.Reported terminated ->
 
             // Success returns the caller's own buffer, which is what `getcwd`
             // promises; note CoreLib only tests it against NULL and then decodes
             // `arg0`, so faithfulness here is for guests that hand-roll the
-            // P/Invoke. errno is left untouched, per Unix convention (and
-            // CoreLib has already zeroed it via `Marshal.SetLastSystemError 0`
-            // immediately before the call).
+            // P/Invoke. So is what it leaves in errno, which CoreLib zeroes
+            // immediately before the call.
             let destination =
                 match BufferPointer.dereferenceable bufferPointer with
                 | Some destination -> destination
@@ -3839,7 +3850,12 @@ module NativeSystemNative =
                     failwith
                         $"%s{operation}: the kernel reported a path for a buffer that names no storage. Every such buffer is answered or refused before the transfer (this is an interpreter bug)."
 
-            writeBytesThrough ctx operation destination terminated state
+            let errno =
+                GetCwdErrno.onSuccess operation ctx.Thread (terminated.RemoveAt (terminated.Length - 1)) state.Kernel
+
+            withAnswered system state
+            |> withErrnoOnSuccess ctx errno
+            |> writeBytesThrough ctx operation destination terminated
             |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer destination) ctx.Thread
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "byte* (byte*, int)"
@@ -6544,9 +6560,12 @@ module NativeSystemNative =
                 |> NativeCall.readNullTerminatedBytes operation ctx.BaseClassTypes state
                 |> ImmutableArray.CreateRange
 
-            match
+            let answer, kernel =
                 RealPath.resolve operation (darwinRowAdvice state.Kernel.UnixPlatform) ctx.Thread path state.Kernel
-            with
+
+            let state = withAnswered kernel.System state
+
+            match answer with
             | RealPathAnswer.Failed error -> withErrnoOnly ctx error state |> complete ManagedPointerSource.Null
             | RealPathAnswer.Resolved (resolved, errno) ->
 
@@ -6567,11 +6586,8 @@ module NativeSystemNative =
                     size
                     state
 
-            let state = writeBytesThrough ctx operation block terminated state
-
-            match errno with
-            | None -> state
-            | Some error -> withErrnoOnly ctx error state
+            writeBytesThrough ctx operation block terminated state
+            |> withErrnoOnSuccess ctx errno
             |> complete block
         | _ -> NativeCall.refuseDeclaration ctx "byte* (byte* path)"
 
