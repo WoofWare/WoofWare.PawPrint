@@ -1,0 +1,114 @@
+# RSA and elliptic curves behind System.Security.Cryptography
+
+Status: decisions D and E were made on 2026-12-24, and the stages below follow them. This is stage 10 of `docs/plans/2026-12-22-crypto-primitives.md`,
+whose decisions stand: every algorithm is written in F# here, an OpenSSL version is accepted only once it has been
+measured, and randomised operations draw on the simulated kernel's randomness.
+
+*Read* means read from dotnet/runtime at the .NET 10 commit `flake.nix` pins. *Measured* means run on 2026-12-23 with
+real .NET 10 on linux-arm64, over each OpenSSL that `OpenSslVersion` names, with one 2048-bit RSA key and one P-256 key.
+
+## What is different about these
+
+**They fail in ordinary use.** A digest or a cipher does not fail for a caller that goes through CoreLib. A decryption
+with the wrong key does, and so does importing a damaged one. CoreLib then asks the shim for OpenSSL's error
+(`CryptoNative_ErrGetExceptionError`, `CryptoNative_ErrErrorStringN`), and throws a `CryptographicException` whose
+message and `HResult` are that error. PawPrint models no error queue yet, so the run stops there.
+
+**They take and give keys as DER.** CoreLib writes a key's parameters as PKCS#8 or SubjectPublicKeyInfo and hands the
+bytes to `CryptoNative_DecodePkcs8PrivateKey` or `CryptoNative_DecodeSubjectPublicKeyInfo`; an export is the reverse
+(*read*). So the natives need a DER reader and writer before any arithmetic.
+
+**Some answers are random.** Key generation, encryption padding, PSS salts and ECDSA nonces. No recorded output can
+check these, so they are tested by whether real .NET accepts what PawPrint made, and the reverse.
+
+## What was measured
+
+Everything that is a function of its input agreed on all five versions: the PKCS#1 signature, both exports of the key,
+and the ECDH secret. So did which keys and ciphertexts are rejected. What differs is the error:
+
+| Failure | 1.1.1w | 3.0.2 and 3.0.22 | 3.5.10 and 3.6.5 |
+|---|---|---|---|
+| Decrypt, bad PKCS#1 padding | `04065072` | `02000072` | `02000072` |
+| Decrypt, bad OAEP padding | `04099079` | `02000079` | `02000079` |
+| Decrypt, input above the modulus (OAEP) | `04065084` | `1C8000A2` | `1C8000A2` |
+| Import, `d` does not match `e` | `0400007B` | `0200007B` | `0200007B` |
+| Sign without a private key | `04084093` | `1C880004` | `030000EA` |
+| Import, point not on the curve | `1012606B` | `0800006B` | `0800006B` |
+
+The text follows from the code: `error:02000072:rsa routines::padding check failed`. A signature that does not verify is
+not an error: it answers false.
+
+* The generated RSA keys, one of 512 bits and one of 1024 on each version, had the exponent 65537, exactly the bits
+  asked for, and `p > q`.
+* All 16 curves tried exist on all five versions, from the NIST ones to `secp160r1`, `brainpoolP512r1` and `sect571r1`.
+* Two ECDSA signatures of one hash differ on every version, so the nonce is random.
+
+Timed in .NET's `BigInteger` on a busy laptop: a 2048-bit private operation takes about 10 ms, a 4096-bit one 100 ms,
+generating a 2048-bit key about 1 second, and a P-256 scalar multiplication under 10 ms. That is fast enough, and it is
+in the host, not in the guest's IL.
+
+## Decisions
+
+### Decision D: what a failure gives
+
+Patrick chose the first of these.
+
+1. **The error real .NET gives, from a table of the ones measured (chosen).** Each failure PawPrint detects is a
+   case of a union, and a function gives its code and text for each `OpenSslVersion`. A failure not in the table stops
+   the run by name. A guest that catches a failed decryption then behaves, message and `HResult` included, as it would
+   on that machine.
+2. **Stop at every failure by name.** Much less to measure, but a guest that tries a wrong key and catches the
+   exception cannot run.
+3. **Throw a `CryptographicException` with no message.** `CreateOpenSslCryptographicException` does that when the error
+   queue is empty. It is an answer no real machine gives here, so it is the kind of divergence this project exists to
+   avoid.
+
+Two refusals that exist today become exceptions with it: HKDF with an `info` that is too long, and the
+one-shot triple DES methods given a 16-byte key.
+
+### Decision E: which curves
+
+Patrick chose the first of these.
+
+1. **P-256, P-384 and P-521, and the rest refused by name (chosen).** They are the ones TLS and JSON web tokens use,
+   and they share one form of the curve equation, with `a = -3`.
+2. **Every prime curve OpenSSL has**, adding the Brainpool, `secp` and SM2 ones. The arithmetic is the same but for `a`,
+   and each needs its constants and its own tests.
+3. **Every curve**, which adds arithmetic over binary fields for the `sect` ones, used by nothing else.
+
+Starting with 1 does not make 2 harder: a curve is a record of its constants.
+
+## Not a decision, but worth knowing
+
+* **`BigInteger`, not limbs written here.** Poly1305 uses it already. It is managed code that reads nothing from the host.
+* **Generated keys are not the ones OpenSSL would generate from the same randomness.** They have the properties measured
+  above and come from the kernel's randomness, so a run replays. Reproducing OpenSSL's search would tie PawPrint to one
+  version's internals, for bytes that no guest can predict.
+* **Timing is not modelled.** Blinding and constant-time arithmetic change no answer, so there is neither.
+
+## Stages
+
+One PR each.
+
+1. **The error queue.** `CryptoNative_ErrClearError`, `ErrGetExceptionError` and `ErrErrorStringN`, and the two refusals
+   above turned into the exceptions real .NET throws. Useful without any of what follows.
+2. **RSA keys.** A table of `EVP_PKEY`s with reference counts, DER in both directions, and the shim's own check of an
+   imported key (`QuickRsaCheck`).
+3. **RSA signatures**, PKCS#1 first, whose bytes real .NET can check exactly, then PSS.
+4. **RSA encryption**, PKCS#1 and OAEP.
+5. **RSA key generation.**
+6. **EC keys**: named curves, import, export and generation.
+7. **ECDSA**, then **ECDH**.
+
+Not planned: explicitly parameterised curves, keys held by an OpenSSL engine or provider, DSA, the post-quantum
+algorithms, KMAC, and X.509 certificates, which need all of this and a good deal more. Each stays refused by name.
+
+## Tests
+
+* **Deterministic answers against the host's**, over generated keys and messages: PKCS#1 signatures, decryption, exports
+  and ECDH.
+* **Randomised answers both ways round**: the host verifies or decrypts what PawPrint made, and PawPrint what the host
+  made.
+* **Failures against the measured table**, on each `OpenSslVersion`, from a guest that prints the exception's message and
+  `HResult`.
+* **Published vectors** for each primitive (Wycheproof's cover the damaged inputs).
