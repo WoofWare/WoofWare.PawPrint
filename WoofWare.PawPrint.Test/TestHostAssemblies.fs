@@ -30,11 +30,11 @@ module TestHostAssemblies =
 
         $"""{{"runtimeOptions":{{"tfm":"%s{tfm}","rollForward":"Disable","framework":{{"name":"Microsoft.NETCore.App","version":"%s{version}"}}%s{options}}}}}"""
 
-    /// An application, with no `deps.json`, launched in a directory of its own.
+    /// An application with no `deps.json`, and a directory for what a test puts elsewhere.
     type private Launch =
         {
             Application : string
-            WorkingDirectory : string
+            Elsewhere : string
         }
 
     let private withLaunch (options : string) (body : Launch -> unit) : unit =
@@ -43,8 +43,8 @@ module TestHostAssemblies =
         try
             let root' = FrameworkUnderTest.resolveLinks root.FullName
             let application = Path.Combine (root', "app", guestName + ".dll")
-            let workingDirectory = Path.Combine (root', "work")
-            Directory.CreateDirectory workingDirectory |> ignore<DirectoryInfo>
+            let elsewhere = Path.Combine (root', "elsewhere")
+            Directory.CreateDirectory elsewhere |> ignore<DirectoryInfo>
 
             Directory.CreateDirectory (Path.GetDirectoryName application)
             |> ignore<DirectoryInfo>
@@ -55,7 +55,7 @@ module TestHostAssemblies =
             body
                 {
                     Application = application
-                    WorkingDirectory = workingDirectory
+                    Elsewhere = elsewhere
                 }
         finally
             root.Delete true
@@ -70,7 +70,6 @@ module TestHostAssemblies =
             NullLoggerFactory.Instance
             (Some muxer)
             environment
-            launch.WorkingDirectory
             (HostRuntimeConfig.forAssembly environment launch.Application)
             launch.Application
 
@@ -122,17 +121,63 @@ module TestHostAssemblies =
                 | other -> failwith $"expected RuntimeIdSet, got %A{other}"
             )
 
+    /// What the host's directory listing leaves out: a link that leads nowhere, by either way it is
+    /// looked for.
     [<Test>]
-    let ``A servicing directory under the working directory is refused`` () : unit =
+    let ``Links that lead nowhere are not the application's files`` () : unit =
         withLaunch
             ""
             (fun launch ->
-                let servicing = Path.Combine (launch.WorkingDirectory, "opt", "coreservicing")
-                Directory.CreateDirectory servicing |> ignore<DirectoryInfo>
+                let directory = Path.GetDirectoryName launch.Application
 
-                resolve [] launch
-                |> refusedSettings
-                |> shouldEqual [ HostPolicySetting.ServicingDirectory servicing ]
+                let library =
+                    if OperatingSystem.IsMacOS () then
+                        "libcoreclr.dylib"
+                    else
+                        "libcoreclr.so"
+
+                for name in [ "Dangling.dll" ; library ] do
+                    File.CreateSymbolicLink (Path.Combine (directory, name), Path.Combine (directory, "nowhere"))
+                    |> ignore<FileSystemInfo>
+
+                File.WriteAllBytes (Path.Combine (directory, "Real.dll"), [| 0uy |])
+
+                match resolve [] launch with
+                | Error e -> failwith (HostAssemblies.describe e)
+                | Ok tpa ->
+                    let paths = TrustedPlatformAssemblies.toMap tpa
+                    paths |> Map.containsKey "Dangling" |> shouldEqual false
+                    paths |> Map.containsKey "Real" |> shouldEqual true
+            )
+
+    /// The host lists an empty file and not a device, and PawPrint cannot tell them apart.
+    [<Test>]
+    let ``An assembly's name on a device is refused`` () : unit =
+        withLaunch
+            ""
+            (fun launch ->
+                let device = Path.Combine (Path.GetDirectoryName launch.Application, "Device.dll")
+                File.CreateSymbolicLink (device, "/dev/null") |> ignore<FileSystemInfo>
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual device
+                | other -> failwith $"expected Unreadable, got %A{other}"
+            )
+
+    /// The host launches this as framework-dependent, on no framework, and fails.
+    [<Test>]
+    let ``An empty list of frameworks is not a self-contained application`` () : unit =
+        withLaunch
+            ""
+            (fun launch ->
+                File.WriteAllText (
+                    RuntimeConfig.pathForAssembly launch.Application,
+                    """{"runtimeOptions":{"frameworks":[]}}"""
+                )
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.FrameworksUnresolved _) -> ()
+                | other -> failwith $"expected FrameworksUnresolved, got %A{other}"
             )
 
     /// In the main runtimeconfig, in the dev one, and with its name written in escapes.
@@ -170,11 +215,11 @@ module TestHostAssemblies =
                 )
                 |> String.concat ""
 
-            HostAssemblies.mayAddProbingPaths (Encoding.UTF8.GetBytes $"""{{"%s{spelled}":[]}}""")
+            HostAssemblies.mayName name (Encoding.UTF8.GetBytes $"""{{"%s{spelled}":[]}}""")
 
         FsCheck.Check.QuickThrowOnFailure property
 
-        HostAssemblies.mayAddProbingPaths (Encoding.UTF8.GetBytes (runtimeConfig ""))
+        HostAssemblies.mayName name (Encoding.UTF8.GetBytes (runtimeConfig ""))
         |> shouldEqual false
 
     [<Test>]
@@ -286,12 +331,12 @@ module TestHostAssemblies =
                     File.Copy (file, Path.Combine (directory, Path.GetFileName file))
 
                 let coreLib = "System.Private.CoreLib.dll"
-                File.WriteAllBytes (Path.Combine (launch.WorkingDirectory, "libcoreclr.so"), [||])
-                File.Copy (Path.Combine (pack, coreLib), Path.Combine (launch.WorkingDirectory, coreLib))
+                File.WriteAllBytes (Path.Combine (launch.Elsewhere, "libcoreclr.so"), [||])
+                File.Copy (Path.Combine (pack, coreLib), Path.Combine (launch.Elsewhere, coreLib))
 
                 File.CreateSymbolicLink (
                     Path.Combine (directory, "libcoreclr.so"),
-                    Path.Combine (launch.WorkingDirectory, "libcoreclr.so")
+                    Path.Combine (launch.Elsewhere, "libcoreclr.so")
                 )
                 |> ignore<FileSystemInfo>
 
@@ -341,7 +386,7 @@ module TestHostAssemblies =
         withLaunch
             ""
             (fun launch ->
-                let root = Path.Combine (launch.WorkingDirectory, "dotnet-root")
+                let root = Path.Combine (launch.Elsewhere, "dotnet-root")
                 let muxer = copyInstallation root
                 let framework = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
 

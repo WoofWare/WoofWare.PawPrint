@@ -66,6 +66,13 @@ module internal HostAssemblies =
         | HostAssembliesError.CoreClrMismatch reason ->
             $"the application's runtime is not laid out as PawPrint expects: %s{reason}"
 
+    /// Whether `path` names something, once its links are followed: what the host's `file_exists`
+    /// asks. `Path.Exists` would say yes to a link that leads nowhere.
+    let private exists (path : string) : bool =
+        match HostPath.realPath path with
+        | Ok _ -> true
+        | Error _ -> false
+
     /// `read path`, or `None` if nothing is there.
     let private readIfExists (path : string) : Result<byte[] option, HostAssembliesError> =
         try
@@ -99,6 +106,19 @@ module internal HostAssemblies =
         | :? BadImageFormatException
         | :? InvalidOperationException as e -> Error (HostAssembliesError.Unreadable (path, e.Message))
 
+    /// Whether a runtimeconfig with these contents may have a member named `name`. This errs towards
+    /// saying so: it looks for the quoted name anywhere in the file, comments and values included,
+    /// with JSON's `\u` escapes read.
+    let internal mayName (name : string) (contents : byte[]) : bool =
+        let text =
+            Regex.Replace (
+                Encoding.UTF8.GetString contents,
+                @"\\u([0-9A-Fa-f]{4})",
+                fun (m : Match) -> string<char> (char (Convert.ToInt32 (m.Groups.[1].Value, 16)))
+            )
+
+        text.Contains ("\"" + name + "\"", StringComparison.Ordinal)
+
     /// The frameworks a real host resolves for the application, highest level first, through the
     /// `dotnet` at `muxer`, or the one the locator finds. A self-contained application has none.
     let private frameworksOf
@@ -107,9 +127,29 @@ module internal HostAssemblies =
         : Result<ResolvedFramework list, HostAssembliesError>
         =
         try
-            DotnetRuntime.ResolveFrameworksForDll (application, Option.toObj muxer)
-            |> List.ofSeq
-            |> Ok
+            let frameworks =
+                DotnetRuntime.ResolveFrameworksForDll (application, Option.toObj muxer)
+                |> List.ofSeq
+
+            // The locator resolves nothing both for a self-contained application and for one whose
+            // `frameworks` is an empty array, which the host launches as framework-dependent.
+            let configs =
+                [
+                    RuntimeConfig.pathForAssembly application
+                    RuntimeConfig.devPathForAssembly application
+                ]
+
+            if
+                frameworks.IsEmpty
+                && configs
+                   |> List.exists (fun path -> File.Exists path && mayName "frameworks" (File.ReadAllBytes path))
+            then
+                Error (
+                    HostAssembliesError.FrameworksUnresolved
+                        "its runtimeconfig has a list of frameworks which names none"
+                )
+            else
+                Ok frameworks
         with
         // What `ResolveFrameworksForDll` documents.
         | :? ArgumentException
@@ -146,32 +186,40 @@ module internal HostAssemblies =
         | [| os ; architecture |] -> [ identifier ; os ; $"unix-%s{architecture}" ; "unix" ; "any" ]
         | _ -> failwith $"logic error: %s{identifier} is not an OS and an architecture"
 
-    /// The names in `directory`, which the host lists when the application has no `deps.json`: its
-    /// `pal::readdir` omits an entry whose link leads nowhere.
+    /// The names in `directory` as the host's `pal::readdir` lists them, which it does when the
+    /// application has no `deps.json`: those of regular files and directories, links followed.
+    ///
+    /// No managed API tells a device, pipe or socket from an empty regular file, so an entry named as
+    /// an assembly which is one or the other is refused. Any other entry's kind does not matter,
+    /// since the host reads only assemblies from the listing.
     let private listing (directory : string) : Result<string list, HostAssembliesError> =
+        let isEmptyAssembly (path : string) : bool =
+            (path.EndsWith (".dll", StringComparison.OrdinalIgnoreCase)
+             || path.EndsWith (".exe", StringComparison.OrdinalIgnoreCase))
+            && (
+                match HostPath.realPath path with
+                | Error _ -> false
+                | Ok target -> not (Directory.Exists target) && FileInfo(target).Length = 0L
+            )
+
         try
-            Directory.EnumerateFileSystemEntries directory
-            |> Seq.filter Path.Exists
-            |> Seq.map (Path.GetFileName >> nonNull)
-            |> Seq.sort
-            |> List.ofSeq
-            |> Ok
+            let entries =
+                Directory.EnumerateFileSystemEntries directory
+                |> Seq.filter exists
+                |> List.ofSeq
+
+            match entries |> List.tryFind isEmptyAssembly with
+            | Some empty ->
+                Error (
+                    HostAssembliesError.Unreadable (
+                        empty,
+                        "it is empty, or not a regular file, and PawPrint cannot tell which, as the host does. Remove it."
+                    )
+                )
+            | None -> entries |> List.map (Path.GetFileName >> nonNull) |> List.sort |> Ok
         with
         | :? IOException
         | :? UnauthorizedAccessException as e -> Error (HostAssembliesError.Unreadable (directory, e.Message))
-
-    /// Whether a runtimeconfig with these contents may set `additionalProbingPaths`. This errs
-    /// towards saying so: it looks for the name anywhere in the file, comments and values
-    /// included, with JSON's `\u` escapes read.
-    let internal mayAddProbingPaths (contents : byte[]) : bool =
-        let text =
-            Regex.Replace (
-                Encoding.UTF8.GetString contents,
-                @"\\u([0-9A-Fa-f]{4})",
-                fun (m : Match) -> string<char> (char (Convert.ToInt32 (m.Groups.[1].Value, 16)))
-            )
-
-        text.Contains ("additionalProbingPaths", StringComparison.Ordinal)
 
     /// Whether `properties` set the host's switch `name`, in any case, to anything but `false`. The
     /// host takes only `true` as on, and one of the two switches only in its exact case.
@@ -187,7 +235,6 @@ module internal HostAssemblies =
     /// variable that gives one counts whatever it names, even if nothing is there.
     let private settingsOf
         (environment : string list)
-        (workingDirectory : string)
         (properties : AppContextProperties)
         (application : string)
         (frameworks : ResolvedFramework list)
@@ -209,7 +256,7 @@ module internal HostAssemblies =
             | path :: rest ->
                 match readIfExists path with
                 | Error e -> Error e
-                | Ok (Some contents) when mayAddProbingPaths contents ->
+                | Ok (Some contents) when mayName "additionalProbingPaths" contents ->
                     probingPaths ($"additionalProbingPaths in %s{path}" :: found) rest
                 | Ok _ -> probingPaths found rest
 
@@ -227,13 +274,11 @@ module internal HostAssemblies =
                 frameworks
                 |> List.map (fun f -> Path.GetFullPath (Path.Combine (f.Directory, "..", "..", "..", "store")))
                 |> List.distinct
-                |> List.filter Path.Exists
+                |> List.filter exists
 
-            // `pal::get_default_servicing_directory` spells its fallback without a leading `/`.
+            // Where .NET 10.0.15 and 11.0.0 were traced to look when the variable names nothing.
             let servicing =
-                variable "CORE_SERVICING"
-                @ ([ Path.Combine (workingDirectory, "opt", "coreservicing") ]
-                   |> List.filter Path.Exists)
+                variable "CORE_SERVICING" @ ([ "/opt/coreservicing" ] |> List.filter exists)
 
             {
                 UseRidGraph = isOn "System.Runtime.Loader.UseRidGraph" allProperties
@@ -286,8 +331,8 @@ module internal HostAssemblies =
     /// The trusted platform assemblies a real host would give the application at `application`, an
     /// absolute path with its links resolved, or why PawPrint cannot say.
     ///
-    /// `environment` (as `NAME=value` entries) and `workingDirectory` are those it is launched in,
-    /// and `properties` what `HostRuntimeConfig.forAssembly environment application` gave.
+    /// `environment` (as `NAME=value` entries) is the one it is launched in, and `properties` what
+    /// `HostRuntimeConfig.forAssembly environment application` gave.
     /// `muxer` is the `dotnet` that launches a framework-dependent application, or `None` for the
     /// one `DotnetRuntime.ResolveFrameworksForDll` finds. That function reads this process's own
     /// `DOTNET_ROLL_FORWARD` variables, not `environment`'s.
@@ -297,7 +342,6 @@ module internal HostAssemblies =
         (loggerFactory : ILoggerFactory)
         (muxer : string option)
         (environment : string list)
-        (workingDirectory : string)
         (properties : AppContextProperties)
         (application : string)
         : Result<TrustedPlatformAssemblies, HostAssembliesError>
@@ -337,7 +381,7 @@ module internal HostAssemblies =
         | Error e -> Error e
         | Ok (identifier, platform) ->
 
-        match settingsOf environment workingDirectory properties application frameworks with
+        match settingsOf environment properties application frameworks with
         | Error e -> Error e
         | Ok settings ->
 
@@ -353,7 +397,7 @@ module internal HostAssemblies =
                         | HostPolicyPlatform.Linux -> "libcoreclr.so"
                         | HostPolicyPlatform.MacOS -> "libcoreclr.dylib"
 
-                    HostPolicyAppManifest.Listing (names, Path.Exists (Path.Combine (directory, library)))
+                    HostPolicyAppManifest.Listing (names, exists (Path.Combine (directory, library)))
                 )
 
         match manifest with

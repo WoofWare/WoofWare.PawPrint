@@ -415,7 +415,6 @@ public static class Program
     /// trace gave. The application gets `runtimeConfig` beside it, where the App reads it.
     let private checkAppAgrees
         (description : string)
-        (scratch : string)
         (appDir : string)
         (runtimeConfig : string)
         (input : HostPolicyInput)
@@ -436,7 +435,6 @@ public static class Program
                 NullLoggerFactory.Instance
                 (Some RealRuntime.muxerPath)
                 []
-                scratch
                 (HostRuntimeConfig.forAssembly [] application)
                 application
 
@@ -840,7 +838,7 @@ public static class Program
 
                         let description = $"case %d{case}, seed %d{seed}: %s{description}"
                         let outcome = compare description input run
-                        checkAppAgrees description scratch appDir (frameworkDependentConfig configured) input
+                        checkAppAgrees description appDir (frameworkDependentConfig configured) input
                         yield outcome
                     finally
                         deleteTree root
@@ -926,7 +924,7 @@ public static class Program
                 }
 
             match compare "self-contained" input run with
-            | Compared.SameTpa -> checkAppAgrees "self-contained" scratch appDir config input
+            | Compared.SameTpa -> checkAppAgrees "self-contained" appDir config input
             | other -> Assert.Fail $"Expected a TPA to compare, got %A{other}"
         finally
             deleteTree root
