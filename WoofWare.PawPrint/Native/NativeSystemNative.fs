@@ -6298,7 +6298,8 @@ module NativeSystemNative =
         match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
         | Some (ParkedSyscall.PipeRead _)
         | Some (ParkedSyscall.ConnectionRead _)
-        | Some (ParkedSyscall.InotifyRead _) ->
+        | Some (ParkedSyscall.InotifyRead _)
+        | Some (ParkedSyscall.DatagramReceive _) ->
             let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
 
             let outcome =
@@ -11389,48 +11390,29 @@ module NativeSystemNative =
         // The shim makes a `PollEvent` of its own, whose address no guest sees.
         let entries = PollEventsPal.convert [ fd, palEvents ]
 
-        let refusing (e : exn) : 'a =
-            KernelRefusal.fail $"%s{operation}: fd %d{fd}: waiting for it to be ready" e
+        let polled
+            (call :
+                UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+                    -> PollOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            (state : IlMachineState)
+            : PollOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+            =
+            try
+                call state.Kernel.System
+            with :? UnmodelledException as e ->
+                KernelRefusal.fail $"%s{operation}: fd %d{fd}: waiting for it to be ready" e
 
-        let rec attempt (state : IlMachineState) : NativeHandlerResult =
-            transfer
-                { ctx with
-                    State = state
-                }
-                operation
-                (fun error state ->
-                    match error with
-                    | UnixError.EAGAIN -> poll state
-                    | _ ->
-                        state
-                        |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
-                        |> NativeHandlerResult.completed
-                )
-
-        and poll (state : IlMachineState) : NativeHandlerResult =
-            let outcome =
-                try
-                    PollEventsPal.pollConverted
-                        (state.Kernel.Caller ctx.Thread)
-                        (UserBuffer.Mapped KernelAddress.ByValue)
-                        entries
-                        -1
-                        state.Kernel.System
-                with :? UnmodelledException as e ->
-                    refusing e
-
-            settle
-                (fun reported ->
-                    // Nothing else runs between the transfer and this poll, so the transfer
-                    // would fail as it just did, for ever.
-                    failwith
-                        $"%s{operation}: fd %d{fd}: the kernel said EAGAIN, and then at once that the descriptor is ready (events 0x%x{reported}). A real process would spin here (this is a bug in the kernel library)."
-                )
+        let poll (state : IlMachineState) : PollOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress> =
+            polled
+                (PollEventsPal.pollConverted
+                    (state.Kernel.Caller ctx.Thread)
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    entries
+                    -1)
                 state
-                outcome
 
-        and settle
-            (ready : int16 -> IlMachineState -> NativeHandlerResult)
+        let settle
+            (ready : IlMachineState -> NativeHandlerResult)
             (state : IlMachineState)
             (outcome : PollOutcome, system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
             : NativeHandlerResult
@@ -11442,7 +11424,7 @@ module NativeSystemNative =
                 if reported &&& (palHangUp ||| palError) <> 0s && reported &&& palEvents = 0s then
                     closed state
                 else
-                    ready reported state
+                    ready state
             | PollOutcome.Answered (reported, _) ->
                 failwith
                     $"%s{operation}: fd %d{fd}: a poll of one descriptor answered %A{reported} (this is a bug in the kernel library)."
@@ -11459,6 +11441,32 @@ module NativeSystemNative =
                 failwith
                     $"%s{operation}: fd %d{fd}: a poll of one descriptor failed with %O{error}, which none does (this is a bug in the kernel library)."
 
+        // The shim tries again at once, and will find what it just did until another thread changes
+        // that: a Linux UDP socket with no port, for one, is ready to write to, though a write is
+        // EAGAIN while every port it could be given is taken.
+        let spin (state : IlMachineState) : NativeHandlerResult =
+            state
+            |> IlMachineState.mapFrame
+                ctx.Thread
+                state.ThreadState.[ctx.Thread].ActiveMethodState
+                (MethodState.withNativeLocals None)
+            |> NativeHandlerResult.yieldedRetainingFrame
+
+        let attempt (state : IlMachineState) : NativeHandlerResult =
+            transfer
+                { ctx with
+                    State = state
+                }
+                operation
+                (fun error state ->
+                    match error with
+                    | UnixError.EAGAIN -> settle spin state (poll state)
+                    | _ ->
+                        state
+                        |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+                        |> NativeHandlerResult.completed
+                )
+
         let state = ctx.State
 
         match
@@ -11466,26 +11474,8 @@ module NativeSystemNative =
         with
         | Some (ParkedSyscall.Poll _), _
         | Some (ParkedSyscall.KqueuePoll _), _ ->
-            let outcome =
-                try
-                    PollEventsPal.finish (state.Kernel.Caller ctx.Thread) state.Kernel.System
-                with :? UnmodelledException as e ->
-                    refusing e
-
-            settle (fun _ state -> attempt state) state outcome
-        | None, Some (NativeLocals.PollEntries _) ->
-            let outcome =
-                try
-                    PollEventsPal.pollConverted
-                        (state.Kernel.Caller ctx.Thread)
-                        (UserBuffer.Mapped KernelAddress.ByValue)
-                        entries
-                        -1
-                        state.Kernel.System
-                with :? UnmodelledException as e ->
-                    refusing e
-
-            settle (fun _ state -> attempt state) state outcome
+            settle attempt state (polled (PollEventsPal.finish (state.Kernel.Caller ctx.Thread)) state)
+        | None, Some (NativeLocals.PollEntries _) -> settle attempt state (poll state)
         // A first call, or one asleep in the transfer itself, or interrupted there: the
         // descriptor is a blocking one.
         | _ -> attempt state

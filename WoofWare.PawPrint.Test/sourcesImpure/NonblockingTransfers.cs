@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -142,6 +144,15 @@ unsafe class Program
         if (Read(reader, buffer) != 1 || buffer[0] != 4) return 8;
         other.Join();
         if (SystemNative_Close(reader) != 0 || SystemNative_Close(writer) != 0) return 9;
+
+        using (var receiver = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+        using (var sender = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+        {
+            receiver.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            other = Later(() => sender.SendTo(new byte[] { 6, 7 }, receiver.LocalEndPoint));
+            if (Read(receiver.Handle, buffer) != 2 || buffer[0] != 6 || buffer[1] != 7) return 12;
+            other.Join();
+        }
 
         // The shims' own check of the size, ahead of the descriptor's.
         if (SystemNative_ReadFromNonblocking(-1, null, -1) != -1 || LastError() != EINVAL) return 10;

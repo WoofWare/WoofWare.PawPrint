@@ -40,9 +40,9 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
 3. **Paths and metadata.** `UTimensat`, `FUTimens`, `LChflags`, `FChflags`, `MkFifo`, and .NET 11's `OpenAt`,
    `MkDirAt`, `UnlinkAt`.
 4. **Vectored files.** `PReadV`, `PWriteV`, and .NET 11's `ReadV`, `WriteV`, `ReadFromNonblocking`,
-   `WriteToNonblocking`. The first two are done, over the kernel's `preadv` and `pwritev`: one `preadv` is not several
-   `pread`s, since another thread could run between them. `ReadV` and `WriteV` need the kernel to gain `readv` and
-   `writev`, which unlike the first two can sleep. The other two are the shim's loops over `read` or `write` and `poll`.
+   `WriteToNonblocking`. Done, but for `ReadV` and `WriteV`, which need the kernel to gain `readv` and `writev`. Unlike
+   `preadv` and `pwritev` those can sleep, and a sleeping call must keep every buffer it was given, which the kernel's
+   parks of a pipe, a connection and a datagram socket do not yet.
 5. **libc compositions over system calls the kernel has.** `RealPath`, `MkdTemp`, `MksTemps`, `GetRawSockOpt`,
    `SetRawSockOpt`, `GetBootTimeTicks`, `SetEUid`. Done, but that root's `SetEUid` to another user
    is refused on Darwin, where the kernel holds no process whose real, effective and saved IDs differ.
