@@ -22,6 +22,8 @@ type OpenSslError =
     | RsaDecryption of RsaDecryptionFailure
     /// An elliptic curve key with numbers that cannot be its own.
     | InvalidEcKey of EcKeyFault
+    /// A hash that cannot be signed with an elliptic curve key.
+    | EcdsaSigning of EcdsaSigningFailure
 
 /// What a guest can learn of an `OpenSslError`.
 type OpenSslErrorReport =
@@ -69,6 +71,8 @@ module OpenSslError =
             OpenSslError.InvalidEcKey EcKeyFault.PrivateNumberTooLarge
             OpenSslError.InvalidEcKey EcKeyFault.PrivateNumberNotOfPoint
             OpenSslError.InvalidEcKey EcKeyFault.PointAtInfinity
+            OpenSslError.EcdsaSigning EcdsaSigningFailure.BufferTooSmall
+            OpenSslError.EcdsaSigning EcdsaSigningFailure.NoPrivateKey
             for padding in [ RsaEncryptionPadding.Pkcs1 ; RsaEncryptionPadding.Oaep ] do
                 OpenSslError.RsaEncryption (RsaEncryptionFailure.MessageTooLong padding)
                 OpenSslError.RsaDecryption (RsaDecryptionFailure.NoPrivateKey padding)
@@ -191,6 +195,28 @@ module OpenSslError =
             | RsaDecryptionFailure.BadPadding RsaEncryptionPadding.Oaep ->
                 Some (0x02000079u, "rsa routines::oaep decoding error")
 
+    /// The code and text of a failure to sign with an elliptic curve key, the text without the code. `None` where
+    /// OpenSSL fails without a word.
+    let private ecdsaSigningReport
+        (version : OpenSslVersion)
+        (failure : EcdsaSigningFailure)
+        : (uint32 * string) option
+        =
+        match version with
+        | OpenSslVersion.V1_1_1w ->
+            match failure with
+            | EcdsaSigningFailure.BufferTooSmall ->
+                Some (0x100DA064u, "elliptic curve routines:pkey_ec_sign:buffer too small")
+            | EcdsaSigningFailure.NoPrivateKey ->
+                Some (0x100F907Du, "elliptic curve routines:ossl_ecdsa_sign_sig:missing private key")
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22 ->
+            match failure with
+            | EcdsaSigningFailure.BufferTooSmall -> None
+            | EcdsaSigningFailure.NoPrivateKey -> Some (0x0800007Du, "elliptic curve routines::missing private key")
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 -> Some (0x030000EAu, "digital envelope routines::provider signature failure")
+
     /// The code and text of an error in an elliptic curve key, the text without the code.
     let private ecKeyReport (version : OpenSslVersion) (fault : EcKeyFault) : uint32 * string =
         match version with
@@ -248,6 +274,7 @@ module OpenSslError =
         | OpenSslError.RsaSigning failure, version -> rsaSigningReport version failure ||> report
         | OpenSslError.RsaEncryption failure, version -> rsaEncryptionReport version failure ||> report
         | OpenSslError.InvalidEcKey fault, version -> ecKeyReport version fault ||> report
+        | OpenSslError.EcdsaSigning failure, version -> ecdsaSigningReport version failure |> Option.bind ((<||) report)
         | OpenSslError.RsaDecryption failure, version ->
             rsaDecryptionReport version failure |> Option.bind ((<||) report)
 
