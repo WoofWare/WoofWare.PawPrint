@@ -2334,6 +2334,104 @@ module NativeSystemNative =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "int (int*, int*, int*, int*), which may return an enum over int"
 
+    let private getDomainSocketSizes (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ; ConcretePointer _ ; ConcretePointer _ ], MethodReturnType.Void ->
+            // `void SystemNative_GetDomainSocketSizes(int32_t* pathOffset, int32_t* pathSize,
+            // int32_t* addressSize)` (pal_networking.c): the layout of `struct sockaddr_un`. It
+            // checks no pointer, so one that names no storage is a fault. The sole managed caller
+            // is `UnixDomainSocketEndPoint`'s class initialiser.
+            let operation = "SystemNative_GetDomainSocketSizes"
+            let platform = state.Kernel.UnixPlatform
+
+            [
+                "pathOffset", SimulatedUnixPlatform.unixSocketPathOffset
+                "pathSize", SimulatedUnixPlatform.unixSocketPathSize platform
+                "addressSize", SimulatedUnixPlatform.unixSocketAddressSize platform
+            ]
+            |> List.mapi (fun index (name, value) ->
+                let cell =
+                    bufferPointerArgument operation name instruction.Arguments.[index]
+                    |> requireUnscreenedStorage operation name
+
+                cell, value
+            )
+            |> List.fold
+                (fun state (cell, value) ->
+                    let bytes = Array.zeroCreate<byte> 4
+                    BinaryPrimitives.WriteInt32LittleEndian (Span<byte> bytes, value)
+                    writeBytesThrough ctx operation cell (ImmutableArray.CreateRange bytes) state
+                )
+                state
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (int*, int*, int*)"
+
+    let private getControlMessageBufferSize (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `int32_t SystemNative_GetControlMessageBufferSize(int32_t isIPv4, int32_t isIPv6)`
+            // (pal_networking.c): room for the packet information of each family that is asked for.
+            let operation = "SystemNative_GetControlMessageBufferSize"
+
+            let room (index : int) (size : int) : int =
+                if NativeCall.int32Argument operation instruction.Arguments.[index] = 0 then
+                    0
+                else
+                    int<int64> (SimulatedUnixPlatform.controlMessageSpace state.Kernel.UnixPlatform size)
+
+            pushInt32
+                (room 0 SimulatedUnixPlatform.internetPacketInformationSize
+                 + room 1 SimulatedUnixPlatform.internetV6PacketInformationSize)
+                ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (int isIPv4, int isIPv6)"
+
+    let private getDeviceIdentifiers (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64
+            ConcretePointer _
+            ConcretePointer _ ],
+          MethodReturnType.Void ->
+            // `void SystemNative_GetDeviceIdentifiers(uint64_t dev, uint32_t* majorNumber,
+            // uint32_t* minorNumber)` (pal_io.c): `major(dev)` and `minor(dev)`. It checks neither
+            // pointer, so one that names no storage is a fault. `System.Formats.Tar` calls it.
+            let operation = "SystemNative_GetDeviceIdentifiers"
+
+            let (DeviceNumber (major, minor)) =
+                NativeCall.int64Argument operation instruction.Arguments.[0]
+                |> SimulatedUnixPlatform.deviceNumber state.Kernel.UnixPlatform
+
+            [ "majorNumber", major ; "minorNumber", minor ]
+            |> List.mapi (fun index (name, value) ->
+                let cell =
+                    bufferPointerArgument operation name instruction.Arguments.[index + 1]
+                    |> requireUnscreenedStorage operation name
+
+                cell, value
+            )
+            |> List.fold
+                (fun state (cell, value) ->
+                    let bytes = Array.zeroCreate<byte> 4
+                    BinaryPrimitives.WriteUInt32LittleEndian (Span<byte> bytes, value)
+                    writeBytesThrough ctx operation cell (ImmutableArray.CreateRange bytes) state
+                )
+                state
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (ulong dev, uint* majorNumber, uint* minorNumber)"
+
     let private getAddressFamily (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -3084,9 +3182,7 @@ module NativeSystemNative =
 
             match NativeCall.int32Argument "SystemNative_SysConf" instruction.Arguments.[0] with
             // PAL_SC_CLK_TCK.
-            | 1 ->
-                failwith
-                    "SystemNative_SysConf: sysconf(_SC_CLK_TCK) is a fact about the platform which WoofWare.PosixKernel does not state, so PawPrint does not answer it"
+            | 1 -> push (int64<int> SimulatedUnixPlatform.clockTicksPerSecond) state
             // PAL_SC_PAGESIZE.
             | 2 ->
                 let pageSize =
@@ -4298,6 +4394,62 @@ module NativeSystemNative =
                 (fun path system -> UnixNamespace.mknod (state.Kernel.Caller ctx.Thread) path nodeMode 0u system)
                 state
         | _ -> NativeCall.refuseDeclaration ctx "int (byte* path, uint mode), where mode may be an enum over uint"
+
+    let private mkNod (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_MkNod(const char* pathName, uint32_t mode,
+        // uint32_t major, uint32_t minor)` (pal_io.c): an EINTR-retrying
+        // `mknod(2)` of the mode raw and `makedev(major, minor)`. CoreLib never
+        // calls it; `System.Formats.Tar` does.
+        | [ ConcretePointer _
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.UInt32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "SystemNative_MkNod"
+            let mode = NativeCall.uint32Argument operation instruction.Arguments.[1] |> int
+
+            let device =
+                DeviceNumber (
+                    NativeCall.uint32Argument operation instruction.Arguments.[2],
+                    NativeCall.uint32Argument operation instruction.Arguments.[3]
+                )
+                |> SimulatedUnixPlatform.makedev state.Kernel.UnixPlatform
+
+            let beyondSyscall =
+                match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+                // Linux's system call takes 32 bits of a 64-bit `dev_t`, and
+                // glibc refuses a number that needs more. Measured with glibc
+                // 2.41: EINVAL ahead of the path and of the mode's type.
+                | SimulatedUnixFlavour.Linux -> uint64<int64> device > uint64<uint32> UInt32.MaxValue
+                | SimulatedUnixFlavour.Darwin -> false
+
+            if beyondSyscall then
+                withErrnoOnly ctx UnixError.EINVAL state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+                |> NativeHandlerResult.completed
+            else
+
+            // As for `SystemNative_MkFifo`, the path is read before the kernel has looked at the
+            // type, so a pointer that PawPrint cannot read a string from is refused even where a
+            // real kernel would answer for the type alone.
+            pathSyscall
+                ctx
+                operation
+                ""
+                0
+                (fun path system ->
+                    UnixNamespace.mknod (state.Kernel.Caller ctx.Thread) path mode (uint32<int64> device) system
+                )
+                state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (byte* path, uint mode, uint major, uint minor), where mode may be an enum over uint"
 
     /// The bytes of the template `SystemNative_MkdTemp` or `SystemNative_MksTemps` was given, and
     /// the storage they are in. The C library reads and writes it itself, so a pointer that names no
@@ -11797,6 +11949,9 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LChflagsCanSetHiddenFlag"), hiddenFlagSupport
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CanGetHiddenFlag"), hiddenFlagSupport
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSocketAddressSizes"), getSocketAddressSizes
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetDomainSocketSizes"), getDomainSocketSizes
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetControlMessageBufferSize"),
+            getControlMessageBufferSize
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetAddressFamily"), getAddressFamily
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetAddressFamily"), setAddressFamily
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetPort"), getPort
@@ -11847,6 +12002,8 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_UnlinkAt"), unlinkAt
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkDir"), mkDir
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkFifo"), mkFifo
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkNod"), mkNod
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetDeviceIdentifiers"), getDeviceIdentifiers
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkdTemp"), mkdTemp
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MksTemps"), mksTemps
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Unlink"), unlink

@@ -172,12 +172,11 @@ module SocketOptionPal =
     /// answers EINVAL without a syscall for one turning lingering on with a time
     /// outside 0 to this. Elsewhere the smaller of Winsock's 65535 and the
     /// largest `int`; on Darwin, 32767 over `sysconf(_SC_CLK_TCK)`, so that the
-    /// time in hundredths fits Darwin's sixteen bits. `_SC_CLK_TCK` measured
-    /// 100 on both (`https://github.com/Smaug123/WoofWare.PosixKernel/tree/a31630834a56ee717dede659a307c979fe83728e/docs/probes/sockopt-options`).
+    /// time in hundredths fits Darwin's sixteen bits.
     let maxLingerSeconds (platform : SimulatedUnixPlatform) : int =
         match SimulatedUnixPlatform.flavour platform with
         | SimulatedUnixFlavour.Linux -> 65535
-        | SimulatedUnixFlavour.Darwin -> 32767 / 100
+        | SimulatedUnixFlavour.Darwin -> 32767 / SimulatedUnixPlatform.clockTicksPerSecond
 
     /// Whether `SystemNative_SetLingerOption` answers a failed `setsockopt`'s
     /// EINVAL with success: on Darwin, which answers EINVAL for a socket whose

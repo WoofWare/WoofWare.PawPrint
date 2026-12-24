@@ -255,6 +255,16 @@ public static unsafe class Program
             native "Open" "nint" [ root "path" ; int32 "flags" ; zero "int" "mode" ] "answer >= 0"
             native "MkDir" "int" [ root "path" ; int32 "mode" ] "answer == -1"
             native "MkFifo" "int" [ root "path" ; varying Integer.UInt32 "mode" ] "answer == -1"
+            native
+                "MkNod"
+                "int"
+                [
+                    root "path"
+                    varying Integer.UInt32 "mode"
+                    zero "uint" "major"
+                    zero "uint" "minor"
+                ]
+                "answer == -1"
             // The path is absolute, so the kernel ignores the descriptor.
             native
                 "OpenAt"

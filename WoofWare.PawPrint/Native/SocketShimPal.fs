@@ -44,11 +44,8 @@ module SocketShimPal =
     let socketAddressSizes (platform : SimulatedUnixPlatform) : SocketAddressSizes =
         {
             InterNetwork = SimulatedUnixPlatform.internetSocketAddressSize
-            InterNetworkV6 = 28
-            UnixDomain =
-                match SimulatedUnixPlatform.flavour platform with
-                | SimulatedUnixFlavour.Linux -> 110
-                | SimulatedUnixFlavour.Darwin -> 106
+            InterNetworkV6 = SimulatedUnixPlatform.internetV6SocketAddressSize
+            UnixDomain = SimulatedUnixPlatform.unixSocketAddressSize platform
             Storage = SimulatedUnixPlatform.maximumSocketAddressSize
         }
 

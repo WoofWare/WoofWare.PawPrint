@@ -353,7 +353,7 @@
     <!-- The emulated POSIX kernel, developed at https://github.com/Smaug123/WoofWare.PosixKernel.
          A change to it lands there and arrives here by bumping this version. Projects that
          reference this one, such as WoofWare.PawPrint.Test, take it from here. -->
-    <PackageReference Include="WoofWare.PosixKernel" Version="0.1.463" />
+    <PackageReference Include="WoofWare.PosixKernel" Version="0.1.468" />
     <!-- The correctly rounded System.Math and System.MathF functions, developed at
          https://github.com/WoofWare/WoofWare.CorrectlyRoundedMath. -->
     <PackageReference Include="WoofWare.CorrectlyRoundedMath" Version="0.1.1" />
