@@ -15,8 +15,8 @@ type ZLibStreamRegistry =
     private
         {
             Streams : ImmutableDictionary<NativeMemoryBlockId, ZLibStream>
-            /// Where each of zlib's messages is. A message is a string constant in the C, so it has one address
-            /// however often it is reported, and is never freed.
+            /// Where each message of zlib's or Zstandard's is. A message is a string constant in the C, so it has one
+            /// address however often it is reported, and is never freed.
             Messages : ImmutableDictionary<string, NativeMemoryBlockId>
         }
 
