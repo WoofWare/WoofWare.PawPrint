@@ -4,8 +4,8 @@ open System
 open System.IO
 open System.Reflection.Metadata
 open System.Reflection.PortableExecutable
-open System.Runtime.InteropServices
 open System.Text
+open System.Text.Json
 open System.Text.RegularExpressions
 open Microsoft.Extensions.Logging
 open WoofWare.DotnetRuntimeLocator
@@ -23,9 +23,10 @@ type internal HostAssembliesError =
     | UnsupportedRuntime of UnsupportedRuntime
     /// The runtime is built for a platform whose host PawPrint does not model.
     | UnsupportedPlatform of native : NativeRuntimeMachine
-    /// The host of this machine, whose runtime identifier is `found`, may choose assets by other
-    /// runtime identifiers than a host built for `expected`, which the installed runtime is.
-    | UnsupportedHost of found : string * expected : string
+    /// The installed runtime is built for the target `found` (as its `deps.json` names it, if it
+    /// names one), not for the portable runtime identifier `expected`, so its host may choose assets
+    /// by other runtime identifiers.
+    | NotPortable of found : string option * expected : string
     /// `DOTNET_RUNTIME_ID` is set, so the host chooses assets for that runtime identifier.
     | RuntimeIdSet of value : string
     /// `HostPolicy.resolveTpa` refused the launch.
@@ -53,8 +54,8 @@ module internal HostAssemblies =
             $"the CoreLib %s{unsupported.CoreLib} is .NET major %d{unsupported.FoundMajor}, which PawPrint does not support"
         | HostAssembliesError.UnsupportedPlatform native ->
             $"the application's runtime is built for %O{native}, whose host PawPrint does not model"
-        | HostAssembliesError.UnsupportedHost (found, expected) ->
-            $"this machine's runtime identifier is %s{found}, but the installed runtime is built for %s{expected}, and PawPrint cannot say which assets the host would choose"
+        | HostAssembliesError.NotPortable (found, expected) ->
+            $"the installed runtime is built for %A{found}, not for the portable %s{expected}, so PawPrint cannot say which assets its host would choose"
         | HostAssembliesError.RuntimeIdSet value ->
             $"DOTNET_RUNTIME_ID is set to %s{value}, and PawPrint does not model a host told to use another runtime identifier. Unset it."
         | HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible (HostPolicyUnreproducible.UnmodelledSettings settings)) ->
@@ -179,6 +180,23 @@ module internal HostAssemblies =
         | [| os ; architecture |] -> [ identifier ; os ; $"unix-%s{architecture}" ; "unix" ; "any" ]
         | _ -> failwith $"logic error: %s{identifier} is not an OS and an architecture"
 
+    /// The runtime identifier for which a framework's `deps.json` says it was built: what follows the
+    /// `/` in the name of its `runtimeTarget`.
+    let private targetIdentifier (depsJson : byte[]) : string option =
+        try
+            use document = JsonDocument.Parse (ReadOnlyMemory depsJson)
+
+            match document.RootElement.GetProperty("runtimeTarget").GetProperty("name").GetString () with
+            | null -> None
+            | name ->
+                match name.Split '/' with
+                | [| _ ; identifier |] -> Some identifier
+                | _ -> None
+        with
+        | :? JsonException
+        | :? InvalidOperationException
+        | :? System.Collections.Generic.KeyNotFoundException -> None
+
     /// The names in `directory` as the host's `pal::readdir` lists them, which it does when the
     /// application has no `deps.json`: those of regular files and directories, links followed.
     ///
@@ -186,9 +204,16 @@ module internal HostAssemblies =
     /// an assembly which is one or the other is refused. Any other entry's kind does not matter,
     /// since the host reads only assemblies from the listing.
     let private listing (directory : string) : Result<string list, HostAssembliesError> =
+        let isAssembly (path : string) : bool =
+            path.EndsWith (".dll", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith (".exe", StringComparison.OrdinalIgnoreCase)
+
+        // .NET decodes the bytes of a name that are not UTF-8 as this, and then cannot open it.
+        let isMisspelt (path : string) : bool =
+            isAssembly path && path.Contains '\uFFFD'
+
         let isEmptyAssembly (path : string) : bool =
-            (path.EndsWith (".dll", StringComparison.OrdinalIgnoreCase)
-             || path.EndsWith (".exe", StringComparison.OrdinalIgnoreCase))
+            isAssembly path
             && (
                 match HostPath.realPath path with
                 // A target whose name .NET cannot spell, so nothing can say what it is.
@@ -197,10 +222,14 @@ module internal HostAssemblies =
             )
 
         try
-            let entries =
-                Directory.EnumerateFileSystemEntries directory
-                |> Seq.filter HostPath.exists
-                |> List.ofSeq
+            let all = Directory.EnumerateFileSystemEntries directory |> List.ofSeq
+
+            match all |> List.tryFind isMisspelt with
+            | Some misspelt ->
+                Error (HostAssembliesError.Unreadable (misspelt, "its name is not UTF-8, so .NET cannot name it"))
+            | None ->
+
+            let entries = all |> List.filter HostPath.exists
 
             match entries |> List.tryFind isEmptyAssembly with
             | Some empty ->
@@ -392,7 +421,22 @@ module internal HostAssemblies =
         | Error unsupported -> Error (HostAssembliesError.UnsupportedRuntime unsupported)
         | Ok runtime ->
 
-        match identifierOf (NativeRuntimeMachine.ofCoreLib coreLib) with
+        let native =
+            match coreLib.PEImageHeaders.ReadyToRunHeader with
+            | None -> None
+            | Some _ -> NativeRuntimeMachine.ofCoreLibMachine coreLib.PEImageHeaders.Machine
+
+        match native with
+        | None ->
+            Error (
+                HostAssembliesError.Unreadable (
+                    coreLibPath,
+                    "it does not say which platform it was compiled for, as every shipped CoreLib does"
+                )
+            )
+        | Some native ->
+
+        match identifierOf native with
         | Error e -> Error e
         | Ok (identifier, platform) ->
 
@@ -451,16 +495,19 @@ module internal HostAssemblies =
             | Error e -> Error e
             | Ok [] -> Ok (HostPolicyLaunch.SelfContained appDirectory)
             | Ok read ->
-                // The frameworks are installed on this machine, so its host is the one that runs.
-                // One not built for the portable identifier, such as a musl build, has its own list.
-                if RuntimeInformation.RuntimeIdentifier <> identifier then
-                    Error (HostAssembliesError.UnsupportedHost (RuntimeInformation.RuntimeIdentifier, identifier))
-                else
+                let lowest = List.last read
+
+                // The host ships with the lowest framework, and was built for the same target. One not
+                // built for the portable identifier, such as a musl build, has a list of its own.
+                match lowest.DepsJson |> Option.bind targetIdentifier with
+                | found when lowest.DepsJson.IsSome && found <> Some identifier ->
+                    Error (HostAssembliesError.NotPortable (found, identifier))
+                | _ ->
                     HostPolicyLaunch.FrameworkDependent (
                         HostPolicyApplication.OnDisk appDirectory,
                         identifiersOf identifier,
                         List.take (read.Length - 1) read,
-                        List.last read
+                        lowest
                     )
                     |> Ok
 

@@ -163,6 +163,7 @@ public static class Program
                 "CORE_SERVICING"
                 "DOTNET_SHARED_STORE"
                 "DOTNET_ADDITIONAL_DEPS"
+                "DOTNET_RUNTIME_ID"
                 "DOTNET_STARTUP_HOOKS"
             ] do
             psi.Environment.Remove name |> ignore<bool>

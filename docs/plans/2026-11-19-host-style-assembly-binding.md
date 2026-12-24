@@ -2021,9 +2021,9 @@ The App's gathering of inputs, landed before the switch, as "Staging" allows. `H
   holds, and `additionalProbingPaths` counts wherever a runtimeconfig mentions it.
 * **The runtime says which host it is.** The host that computes the TPA ships with the runtime, so its version, its
   platform and its RID list come from the runtime's CoreLib. The alternative, this process's own platform, is wrong
-  for a self-contained publish for another platform, which the App runs on that platform's emulated kernel. Installed
-  frameworks are this machine's, so for them this process's runtime identifier must be the one the CoreLib implies;
-  a musl build, for one, is refused.
+  for a self-contained publish for another platform, which the App runs on that platform's emulated kernel. An
+  installed framework's `deps.json` names the target it was built for, and one other than the portable identifier its
+  CoreLib implies, such as a musl build's, is refused, since its host has a RID list of its own.
 * **A self-contained application is launched by its own executable.** `dotnet app.dll` would also run it, and would
   then look in the `store` beside that `dotnet`; its own executable looks in none (`shared_store::get_paths`). So the
   App needs no `dotnet` for such an application.

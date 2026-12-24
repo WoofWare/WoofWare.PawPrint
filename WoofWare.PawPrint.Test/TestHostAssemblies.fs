@@ -344,6 +344,50 @@ module TestHostAssemblies =
                 | other -> failwith $"expected Unreadable, got %A{other}"
             )
 
+    /// The stub is an IL-only CoreLib of a supported version.
+    [<Test>]
+    let ``A CoreLib that names no platform is refused`` () : unit =
+        withLaunch
+            ""
+            (fun launch ->
+                let major = uint16 (EmulatedRuntime.major (FrameworkUnderTest.runtime ()))
+                let coreLib = StubCoreLib.write major (Path.GetDirectoryName launch.Application)
+
+                File.WriteAllText (
+                    RuntimeConfig.pathForAssembly launch.Application,
+                    """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}"""
+                )
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual coreLib
+                | other -> failwith $"expected Unreadable, got %A{other}"
+            )
+
+    /// The byte 0xFF is in no UTF-8 name. macOS refuses to make such a file.
+    [<Test>]
+    let ``An assembly whose name is not UTF-8 is refused`` () : unit =
+        if not (OperatingSystem.IsLinux ()) then
+            Assert.Ignore "only Linux's filesystems hold a name that is not UTF-8"
+
+        withLaunch
+            ""
+            (fun launch ->
+                let directory = Path.GetDirectoryName launch.Application
+                let shell = Diagnostics.ProcessStartInfo "/bin/sh"
+                shell.WorkingDirectory <- directory
+
+                for argument in [ "-c" ; "printf x > \"$(printf 'X\\377.dll')\"" ] do
+                    shell.ArgumentList.Add argument
+
+                use proc = Diagnostics.Process.Start shell
+                proc.WaitForExit ()
+                proc.ExitCode |> shouldEqual 0
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldContainText "X\uFFFD.dll"
+                | other -> failwith $"expected Unreadable, got %A{other}"
+            )
+
     /// The `deps.json` puts CoreLib and the CoreCLR library, which agree with each other, somewhere
     /// other than the runtime whose platform and version decided how to read it.
     [<Test>]
@@ -495,4 +539,15 @@ module TestHostAssemblies =
                 | Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible HostPolicyUnreproducible.UsesRidGraph)) ->
                     ()
                 | other -> failwith $"expected UsesRidGraph, got %A{other}"
+
+                // A build for one distribution, whose host prefers that distribution's assets.
+                File.WriteAllText (config, """{"runtimeOptions":{}}""")
+                let deps = Path.ChangeExtension (Path.ChangeExtension (config, null), ".deps.json")
+                let contents = File.ReadAllText deps
+                let name = Text.RegularExpressions.Regex "(\"name\": *\"[^\"/]*)/[^\"]*\""
+                File.WriteAllText (deps, name.Replace (contents, "$1/fedora.39-x64\"", 1))
+
+                match resolveThrough muxer [] launch with
+                | Error (HostAssembliesError.NotPortable (Some "fedora.39-x64", _)) -> ()
+                | other -> failwith $"expected NotPortable, got %A{other}"
             )
