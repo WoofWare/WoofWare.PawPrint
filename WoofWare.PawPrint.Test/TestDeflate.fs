@@ -158,7 +158,7 @@ module TestDeflate =
     let private genTexture (length : int) : Gen<byte[]> =
         gen {
             let! seed = Gen.choose (0, Int32.MaxValue)
-            let! texture = Gen.choose (0, 6)
+            let! texture = Gen.choose (0, 9)
             let! first = genByte
             let random = Random seed
 
@@ -210,9 +210,40 @@ module TestDeflate =
 
                             value
                         )
-                | _ ->
+                | 6 ->
                     let symbols = random.Next (200, 257)
                     Array.init length (fun _ -> byte<int> (random.Next symbols))
+                // Repeats of what came before, from as near or as far as there is, with a new byte or a few between them.
+                | 7
+                | 8 ->
+                    let longest = if texture = 7 then 12 else 300
+                    let furthest = pown 10 (random.Next (1, 6))
+                    let data = Array.zeroCreate<byte> length
+                    random.NextBytes data
+                    let mutable i = 1
+
+                    while i < length do
+                        let distance = 1 + random.Next (min i furthest)
+
+                        for _ in 1 .. random.Next (3, longest) do
+                            if i < length then
+                                data.[i] <- data.[i - distance]
+                                i <- i + 1
+
+                        i <- i + random.Next 4
+
+                    data
+                // A few words, so that much of it is a repeat of several places, some of them better than others.
+                | _ ->
+                    let words =
+                        Array.init
+                            (random.Next (2, 20))
+                            (fun _ -> Array.init (random.Next (1, 9)) (fun _ -> byte<int> (random.Next 4)))
+
+                    Seq.initInfinite (fun _ -> words.[random.Next words.Length])
+                    |> Seq.collect id
+                    |> Seq.take length
+                    |> Array.ofSeq
         }
 
     let private genData : Gen<byte[]> =
@@ -224,19 +255,26 @@ module TestDeflate =
             return Array.concat textures
         }
 
-    /// Level 0, or a strategy that makes the level matter to no more than the header.
+    /// Level 0, at which the strategy does not matter.
+    let private genStoring : Gen<int * int> =
+        Gen.zip (Gen.constant 0) (Gen.choose (0, 4))
+
+    /// The level and strategy of each other way to compress that is implemented. With two of the strategies the level matters
+    /// to no more than the header.
+    let private genCompressing : Gen<int * int> =
+        Gen.frequency
+            [
+                1, Gen.zip (Gen.constant 1) (Gen.elements [ 0 ; 1 ; 4 ])
+                3, Gen.zip (Gen.constant 2) (Gen.elements [ 0 ; 1 ; 4 ; 4 ])
+                1, Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 2)
+                1, Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 3)
+            ]
+
     let private genArguments : Gen<Arguments> =
         gen {
-            let! level, strategy =
-                Gen.oneof
-                    [
-                        Gen.zip (Gen.constant 0) (Gen.choose (0, 4))
-                        Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 2)
-                        Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 3)
-                    ]
-
+            let! level, strategy = Gen.frequency [ 1, genStoring ; 5, genCompressing ]
             let! bits = Gen.frequency [ 2, Gen.constant 15 ; 2, Gen.choose (9, 14) ]
-            let! windowBits = Gen.elements [ -bits ; bits ; bits + 16 ; 8 ]
+            let! windowBits = Gen.frequency [ 3, Gen.constant -bits ; 3, Gen.elements [ bits ; bits + 16 ; 8 ] ]
             let! memLevel = Gen.frequency [ 2, Gen.constant 8 ; 3, Gen.choose (1, 9) ]
 
             return
@@ -318,7 +356,10 @@ module TestDeflate =
                 match arguments.Level, arguments.Strategy with
                 | 0, _ -> "stored"
                 | _, 2 -> "huffman"
-                | _ -> "runs"
+                | _, 3 -> "runs"
+                | 1, _ -> "quick"
+                | _, 4 -> "fast, fixed codes"
+                | _ -> "fast"
 
             for call, result in List.zip calls (List.take calls.Length observed) do
                 cover $"%s{method} %O{call.Flush} %d{result.Code}"
@@ -337,21 +378,26 @@ module TestDeflate =
                 (Arb.fromGen (Gen.zip (Gen.zip genArguments genData) genCalls))
                 property
 
-        for method in [ "stored" ; "huffman" ; "runs" ] do
+        for method in [ "stored" ; "huffman" ; "runs" ; "quick" ; "fast" ; "fast, fixed codes" ] do
             for flush in [ "NoFlush" ; "Block" ; "Partial" ; "Sync" ; "Full" ; "Finish" ] do
                 for code in [ 0 ; -5 ] do
                     coverage.Count $"%s{method} %s{flush} %d{code}" |> shouldBeGreaterThan 10
 
             coverage.Count $"%s{method} Finish 1" |> shouldBeGreaterThan 10
 
-        for method in [ "huffman" ; "runs" ] do
+        for method in [ "huffman" ; "runs" ; "fast" ] do
             for kind in 0..2 do
                 coverage.Count $"%s{method} block %d{kind}" |> shouldBeGreaterThan 5
 
+        coverage.Count "fast, fixed codes block 0" |> shouldBeGreaterThan 5
+        coverage.Count "fast, fixed codes block 1" |> shouldBeGreaterThan 5
+        coverage.Count "fast, fixed codes block 2" |> shouldEqual 0
+
     /// Every size that the compressor compares with another is small with a window of 512 bytes, and the input and the room
     /// offered here are mostly within a few bytes of one.
-    [<Test>]
-    let ``a stream is compressed as on the host, at the edges of its buffers`` () : unit =
+    [<TestCase true>]
+    [<TestCase false>]
+    let ``a stream is compressed as on the host, at the edges of its buffers`` (storing : bool) : unit =
         let genNear : Gen<int> =
             Gen.oneof
                 [
@@ -367,7 +413,7 @@ module TestDeflate =
 
         let genCase =
             gen {
-                let! arguments = genArguments
+                let! level, strategy = if storing then genStoring else genCompressing
                 let! memLevel = Gen.choose (1, 2)
                 let! texture = genTexture 6000
 
@@ -387,9 +433,11 @@ module TestDeflate =
                     |> Gen.listOfLength 10
 
                 return
-                    { arguments with
+                    {
+                        Level = level
                         WindowBits = -9
                         MemLevel = memLevel
+                        Strategy = strategy
                     },
                     texture,
                     calls
@@ -398,7 +446,7 @@ module TestDeflate =
         let property (arguments : Arguments, data : byte[], calls : Call list) : unit =
             compare arguments data (calls @ ending) |> ignore<Observed list>
 
-        Check.One (Config.QuickThrowOnFailure.WithMaxTest 5000, Prop.forAll (Arb.fromGen genCase) property)
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 6000, Prop.forAll (Arb.fromGen genCase) property)
 
     /// Each partial flush leaves two more bits that do not fill a byte, and how many there are decides whether a stored
     /// block's header fits.
@@ -411,7 +459,7 @@ module TestDeflate =
                 Flush = flush
             }
 
-        for level, strategy in [ 0, 0 ; 6, 2 ; 6, 3 ] do
+        for level, strategy in [ 0, 0 ; 6, 2 ; 6, 3 ; 1, 0 ; 2, 0 ] do
             let arguments =
                 {
                     Level = level
@@ -432,6 +480,67 @@ module TestDeflate =
                             before @ [ call offeredIn offeredOut flush ] @ ending
                             |> compare arguments (Array.init 600 byte<int>)
                             |> ignore<Observed list>
+
+    /// zlib's fastest level looks at the latest place with a hash and no other, so it misses a repeat if a later place has
+    /// been given that hash. It indexes a place by four bytes, of which the last may not have come. Here there are 700
+    /// literals, but that four of them from 600 are a repeat from 10. They are also the bytes from `place` when one more
+    /// has come after the first call, where the fourth has not and what is there is zero.
+    ///
+    /// After the first call the first case has a byte left and nothing to index, because the output held was full. The second
+    /// has no byte left, and the last two to index.
+    [<TestCase(505, 1, 503, true)>]
+    [<TestCase(500, 5000, 498, false)>]
+    let ``a place is indexed as soon as on the host``
+        (offeredIn : int, offeredOut : int, place : int, isFound : bool)
+        : unit
+        =
+        let random = Random 1
+        // The fixed code gives each of these 8 bits.
+        let data = Array.init 700 (fun _ -> byte<int> (random.Next (1, 144)))
+        let repeated = [| data.[place] ; data.[place + 1] ; data.[place + 2] ; 0uy |]
+        Array.blit repeated 0 data 10 4
+        Array.blit repeated 0 data 600 4
+
+        let arguments =
+            {
+                Level = 1
+                WindowBits = -15
+                MemLevel = 1
+                Strategy = 0
+            }
+
+        let call (offeredIn : int) (offeredOut : int) (flush : DeflateFlush) : Call =
+            {
+                OfferedIn = offeredIn
+                OfferedOut = offeredOut
+                Flush = flush
+            }
+
+        let observed =
+            [
+                call offeredIn offeredOut DeflateFlush.Sync
+                call 1 1000 DeflateFlush.NoFlush
+            ]
+            @ ending
+            |> compare arguments data
+
+        observed.[0].Consumed |> shouldEqual offeredIn
+
+        // A block has a header of 3 bits and an end of 7. The repeat takes 20.
+        let bytes (bits : int) : int = (bits + 7) / 8
+
+        let expected =
+            if isFound then
+                bytes (2 * (3 + 7) + 8 * (data.Length - 4) + 20)
+            else
+                // The flush was not cut short, so it added an empty stored block.
+                bytes (3 + 8 * offeredIn + 7 + 3)
+                + 4
+                + bytes (3 + 8 * (data.Length - offeredIn) + 7)
+
+        observed
+        |> List.sumBy (fun call -> call.Output.Length / 2)
+        |> shouldEqual expected
 
     /// `None` for arguments that only the host implements.
     let private isAccepted (arguments : Arguments) (method : int) : bool option =
@@ -498,8 +607,8 @@ module TestDeflate =
                 method
 
     [<Test>]
-    let ``every level that searches for matches is refused, and says so`` () : unit =
-        for level in [ -1 ; 1 ; 2 ; 3 ; 4 ; 5 ; 6 ; 7 ; 8 ; 9 ] do
+    let ``every level that searches further for a better match is refused, and says so`` () : unit =
+        for level in [ -1 ; 3 ; 4 ; 5 ; 6 ; 7 ; 8 ; 9 ] do
             for strategy in [ 0 ; 1 ; 4 ] do
                 let named = if level = -1 then 6 else level
 

@@ -1,6 +1,6 @@
 # Implement the compression primitives behind System.IO.Compression
 
-Status: stages 1, 2, 3, 6 and 7 done, and the first part of 4.
+Status: stages 1, 2, 3, 6 and 7 done, and the first two parts of 4.
 
 Written 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
 pins (v10.0.15 and v11.0.0). Neither the shim's C nor the vendored libraries are in the pinned sparse checkout, so they
@@ -90,9 +90,10 @@ A `z_stream`, a Brotli decoder and the rest are allocated by the shim, and the g
 2. **Buffer the input, and compress it all at the end.** The bytes would be right for a stream that is never flushed, but no call's
    counts would be.
 
-Between calls the state is an immutable value, and a call copies the window (64 KiB, by default) into an array of its own.
-Sharing what did not change between two states would save memory where a run keeps many of them. It would make every access to the
-window slower and more complicated, and nothing has needed it.
+Between calls the state is an immutable value, and a call copies the window (64 KiB, by default) into an array of its own, and
+for a level that looks for repeats the hash table too (128 KiB, and 64 KiB for the chains). Sharing what did not change between
+two states would save memory where a run keeps many of them. It would make every access to them slower and more complicated, and
+nothing has needed it.
 
 ### How the Zstandard decoder is written
 
@@ -150,8 +151,13 @@ One PR each, unless a stage says otherwise.
    below are written and reviewed against the pinned source.
 4. **`deflate`**, one PR for each part. A level not yet implemented is refused by name, when the stream is initialised.
    1. The block writer and Huffman codes, with level 0 and the Huffman-only and run-length strategies (done).
-   2. Levels 1 and 2, which bring the hash table and the match search. *Read*: both look at bytes past the end of the input held,
-      so what the window has there, from earlier input or from never having been written, can affect the output.
+   2. Levels 1 and 2, which bring the hash table and the match search (done). *Read*: both look at bytes past the end of the
+      input held, so what the window has there, from earlier input or from never having been written, can affect the output. The
+      window here begins as zeros and is never cleared. That comes to the same as zlib-ng's, which clears the 258 bytes after the
+      input if they have never been written, because its searches look no further than that. *Read*: at level 2 the search stops
+      at a repeat of 8 bytes, and before then the comparison that it makes to reject a place cheaply rejects just the places with
+      no longer a repeat. So that comparison is left out. From 16 bytes on it can accept such a place, and at level 4 that ends
+      the search, so there it will matter.
    3. Levels 3 to 6, which hold the default.
    4. Levels 7 to 9.
 5. **.NET 11's `DeflateReset` and `CompressBound`.**
