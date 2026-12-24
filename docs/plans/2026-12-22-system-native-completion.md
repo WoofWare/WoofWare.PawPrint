@@ -56,11 +56,11 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
 
 ### B. The kernel needs a change first
 
-8. **Layouts.** `GetDeviceIdentifiers` and `MkNod` need the layout of `dev_t`, which the kernel states
-   (`DeviceNumber`) but does not publish. `GetDomainSocketSizes` needs `struct sockaddr_un`'s, and
-   `GetControlMessageBufferSize` needs `CMSG_SPACE` and the two packet-information structs. `SysConf`
-   refuses `_SC_CLK_TCK` until the kernel states the rate. `SocketOptionPal.maxLingerSeconds` should then read it too.
-9. **Files.** `FSync`, `Sync`, `FAllocate`, `LockFileRegion`, `FcntlGetPipeSz`, `FcntlSetPipeSz`, `SendFile`.
+8. **Layouts.** `GetDeviceIdentifiers`, `MkNod`, `GetDomainSocketSizes`, `GetControlMessageBufferSize`, and
+   `SysConf` of `_SC_CLK_TCK`. Done.
+9. **Files.** `FSync`, `Sync`, `FAllocate`, `LockFileRegion`, `FcntlGetPipeSz`, `FcntlSetPipeSz`, which are done, and
+   `SendFile`. How many bytes a real `sendfile` puts into a nearly full socket is not what `write` would put there, and
+   on Darwin it varies between runs, so what a partial one takes is a modelling choice that Patrick has yet to make.
 10. **Identity of the machine and process.** `GetUnixVersion` (`utsname.version`), `GetDomainName`, `GetSid`,
     `GetPriority`, `SetPriority`, `SchedGetAffinity`, `SchedSetAffinity`, `GetRLimit`, `SetRLimit`, `GetPeerID`.
 11. **Mounts.** `GetAllMountPoints`, `GetSpaceInfoForMountPoint`, `GetFileSystemTypeNameForMountPoint`.

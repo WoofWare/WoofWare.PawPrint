@@ -186,6 +186,7 @@ public static unsafe class Program
 
     /// What a native's C takes for a parameter.
     type private Integer =
+        | Int16
         | Int32
         | UInt32
         /// `uintptr_t`.
@@ -224,6 +225,7 @@ public static unsafe class Program
         {
             Type =
                 match integer with
+                | Integer.Int16 -> "short"
                 | Integer.Int32 -> "int"
                 | Integer.UInt32 -> "uint"
                 | Integer.PointerSized -> "nint"
@@ -291,6 +293,16 @@ public static unsafe class Program
                 ]
                 "answer == 9"
             native "FLock" "int" [ descriptor "fd" ; int32 "operation" ] "answer == -1"
+            native
+                "LockFileRegion"
+                "int"
+                [
+                    descriptor "fd"
+                    zero "long" "offset"
+                    zero "long" "length"
+                    varying Integer.Int16 "lockType"
+                ]
+                "answer == -1"
             native
                 "INotifyAddWatch"
                 "int"
@@ -451,6 +463,9 @@ public static unsafe class Program
                 yield $"public struct %s{argumentType} {{ public int Field; }}"
 
                 match integer with
+                | Integer.Int16 ->
+                    yield enumOver "ushort"
+                    yield enumOver "int"
                 | Integer.Int32 ->
                     yield enumOver "uint"
                     yield enumOver "long"
@@ -487,6 +502,7 @@ public static unsafe class Program
         let expected =
             match permitted with
             | None -> failwith $"%s{parameter} does not vary"
+            | Some Integer.Int16 -> $@"\bshort %s{parameter}\b.*\b%s{parameter}\b.* may .*be an enum over short\b"
             | Some Integer.Int32 -> $@"\bint %s{parameter}\b.*\b%s{parameter}\b.* may .*be an enum over int\b"
             | Some Integer.UInt32 -> $@"\buint %s{parameter}\b.*\b%s{parameter}\b.* may .*be an enum over uint\b"
             | Some Integer.PointerSized -> $@"\bnint %s{parameter}\b.*\b%s{parameter}\b.* may be nuint or a pointer"
@@ -496,6 +512,7 @@ public static unsafe class Program
     let parameterTypes : TestCaseData list =
         parameterCases (fun integer ->
             match integer with
+            | Integer.Int16 -> [ alias "short" ; enumOver "short" ]
             | Integer.Int32 -> [ alias "int" ; enumOver "int" ]
             | Integer.UInt32 -> [ alias "uint" ; enumOver "uint" ]
             | Integer.PointerSized -> [ alias "nint" ; alias "nuint" ; alias "void*" ]
