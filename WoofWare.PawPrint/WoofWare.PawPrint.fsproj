@@ -69,6 +69,9 @@
     <Compile Include="Pbkdf2.fs" />
     <Compile Include="Hkdf.fs" />
     <Compile Include="Kbkdf.fs" />
+    <Compile Include="Der.fs" />
+    <Compile Include="RsaKey.fs" />
+    <Compile Include="EvpPkeyRegistry.fs" />
     <Compile Include="AesBlockCipher.fs" />
     <Compile Include="AesGcmState.fs" />
     <Compile Include="ChaCha20Poly1305State.fs" />

@@ -445,6 +445,7 @@ module IlMachineThreadState =
                         Hmacs = OpenSslObjectTable.empty ()
                         EvpCiphers = OpenSslObjectTable.empty ()
                         EvpKdfReferences = Map.empty
+                        EvpPkeys = OpenSslObjectTable.empty ()
                         FieldHandles = FieldHandleRegistry.empty ()
                         MethodHandles = MethodHandleRegistry.empty ()
                         RuntimeAssemblyObjects = ImmutableDictionary.Empty

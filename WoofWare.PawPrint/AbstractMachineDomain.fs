@@ -248,6 +248,17 @@ type EvpCipherCtxHandle =
         match this with
         | EvpCipherCtxHandle.EvpCipherCtxHandle i -> $"<EVP_CIPHER_CTX #%i{i}>"
 
+/// Opaque handle for one `EVP_PKEY` that the OpenSSL shim has made. Round-trips through guest code as an
+/// `IntPtr` (see `OpenSslPointer.EvpPkey`), wrapped by the BCL in a `SafeEvpPKeyHandle`. Globally scoped
+/// within the `IlMachineState`; never reused once the object is freed, so that use-after-free is caught
+/// at the use site.
+type EvpPkeyHandle =
+    | EvpPkeyHandle of int64
+
+    override this.ToString () =
+        match this with
+        | EvpPkeyHandle.EvpPkeyHandle i -> $"<EVP_PKEY #%i{i}>"
+
 /// A key derivation function that `EVP_KDF_fetch` finds by name: what an `EVP_KDF*` names.
 [<RequireQualifiedAccess>]
 type EvpKdfAlgorithm =
@@ -277,6 +288,8 @@ type OpenSslPointer =
     | EvpCipherCtx of EvpCipherCtxHandle
     /// `EVP_KDF*`: what `CryptoNative_EvpKdfFetch` returns.
     | EvpKdf of EvpKdfAlgorithm
+    /// `EVP_PKEY*`: what `CryptoNative_DecodePkcs8PrivateKey` and its siblings return.
+    | EvpPkey of EvpPkeyHandle
 
     override this.ToString () =
         match this with
@@ -286,6 +299,7 @@ type OpenSslPointer =
         | OpenSslPointer.EvpCipher algorithm -> $"<EVP_CIPHER for %O{algorithm}>"
         | OpenSslPointer.EvpCipherCtx handle -> $"%O{handle}"
         | OpenSslPointer.EvpKdf algorithm -> $"<EVP_KDF for %O{algorithm}>"
+        | OpenSslPointer.EvpPkey handle -> $"%O{handle}"
 
 /// An assembly binder: the native half of an `AssemblyLoadContext`, which decides what an assembly
 /// reference binds to. `AssemblyNative_InitializeAssemblyLoadContext` returns one, and it round-trips

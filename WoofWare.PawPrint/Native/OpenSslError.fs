@@ -12,6 +12,8 @@ type OpenSslError =
     | HkdfNoOutput
     /// `EVP_KDF_derive` for HKDF's extraction, asked for an output that is not the digest's length.
     | HkdfWrongOutputLength
+    /// The shim's check of an RSA key it has decoded.
+    | InvalidRsaKey of RsaKeyFault
 
 /// What a guest can learn of an `OpenSslError`.
 type OpenSslErrorReport =
@@ -38,7 +40,51 @@ module OpenSslError =
             OpenSslError.PassedNullParameter
             OpenSslError.HkdfNoOutput
             OpenSslError.HkdfWrongOutputLength
+            OpenSslError.InvalidRsaKey RsaKeyFault.OutOfRange
+            OpenSslError.InvalidRsaKey RsaKeyFault.ModulusTooLarge
+            OpenSslError.InvalidRsaKey RsaKeyFault.BadPublicExponent
+            OpenSslError.InvalidRsaKey RsaKeyFault.ModulusIsNotProduct
+            OpenSslError.InvalidRsaKey RsaKeyFault.PrimeIsOne
+            OpenSslError.InvalidRsaKey RsaKeyFault.ExponentsAreNotInverse
+            OpenSslError.InvalidRsaKey RsaKeyFault.BadDP
+            OpenSslError.InvalidRsaKey RsaKeyFault.BadDQ
+            OpenSslError.InvalidRsaKey RsaKeyFault.PrimesNotCoprime
+            OpenSslError.InvalidRsaKey RsaKeyFault.BadInverseQ
         ]
+
+    /// The code and text of an error in an RSA key, the text without the code.
+    let private rsaKeyReport (version : OpenSslVersion) (fault : RsaKeyFault) : uint32 * string =
+        // On 1.1.1 the shim reports an error of its own under a function numbered 0, whose name OpenSSL gives
+        // as the library's.
+        let evp, rsa, bignum =
+            match version with
+            | OpenSslVersion.V1_1_1w ->
+                (fun reason text ->
+                    0x06000000u + reason, $"digital envelope routines:digital envelope routines:%s{text}"
+                ),
+                (fun reason text -> 0x04000000u + reason, $"rsa routines:rsa routines:%s{text}"),
+                (fun reason name number text ->
+                    0x03000000u + (number <<< 12) + reason, $"bignum routines:%s{name}:%s{text}"
+                )
+            | OpenSslVersion.V3_0_2
+            | OpenSslVersion.V3_0_22
+            | OpenSslVersion.V3_5_10
+            | OpenSslVersion.V3_6_5 ->
+                (fun reason text -> 0x03000000u + reason, $"digital envelope routines::%s{text}"),
+                (fun reason text -> 0x02000000u + reason, $"rsa routines::%s{text}"),
+                (fun reason _ _ text -> 0x01800000u + reason, $"bignum routines::%s{text}")
+
+        match fault with
+        | RsaKeyFault.OutOfRange -> evp 0x72u "decode error"
+        | RsaKeyFault.ModulusTooLarge -> rsa 0x69u "modulus too large"
+        | RsaKeyFault.BadPublicExponent -> rsa 0x65u "bad e value"
+        | RsaKeyFault.ModulusIsNotProduct -> rsa 0x7Fu "n does not equal p q"
+        | RsaKeyFault.PrimeIsOne -> bignum 0x67u "BN_div" 0x6Bu "div by zero"
+        | RsaKeyFault.ExponentsAreNotInverse -> rsa 0x7Bu "d e not congruent to 1"
+        | RsaKeyFault.BadDP -> rsa 0x7Cu "dmp1 not congruent to d"
+        | RsaKeyFault.BadDQ -> rsa 0x7Du "dmq1 not congruent to d"
+        | RsaKeyFault.PrimesNotCoprime -> bignum 0x6Cu "BN_mod_inverse" 0x6Eu "no inverse"
+        | RsaKeyFault.BadInverseQ -> rsa 0x7Eu "iqmp not inverse of q"
 
     /// How `version` reports `error`, or `None` if it has not been seen to.
     let tryReport (version : OpenSslVersion) (error : OpenSslError) : OpenSslErrorReport option =
@@ -67,6 +113,7 @@ module OpenSslError =
           (OpenSslVersion.V3_0_2 | OpenSslVersion.V3_0_22 | OpenSslVersion.V3_5_10 | OpenSslVersion.V3_6_5) ->
             report 0x1C80008Bu "Provider routines::wrong output buffer size"
         | (OpenSslError.HkdfNoOutput | OpenSslError.HkdfWrongOutputLength), OpenSslVersion.V1_1_1w -> None
+        | OpenSslError.InvalidRsaKey fault, version -> rsaKeyReport version fault ||> report
 
     /// How `version` reports `error`. Throws if it has not been seen to.
     let report (version : OpenSslVersion) (error : OpenSslError) : OpenSslErrorReport =
