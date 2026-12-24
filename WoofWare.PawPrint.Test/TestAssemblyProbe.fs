@@ -88,13 +88,17 @@ module TestAssemblyProbe =
         )
 
     /// No directory is listed: a file beside one the trusted platform assemblies name is not
-    /// bound unless they name it too.
-    [<Test>]
-    let ``a file the trusted platform assemblies do not name is a miss, though it sits beside one they do`` () =
+    /// bound unless they name it too, in the framework's directory as in the application's.
+    [<TestCase "Other">]
+    [<TestCase "System.Private.CoreLib">]
+    let ``a file the trusted platform assemblies do not name is a miss, though it sits beside one they do``
+        (named : string)
+        : unit
+        =
         withTempRoot (fun root ->
-            let other = copyImage root "Other.dll"
+            let path = copyImage root (named + ".dll")
             copyImage root (imageSimpleName + ".dll") |> ignore<string>
-            probedName [ "Other", other ] imageSimpleName |> shouldEqual None
+            probedName [ named, path ] imageSimpleName |> shouldEqual None
         )
 
     /// CoreCLR then looks along `APP_PATHS`, which is unset, so the bind fails, though another file
