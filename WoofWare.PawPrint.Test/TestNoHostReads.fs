@@ -149,8 +149,8 @@ module TestNoHostReads =
         let pdbFile =
             "reads the portable PDB beside an assembly the host named, for sequence points in diagnostics"
 
-        let directoryListing =
-            "lists a directory the host named in HostConfig, to find the assemblies in it"
+        let entryAssemblyFile =
+            "hashes the file that the host's trusted platform assemblies name for the entry assembly, to refuse a run in which CoreCLR would execute that file and not the image it was given"
 
         let allow (assembly : string) (moduleName : string) (reason : string) (callees : string list) : Allowance list =
             callees
@@ -189,16 +189,10 @@ module TestNoHostReads =
                     ]
             yield!
                 allow
-                    "WoofWare.PawPrint.Loader"
-                    "WoofWare.PawPrint.AssemblyBinding"
-                    directoryListing
-                    [ "System.IO.Directory::EnumerateFiles" ]
-            yield!
-                allow
-                    "WoofWare.PawPrint.Loader"
-                    "WoofWare.PawPrint.AssemblyProbe"
-                    directoryListing
-                    [ "System.IO.Directory::EnumerateFiles" ]
+                    "WoofWare.PawPrint"
+                    "WoofWare.PawPrint.ProgramStartup"
+                    entryAssemblyFile
+                    [ "System.IO.File::OpenRead" ]
         ]
 
     /// Each IL opcode's operand type, keyed by its encoding (a two-byte opcode as `0xFE00 ||| b`),

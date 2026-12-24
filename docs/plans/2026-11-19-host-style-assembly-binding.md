@@ -1,6 +1,6 @@
 # Bind assemblies as the host does: a TPA from the `deps.json` files (issue #2351)
 
-Status: in progress. Stages 1, 2, 3, 4a and 4b have merged (#2357, #2358, #2359, #2360, #2361). The questions in "Questions
+Status: built. Stages 1, 2, 3, 4a and 4b are #2357, #2358, #2359, #2360 and #2361. The questions in "Questions
 for the decider" are decided; see "Decisions". Three of the decisions change the public API of published packages:
 1 (`GuestConfig`, in `WoofWare.PawPrint`), 2 (new types in `WoofWare.PawPrint.Loader`) and 3 (signatures in Loader,
 TypeSystem, Analysis and `WoofWare.PawPrint`). Decision 4 proposes a change to `WoofWare.DotnetRuntimeLocator`. The
@@ -2039,3 +2039,36 @@ The App's gathering of inputs, landed before the switch, as "Staging" allows. `H
 self-contained one, with `HostPolicy.resolveTpa` given the inputs which the real host's trace shows, or to refuse the
 application for having no `deps.json`.
 `TestHostAssemblies` holds the refusals, and a self-contained layout of each pinned pack.
+
+## As built (stage 5)
+
+The switch. #2365 made it first, together with an App that modelled many host settings; it was never merged, and this
+replaces it. The binder, `GuestConfig` and the public API are as decisions 1 to 3 say, and the App is stage 5a's.
+
+### Decisions taken here
+
+* **`HostPolicyInput.Entry` is an option.** The function's input named the entry assembly. An analysis has none, and
+  the harness does not know its guest's name when it makes the TPA of an image held in memory. The options were a name
+  at every call site, a sentinel name, or an option with neither entry rule applied for `None`. Chose the option: a
+  sentinel would lie to the function.
+* **Startup compares the entry image with the file the TPA names for it.** CoreCLR runs that file in place of the image
+  it is given. The options were to compare paths (`OriginalPath` is a label, and the harness passes `.cs` names), the
+  MVID (a rebuilt method body keeps it), or the content. Chose the content. A file which cannot be opened is refused,
+  so a caller that holds a publish's image open exclusively is refused too, and `GuestConfig.Assemblies` says so.
+* **A path with a `..` component is refused in a TPA** (`TpaRefusal.ParentDirectoryComponent`). CoreCLR opens the path
+  as the operating system reads it, climbing from a link's target, where .NET's file APIs remove `..` from the spelling
+  first, so PawPrint could open another file.
+* **The harness and the benchmarks share the App's reading of a framework** (`HostAssemblies.resolveOn`), with the
+  pinned pack as `Microsoft.NETCore.App`. A guest has only the frameworks its oracle runs on, so only the ASP.NET Core
+  guests have ASP.NET Core.
+* **Decision 6's gap**, a filesystem seed beside the oracle's guest: refused. `RealRuntime.validateSeedForOracle`
+  refuses a root entry which the host would read as an assembly, a `deps.json` or a dev runtimeconfig.
+* **Hosts are Unix.** A TPA path starts with `/`, so neither the App nor the library runs a guest on a Windows host.
+
+### What binds differently
+
+* On .NET 10, the test host's own `bin` directory (FSharp.Core, NUnit, Roslyn) can no longer be bound from.
+* The F# guests bind FSharp.Core through their publish's `deps.json`, where they took the publish's directory first: the
+  same file.
+* `di-version` on .NET 11 binds the framework's `Microsoft.Extensions.DependencyInjection.Abstractions`, 11.0.0.0, as
+  real .NET 11 does.
