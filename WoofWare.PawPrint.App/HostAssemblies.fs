@@ -76,30 +76,35 @@ module internal HostAssemblies =
         | HostAssembliesError.CoreClrMismatch reason ->
             $"the application's runtime is not laid out as PawPrint expects: %s{reason}"
 
-    /// `read ()`, which reads the file or directory `path`, or the refusal that says why it could not.
+    /// `read ()`, which reads the file `path`, or the refusal that says why it could not.
     ///
     /// Any exception is taken for such a refusal: the filesystem, the metadata reader and
     /// `Assembly.readFile` each refuse what they cannot read in ways of their own, and the last
     /// throws no particular type.
     let private reading (path : string) (read : unit -> 'a) : Result<'a, HostAssembliesError> =
+        // Asked of the path before anything opens it: opening a pipe waits for a writer, and a device
+        // may have no end. Each says it holds nothing, as an empty file does, and no file read here
+        // can be empty.
+        let holdsNothing =
+            match HostPath.realPath path with
+            | Ok target -> File.Exists target && FileInfo(target).Length = 0L
+            | Error _ -> false
+
+        if holdsNothing then
+            Error (HostAssembliesError.Unreadable (path, "it is empty, or is not a regular file"))
+        else
+
         try
             Ok (read ())
         with e ->
             Error (HostAssembliesError.Unreadable (path, e.Message))
 
-    /// The contents of the file `path`, or `None` if nothing is there. An empty file is refused, as the
-    /// host refuses one; a device or a pipe, which never says how much it holds, looks like one.
+    /// The contents of the file `path`, or `None` if nothing is there.
     let private readIfExists (path : string) : Result<byte[] option, HostAssembliesError> =
-        reading
-            path
-            (fun () ->
-                match HostPath.realPath path with
-                | _ when not (HostPath.exists path) -> None
-                | Error reason -> failwith reason
-                // Asked of the path before anything opens it, since opening a pipe waits for a writer.
-                | Ok target when FileInfo(target).Length = 0L -> failwith "it is empty, or is not a regular file"
-                | Ok target -> Some (File.ReadAllBytes target)
-            )
+        if HostPath.exists path then
+            reading path (fun () -> Some (File.ReadAllBytes path))
+        else
+            Ok None
 
     /// The simple name and culture (`None` if neutral) of the assembly at `path`, from its metadata.
     let private entryOf (path : string) : Result<string * string option, HostAssembliesError> =
@@ -144,13 +149,10 @@ module internal HostAssemblies =
                 DotnetRuntime.ResolveFrameworksForDll (application, Option.toObj muxer)
                 |> List.ofSeq
                 |> Ok
-            with
-            // What `ResolveFrameworksForDll` documents.
-            | :? ArgumentException
-            | :? FileNotFoundException
-            | :? DirectoryNotFoundException
-            | :? InvalidDataException
-            | :? NotSupportedException as e -> Error (HostAssembliesError.FrameworksUnresolved e.Message)
+            with e ->
+                // It documents what it throws for an application it cannot launch, and throws others
+                // when it cannot find or load hostfxr.
+                Error (HostAssembliesError.FrameworksUnresolved e.Message)
 
         // The locator resolves nothing both for a self-contained application and for one whose
         // `frameworks` is an empty array, which the host launches as framework-dependent.

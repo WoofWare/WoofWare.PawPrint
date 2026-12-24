@@ -484,6 +484,40 @@ module TestHostAssemblies =
                     | other -> failwith $"expected Unreadable, got %A{other}"
                 )
 
+    /// A device with no end stands for any file that would not finish being read.
+    [<Test>]
+    let ``A CoreLib that is a device is refused without reading it`` () : unit =
+        withLaunch
+            ""
+            (fun launch ->
+                let coreLib =
+                    Path.Combine (Path.GetDirectoryName launch.Application, "System.Private.CoreLib.dll")
+
+                File.CreateSymbolicLink (coreLib, "/dev/zero") |> ignore<FileSystemInfo>
+
+                File.WriteAllText (
+                    RuntimeConfig.pathForAssembly launch.Application,
+                    """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}"""
+                )
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual coreLib
+                | other -> failwith $"expected Unreadable, got %A{other}"
+            )
+
+    [<Test>]
+    let ``A muxer that is no installation's is refused`` () : unit =
+        withLaunch
+            ""
+            (fun launch ->
+                let muxer = Path.Combine (launch.Elsewhere, "dotnet")
+                File.WriteAllText (muxer, "not a muxer")
+
+                match resolveThrough muxer [] launch with
+                | Error (HostAssembliesError.FrameworksUnresolved _) -> ()
+                | other -> failwith $"expected FrameworksUnresolved, got %A{other}"
+            )
+
     /// The stub is an IL-only CoreLib of a supported version.
     [<Test>]
     let ``A CoreLib that names no platform is refused`` () : unit =
