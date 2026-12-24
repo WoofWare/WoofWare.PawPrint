@@ -141,3 +141,45 @@ module TestEcKey =
 
             EcKey.ofPair curve x y d |> shouldEqual expected
             EcKey.ofPrivate curve d |> shouldEqual expected
+
+    [<TestCaseSource(nameof curves)>]
+    let ``two keys agree on the secret that the host's do`` (curve : EcCurve) : unit =
+        let host =
+            match curve with
+            | EcCurve.P256 -> ECCurve.NamedCurves.nistP256
+            | EcCurve.P384 -> ECCurve.NamedCurves.nistP384
+            | EcCurve.P521 -> ECCurve.NamedCurves.nistP521
+
+        let toInteger (bytes : byte[]) : BigInteger =
+            BigInteger (ReadOnlySpan<byte> bytes, isUnsigned = true, isBigEndian = true)
+
+        let agree (ours : ECParameters) (theirs : ECParameters) : byte[] =
+            EcKey.agree curve (toInteger ours.D) (toInteger theirs.Q.X) (toInteger theirs.Q.Y)
+
+        for _ in 1..20 do
+            use ours = ECDiffieHellman.Create host
+            use theirs = ECDiffieHellman.Create host
+            let expected = ours.DeriveRawSecretAgreement theirs.PublicKey
+            let ours, theirs = ours.ExportParameters true, theirs.ExportParameters true
+            agree ours theirs |> shouldEqual expected
+            agree theirs ours |> shouldEqual expected
+
+    [<TestCaseSource(nameof curves)>]
+    let ``a secret is as long as a coordinate, however small it is`` (curve : EcCurve) : unit =
+        let length = (EcCurve.bits curve + 7) / 8
+        let generatorX, generatorY = pointOf curve BigInteger.One
+
+        let limit = BigInteger.One <<< (8 * (length - 1))
+
+        // The first private number whose point has an X that is a byte shorter than a coordinate, or more.
+        let d, x =
+            seq { 1..5000 }
+            |> Seq.map (fun d -> BigInteger d, fst (pointOf curve (BigInteger d)))
+            |> Seq.find (fun (_, x) -> x < limit)
+
+        let secret = EcKey.agree curve d generatorX generatorY
+        secret.Length |> shouldEqual length
+        secret.[0] |> shouldEqual 0uy
+
+        BigInteger (ReadOnlySpan<byte> secret, isUnsigned = true, isBigEndian = true)
+        |> shouldEqual x
