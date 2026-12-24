@@ -1,6 +1,6 @@
 # Bind assemblies as the host does: a TPA from the `deps.json` files (issue #2351)
 
-Status: in progress. Stages 1, 2, 3 and 4a have merged (#2357, #2358, #2359, #2360). The questions in "Questions
+Status: in progress. Stages 1, 2, 3, 4a and 4b have merged (#2357, #2358, #2359, #2360, #2361). The questions in "Questions
 for the decider" are decided; see "Decisions". Three of the decisions change the public API of published packages:
 1 (`GuestConfig`, in `WoofWare.PawPrint`), 2 (new types in `WoofWare.PawPrint.Loader`) and 3 (signatures in Loader,
 TypeSystem, Analysis and `WoofWare.PawPrint`). Decision 4 proposes a change to `WoofWare.DotnetRuntimeLocator`. The
@@ -2006,3 +2006,30 @@ those #2360 reports.
 
 One round, with no findings. Codex checked that each of the 146 edits names an abbreviation of the same type, that
 no parameter's name or function body changed, and that Loader compiles the abbreviation before its first use.
+
+## As built (stage 5a)
+
+The App's gathering of inputs, landed before the switch, as "Staging" allows. `HostAssemblies.resolve` in
+`WoofWare.PawPrint.App` reads what `HostPolicy.resolveTpa` needs and gives the TPA. Nothing binds from it yet.
+
+### Decisions taken here
+
+* **Settings that add places to look are refused, not followed.** The options were to work out what each setting
+  leads the host to (which directories exist, for which TFM, relative to what), or to refuse whenever one is present.
+  Chose to refuse: no installation the App is used with sets one, each has rules of its own in the host, and a refusal
+  names what to remove. A variable counts whatever it names, a `store` directory beside `dotnet` counts whatever it
+  holds, and `additionalProbingPaths` counts wherever a runtimeconfig mentions it.
+* **The runtime says which host it is.** The host that computes the TPA ships with the runtime, so its version, its
+  platform and its RID list come from the runtime's CoreLib. The alternative, this process's own platform, is wrong
+  for a self-contained publish for another platform, which the App runs on that platform's emulated kernel. Installed
+  frameworks are this machine's, so for them this process's runtime identifier must be the one the CoreLib implies;
+  a musl build, for one, is refused.
+* **A self-contained application is launched by its own executable.** `dotnet app.dll` would also run it, and would
+  then look in the `store` beside that `dotnet`; its own executable looks in none (`shared_store::get_paths`). So the
+  App needs no `dotnet` for such an application.
+
+### Tests
+
+`TestHostPolicyRealHost` requires `HostAssemblies.resolve` to agree, on each of its generated applications and on its
+self-contained one, with `HostPolicy.resolveTpa` given the inputs which the real host's trace shows.
+`TestHostAssemblies` holds the refusals, and a self-contained layout of each pinned pack.
