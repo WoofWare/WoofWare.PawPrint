@@ -419,7 +419,7 @@ public static class Program
 
         // The App must be given these as this process has them.
         let rollForwardVariables =
-            [ "DOTNET_ROLL_FORWARD" ; "DOTNET_ROLL_FORWARD_TO_PRERELEASE" ]
+            HostAssemblies.variablesChoosingFrameworks
             |> List.choose (fun name ->
                 Environment.GetEnvironmentVariable name
                 |> Option.ofObj

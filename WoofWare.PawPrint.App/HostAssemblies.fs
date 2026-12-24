@@ -93,16 +93,12 @@ module internal HostAssemblies =
         reading
             path
             (fun () ->
-                try
-                    use file = File.OpenHandle path
-
-                    if RandomAccess.GetLength file = 0L then
-                        raise (InvalidDataException "it is empty, or is not a regular file")
-
-                    Some (File.ReadAllBytes path)
-                with
-                | :? FileNotFoundException
-                | :? DirectoryNotFoundException -> None
+                match HostPath.realPath path with
+                | _ when not (HostPath.exists path) -> None
+                | Error reason -> failwith reason
+                // Asked of the path before anything opens it, since opening a pipe waits for a writer.
+                | Ok target when FileInfo(target).Length = 0L -> failwith "it is empty, or is not a regular file"
+                | Ok target -> Some (File.ReadAllBytes target)
             )
 
     /// The simple name and culture (`None` if neutral) of the assembly at `path`, from its metadata.
@@ -340,14 +336,24 @@ module internal HostAssemblies =
             else
                 Ok resolution.Tpa
 
+    /// The variables by which hostfxr chooses frameworks, which the locator reads from this process's
+    /// environment (`DotnetRuntime.ResolveFrameworksForDll`).
+    let internal variablesChoosingFrameworks : string list =
+        [
+            "DOTNET_ROLL_FORWARD"
+            "DOTNET_ROLL_FORWARD_TO_PRERELEASE"
+            "DOTNET_ROLL_FORWARD_ON_NO_CANDIDATE_FX"
+            "DOTNET_DISABLE_RUNTIME_VERSIONS"
+        ]
+
     /// The trusted platform assemblies a real host would give the application at `application`, an
     /// absolute path with its links resolved, or why PawPrint cannot say.
     ///
     /// `environment` (as `NAME=value` entries) is the one it is launched in, and `properties` what
     /// `HostRuntimeConfig.forAssembly environment application` gave.
     /// `muxer` is the `dotnet` that launches a framework-dependent application, or `None` for the
-    /// one `DotnetRuntime.ResolveFrameworksForDll` finds. That function reads this process's own
-    /// `DOTNET_ROLL_FORWARD` variables, so `environment` must agree with it on them.
+    /// one `DotnetRuntime.ResolveFrameworksForDll` finds. `environment` must agree with this process's own on
+    /// `variablesChoosingFrameworks`.
     ///
     /// Settings that may make a host look for assemblies elsewhere are refused, not followed.
     let resolve
@@ -365,7 +371,7 @@ module internal HostAssemblies =
         | _ ->
 
         let differing =
-            [ "DOTNET_ROLL_FORWARD" ; "DOTNET_ROLL_FORWARD_TO_PRERELEASE" ]
+            variablesChoosingFrameworks
             |> List.filter (fun name ->
                 HostRuntimeConfig.environmentVariable name environment
                 <> Option.ofObj (Environment.GetEnvironmentVariable name)

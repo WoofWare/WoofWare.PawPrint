@@ -108,12 +108,24 @@ module TestHostAssemblies =
         finally
             root.Delete true
 
+    /// This process's settings of the variables which a launch's environment must have as it does.
+    let private inherited : string list =
+        HostAssemblies.variablesChoosingFrameworks
+        |> List.choose (fun name ->
+            Environment.GetEnvironmentVariable name
+            |> Option.ofObj
+            |> Option.map (fun value -> $"%s{name}=%s{value}")
+        )
+
+    /// Resolve `launch` in an environment of `environment` and then `inherited`.
     let private resolveThrough
         (muxer : string)
         (environment : string list)
         (launch : Launch)
         : Result<TrustedPlatformAssemblies, HostAssembliesError>
         =
+        let environment = environment @ inherited
+
         HostAssemblies.resolve
             NullLoggerFactory.Instance
             (Some muxer)
@@ -301,19 +313,22 @@ module TestHostAssemblies =
                 | other -> failwith $"expected Unreadable, got %A{other}"
             )
 
-    /// The frameworks are resolved in this process's environment, which sets neither variable to this.
+    /// The frameworks are resolved in this process's environment.
     [<Test>]
     let ``Variables that choose frameworks must be as this process has them`` () : unit =
         withLaunch
             ""
             (fun launch ->
-                for name, value in
-                    [
-                        "DOTNET_ROLL_FORWARD", "LatestMajor"
-                        "DOTNET_ROLL_FORWARD_TO_PRERELEASE", "17"
-                    ] do
-                    match resolve [ $"%s{name}=%s{value}" ] launch with
-                    | Error (HostAssembliesError.VariablesDiffer names) -> names |> shouldContain name
+                for name in HostAssemblies.variablesChoosingFrameworks do
+                    let policies = [ "LatestMajor" ; "LatestMinor" ]
+
+                    // The first entry of a name is the one that counts.
+                    let other =
+                        policies
+                        |> List.find (fun value -> Environment.GetEnvironmentVariable name <> value)
+
+                    match resolve [ $"%s{name}=%s{other}" ] launch with
+                    | Error (HostAssembliesError.VariablesDiffer names) -> names |> shouldEqual [ name ]
                     | other -> failwith $"expected VariablesDiffer, got %A{other}"
             )
 
