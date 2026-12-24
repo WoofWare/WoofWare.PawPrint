@@ -1,6 +1,7 @@
-// Scenarios from the mocking libraries of issue #2092 and from Newtonsoft.Json (issue #958), one per
-// argument, each run by TestConsumerCases under PawPrint and under real .NET, which compares the two
-// runs' endings and standard output.
+// Scenarios from the mocking libraries of issue #2092 and from Newtonsoft.Json (issue #958), and one
+// that says which copy of Microsoft.Extensions.DependencyInjection it binds: one per argument, each run
+// by TestConsumerCases under PawPrint and under real .NET, which compares the two runs' endings and
+// standard output.
 //
 // Exit codes: 0 when the scenario ran as expected; 1 when a value it computed was wrong, with what
 // differed on standard output; 2 for an argument that names no scenario; 3 when a scenario threw,
@@ -154,6 +155,7 @@ public static class Program
         ("newtonsoft-linq", NewtonsoftLinq),
         ("newtonsoft-property-settings", NewtonsoftPropertySettings),
         ("newtonsoft-required", NewtonsoftRequired),
+        ("di-version", DiVersion),
     };
 
     public static int Main(string[] args)
@@ -531,5 +533,17 @@ public static class Program
             return;
         }
         throw new CheckFailed(what + " did not throw");
+    }
+
+    // The publish carries Microsoft.Extensions.DependencyInjection.Abstractions 9.0.2, and .NET 11's
+    // shared framework carries a higher version of it, which the host binds instead. No framework the
+    // guest runs on carries Microsoft.Extensions.DependencyInjection, so that is always the publish's.
+    static int DiVersion()
+    {
+        var abstractions = typeof(Microsoft.Extensions.DependencyInjection.IServiceCollection).Assembly.GetName();
+        Console.WriteLine(abstractions.Name + " " + abstractions.Version);
+        var implementation = typeof(Microsoft.Extensions.DependencyInjection.ServiceProvider).Assembly.GetName();
+        Console.WriteLine(implementation.Name + " " + implementation.Version);
+        return 0;
     }
 }

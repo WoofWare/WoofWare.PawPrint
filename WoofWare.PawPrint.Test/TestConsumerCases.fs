@@ -354,8 +354,8 @@ module ConsumerGuest =
         (RealRuntime.captureAssemblyInPlace appContext [] [| scenario |] published.Dll).Result
         |> GuestEnding.assertReal scenario expected
 
-/// Scenarios from the mocking libraries of issue #2092 and from Newtonsoft.Json (issue #958), from
-/// the C# guest project `WoofWare.PawPrint.Test.ConsumerCases`, run by the `ConsumerGuest` harness.
+/// Scenarios from the mocking libraries of issue #2092 and from Newtonsoft.Json (issue #958), and one
+/// that says which copy of Microsoft.Extensions.DependencyInjection a guest binds, from the C# guest project `WoofWare.PawPrint.Test.ConsumerCases`, run by the `ConsumerGuest` harness.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 // Runs guests under the interpreter; `Explicit` keeps it out of a bare `dotnet test`, and CI
@@ -390,6 +390,7 @@ module TestConsumerCases =
                     "newtonsoft-linq"
                     "newtonsoft-property-settings"
                     "newtonsoft-required"
+                    "di-version"
                 ]
             Libraries =
                 let witnessedBy (scenario : string) (generatedType : string) : GeneratedTypeWitnessing =
@@ -403,6 +404,7 @@ module TestConsumerCases =
                     "fie", witnessedBy "fie-generic" "Castle.Proxies.ObjectProxy"
                     // It compiles its accessors to dynamic methods, but defines no type.
                     "newtonsoft", GeneratedTypeWitnessing.NotApplicable
+                    "di", GeneratedTypeWitnessing.NotApplicable
                 ]
                 |> Map.ofList
             ExpectedPublishEntries =
@@ -410,6 +412,8 @@ module TestConsumerCases =
                     [
                         "Castle.Core.dll"
                         "FakeItEasy.dll"
+                        "Microsoft.Extensions.DependencyInjection.Abstractions.dll"
+                        "Microsoft.Extensions.DependencyInjection.dll"
                         "Moq.dll"
                         "NSubstitute.dll"
                         "Newtonsoft.Json.dll"
@@ -425,6 +429,8 @@ module TestConsumerCases =
                     [
                         "Castle.Core/5.1.1"
                         "FakeItEasy/8.0.0"
+                        "Microsoft.Extensions.DependencyInjection/9.0.2"
+                        "Microsoft.Extensions.DependencyInjection.Abstractions/9.0.2"
                         "Moq/4.20.72"
                         "NSubstitute/5.1.0"
                         "Newtonsoft.Json/13.0.4"
@@ -434,6 +440,8 @@ module TestConsumerCases =
                 [
                     "Castle.Core.dll", Version (5, 1, 1, 0)
                     "FakeItEasy.dll", Version (8, 0, 0, 0)
+                    "Microsoft.Extensions.DependencyInjection.Abstractions.dll", Version (9, 0, 225, 6610)
+                    "Microsoft.Extensions.DependencyInjection.dll", Version (9, 0, 225, 6610)
                     "Moq.dll", Version (4, 20, 72, 0)
                     "NSubstitute.dll", Version (5, 1, 0, 0)
                     "Newtonsoft.Json.dll", Version (13, 0, 4, 30916)

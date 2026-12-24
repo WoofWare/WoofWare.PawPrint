@@ -41,6 +41,9 @@
     <PackageReference Include="NSubstitute" Version="5.1.0" />
     <PackageReference Include="FakeItEasy" Version="8.0.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <!-- Older than the Microsoft.Extensions.DependencyInjection.Abstractions which .NET 11's shared
+         framework carries, so that the `di-version` scenario shows which copy the host binds. -->
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="9.0.2" />
   </ItemGroup>
 
 </Project>

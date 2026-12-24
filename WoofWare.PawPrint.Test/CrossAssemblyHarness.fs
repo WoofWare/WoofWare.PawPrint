@@ -109,11 +109,10 @@ module CrossAssemblyHarness =
         )
 
     /// Run the entry assembly under PawPrint, on the default kernel and the pinned pack of its
-    /// flavour, binding its sibling assemblies from `entryPath`'s directory ahead of the
-    /// framework, and return the guest's exit code. Any other outcome (an unhandled guest
+    /// flavour, binding as `application` does, and return the guest's exit code. Any other outcome (an unhandled guest
     /// exception, an abort, a signal, or a host failure inside the interpreter) is raised, with
     /// the guest's log in the test's output.
-    let executeWithPawPrint (entryPath : string) (entryBytes : byte[]) : int =
+    let executeWithPawPrintFrom (application : GuestApplication) (entryPath : string) (entryBytes : byte[]) : int =
         let messages, loggerFactory =
             LoggerFactory.makeTestWithProperties [ "entry_assembly", entryPath ]
 
@@ -123,7 +122,7 @@ module CrossAssemblyHarness =
         let dotnetRuntimeDirs =
             FrameworkUnderTest.assembliesFor
                 (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
-                (GuestApplication.DirectoryWithoutDepsJson (Path.GetDirectoryName entryPath))
+                application
 
         use peImage = new MemoryStream (entryBytes)
 
@@ -150,6 +149,14 @@ module CrossAssemblyHarness =
             LoggerFactory.writeToTestOutput messages
 
             reraise ()
+
+    /// `executeWithPawPrintFrom` for an entry assembly whose siblings are in its own directory, with
+    /// no `deps.json`.
+    let executeWithPawPrint (entryPath : string) (entryBytes : byte[]) : int =
+        executeWithPawPrintFrom
+            (GuestApplication.DirectoryWithoutDepsJson (Path.GetDirectoryName entryPath))
+            entryPath
+            entryBytes
 
     /// Run the entry assembly on the real runtime, as its own process.
     ///
