@@ -4004,23 +4004,11 @@ module NativeSystemNative =
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim returned)) ctx.Thread
                 |> NativeHandlerResult.completed
 
-            match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
-            | SimulatedUnixFlavour.Darwin ->
-                failwith
-                    $"%s{operation}: a guest asked for effective user ID %d{euid}, and the kernel does not model Darwin's seteuid(2). Run this under a Linux KernelConfig.UnixPlatform."
-            | SimulatedUnixFlavour.Linux ->
-
-            // glibc's `seteuid` is `setresuid(-1, euid, -1)`, and answers EINVAL itself for the ID
-            // which that would take to mean "leave it alone".
-            match UserId.parse euid with
-            | None -> withErrnoOnly ctx UnixError.EINVAL state |> complete -1
-            | Some euid ->
-
             let answer, system =
                 try
-                    UnixCredentials.setresuid (state.Kernel.Caller ctx.Thread) None (Some euid) None state.Kernel.System
+                    UnixCredentials.seteuid (state.Kernel.Caller ctx.Thread) euid state.Kernel.System
                 with :? UnmodelledException as e ->
-                    KernelRefusal.fail $"%s{operation}: effective user ID %d{UserId.toUInt32 euid}" e
+                    KernelRefusal.fail $"%s{operation}: effective user ID %d{euid}" e
 
             match answer with
             | SyscallAnswer.Completed _ -> withAnswered system state |> complete 0
