@@ -119,6 +119,10 @@ module internal HostAssemblies =
                 use stream = File.OpenRead path
                 use pe = new PEReader (stream)
                 let name = pe.GetMetadataReader().GetAssemblyDefinition().GetAssemblyName ()
+
+                if name.Name <> "System.Private.CoreLib" then
+                    failwith $"it is the assembly %s{name.FullName}, not CoreLib"
+
                 name, PEImageHeaders.ofReader name.FullName pe
             )
 
@@ -333,6 +337,8 @@ module internal HostAssemblies =
 
         match HostPath.realPath (beside found libraryName) with
         | Error reason -> mismatch reason
+        | Ok loaded when not (File.Exists loaded) ->
+            mismatch $"the CoreCLR library %s{loaded} is a directory, which cannot be loaded"
         | Ok loaded ->
 
         match TrustedPlatformAssemblies.tryFindIgnoringCase "System.Private.CoreLib" resolution.Tpa with

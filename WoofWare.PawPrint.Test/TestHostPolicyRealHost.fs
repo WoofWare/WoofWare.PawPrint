@@ -74,9 +74,17 @@ public static class Program
     /// directory. This errs towards reporting one; the trace check in `compare` catches one
     /// missed here.
     let private gatherSettings () : HostPolicySettings =
-        // The host probes `<store>/<arch>/<tfm>` alone, but the App refuses any store.
+        // `shared_store::get_paths` names `<store>/<arch>/<tfm>`, and the host probes it only if it
+        // exists.
+        let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
+
         let besideMuxer =
-            Path.Combine (Path.GetDirectoryName RealRuntime.muxerPath, "store")
+            Path.Combine (
+                Path.GetDirectoryName RealRuntime.muxerPath,
+                "store",
+                RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant (),
+                "net" + version.Substring (0, version.IndexOf '.') + ".0"
+            )
 
         {
             UseRidGraph = false
@@ -432,9 +440,18 @@ public static class Program
 
         let hasDepsJson = File.Exists (Path.Combine (appDir, guestName + ".deps.json"))
 
+        // The App refuses an installation with any store, though the host may look at none of it.
+        let hasStore =
+            Path.Exists (Path.Combine (Path.GetDirectoryName RealRuntime.muxerPath, "store"))
+
         match HostPolicy.resolveTpa input, actual with
         | _, Error (HostAssembliesError.NoDepsJson _) when not hasDepsJson -> ()
         | _, Error (HostAssembliesError.FrameworksUnresolved _) when not InheritedFrameworkChoice.unfollowed.IsEmpty ->
+            ()
+        | _,
+          Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible (HostPolicyUnreproducible.UnmodelledSettings settings))) when
+            hasStore && settings |> List.forall _.IsSharedStore
+            ->
             ()
         | Ok expected, Ok actual ->
             if normalise actual <> normalise expected.Tpa then

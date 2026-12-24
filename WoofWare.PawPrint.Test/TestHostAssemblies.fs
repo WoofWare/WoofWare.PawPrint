@@ -638,6 +638,46 @@ module TestHostAssemblies =
                 | other -> failwith $"expected CoreClrMismatch, got %A{other}"
             )
 
+    /// The host finds the library, since it asks only whether the name exists, and cannot load it.
+    [<Test>]
+    let ``A directory named as the CoreCLR library is refused`` () : unit =
+        let pack =
+            FrameworkUnderTest.requireFrameworkPackDirectory WoofWare.PosixKernel.SimulatedUnixFlavour.Linux
+
+        withLaunch
+            ""
+            (fun launch ->
+                containPack pack "libcoreclr.so" launch
+
+                Directory.CreateDirectory (Path.Combine (Path.GetDirectoryName launch.Application, "libcoreclr.so"))
+                |> ignore<DirectoryInfo>
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.CoreClrMismatch _) -> ()
+                | other -> failwith $"expected CoreClrMismatch, got %A{other}"
+            )
+
+    /// Every assembly of the framework has the version and the headers of its CoreLib.
+    [<Test>]
+    let ``Another assembly of the framework in CoreLib's place is refused`` () : unit =
+        let pack =
+            FrameworkUnderTest.requireFrameworkPackDirectory WoofWare.PosixKernel.SimulatedUnixFlavour.Linux
+
+        withLaunch
+            ""
+            (fun launch ->
+                let directory = Path.GetDirectoryName launch.Application
+                let coreLib = Path.Combine (directory, "System.Private.CoreLib.dll")
+                containPack pack "libcoreclr.so" launch
+                File.WriteAllBytes (Path.Combine (directory, "libcoreclr.so"), [||])
+                File.Delete coreLib
+                File.Copy (Path.Combine (pack, "System.Console.dll"), coreLib)
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual coreLib
+                | other -> failwith $"expected Unreadable, got %A{other}"
+            )
+
     /// A copy of the installation whose `dotnet` runs the oracle, holding only the framework under
     /// test, so that a test can change it.
     let private copyInstallation (target : string) : string =
