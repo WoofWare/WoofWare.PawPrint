@@ -66,7 +66,8 @@ module OpenSslVersion =
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 -> false
 
-    /// Whether the shim looks for an RSA key's private half before OpenSSL is given anything to sign.
+    /// Whether the shim looks for an RSA key's private half before OpenSSL is given anything to sign
+    /// or decrypt.
     let checksPrivateKeyFirst (version : OpenSslVersion) : bool =
         match version with
         | OpenSslVersion.V1_1_1w -> true

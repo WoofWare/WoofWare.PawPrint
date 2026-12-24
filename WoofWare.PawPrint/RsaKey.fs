@@ -44,12 +44,23 @@ type RsaKeyFault =
     | PrimesNotCoprime
     | BadInverseQ
 
+/// Why OpenSSL does not use the public half of a key that `RsaKey.check` passes.
+[<RequireQualifiedAccess>]
+type RsaPublicKeyFault =
+    /// The public exponent is not below the modulus, or has more than 64 bits where the modulus has more than
+    /// 3072.
+    | BadExponent
+    | EvenModulus
+
 [<RequireQualifiedAccess>]
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
 module RsaKey =
     /// The number of bits in the modulus.
     let bits (key : RsaKey) : int =
         int<int64> (key.Modulus.GetBitLength ())
+
+    /// The number of bytes in the modulus, which a signature or a ciphertext has too.
+    let size (key : RsaKey) : int = (bits key + 7) / 8
 
     /// `OPENSSL_RSA_MAX_MODULUS_BITS`.
     [<Literal>]
@@ -103,18 +114,22 @@ module RsaKey =
         | None -> Ok ()
         | Some priv -> checkPrivate key priv
 
-    /// `i^e mod n`, where the key's modulus is `n` and its public exponent `e`. `None` if OpenSSL will not do
-    /// it: `i` is not below the modulus, or the key is one that `check` passes and OpenSSL does not use.
-    let publicOperation (key : RsaKey) (i : BigInteger) : BigInteger option =
+    /// Why OpenSSL does not use the key's public half, or the first reason in the order it looks for them.
+    let publicKeyFault (key : RsaKey) : RsaPublicKeyFault option =
         // `OPENSSL_RSA_SMALL_MODULUS_BITS` and `OPENSSL_RSA_MAX_PUBEXP_BITS`.
         let exponentIsTooLarge = bits key > 3072 && key.PublicExponent.GetBitLength () > 64L
 
-        if
-            i >= key.Modulus
-            || key.Modulus.IsEven
-            || key.PublicExponent >= key.Modulus
-            || exponentIsTooLarge
-        then
+        if key.PublicExponent >= key.Modulus || exponentIsTooLarge then
+            Some RsaPublicKeyFault.BadExponent
+        elif key.Modulus.IsEven then
+            Some RsaPublicKeyFault.EvenModulus
+        else
+            None
+
+    /// `i^e mod n`, where the key's modulus is `n` and its public exponent `e`. `None` if OpenSSL will not do
+    /// it: `i` is not below the modulus, or there is a `publicKeyFault`.
+    let publicOperation (key : RsaKey) (i : BigInteger) : BigInteger option =
+        if i >= key.Modulus || (publicKeyFault key).IsSome then
             None
         else
             Some (BigInteger.ModPow (i, key.PublicExponent, key.Modulus))
