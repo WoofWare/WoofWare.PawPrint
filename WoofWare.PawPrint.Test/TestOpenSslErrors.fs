@@ -297,8 +297,8 @@ public unsafe class Program
             "Create(EvpDes3Cbc(), p, 192, p, 1); GetError(&have);",
             [ "CryptoNative_ErrGetExceptionError" ; "CryptoNative_EvpCipherCreate2" ]
             "the text of a code PawPrint never gives",
-            "ErrorString(0x02000072, p, 64);",
-            [ "CryptoNative_ErrErrorStringN" ; "02000072" ]
+            "ErrorString(0x02000001, p, 64);",
+            [ "CryptoNative_ErrErrorStringN" ; "02000001" ]
             // The code of one version on another.
             "the text of another version's code",
             "ErrorString(0x0607A082, p, 64);",

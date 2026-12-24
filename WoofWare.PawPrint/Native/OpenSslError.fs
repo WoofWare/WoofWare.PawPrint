@@ -16,6 +16,10 @@ type OpenSslError =
     | InvalidRsaKey of RsaKeyFault
     /// `EVP_PKEY_sign` for RSA, or the shim's check before it.
     | RsaSigning of RsaSigningFailure
+    /// `EVP_PKEY_encrypt` for RSA.
+    | RsaEncryption of RsaEncryptionFailure
+    /// `EVP_PKEY_decrypt` for RSA, or the shim's check before it.
+    | RsaDecryption of RsaDecryptionFailure
 
 /// What a guest can learn of an `OpenSslError`.
 type OpenSslErrorReport =
@@ -56,6 +60,13 @@ module OpenSslError =
             OpenSslError.RsaSigning RsaSigningFailure.WrongHashLength
             OpenSslError.RsaSigning (RsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pkcs1)
             OpenSslError.RsaSigning (RsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pss)
+            OpenSslError.RsaEncryption RsaEncryptionFailure.BadPublicExponent
+            OpenSslError.RsaEncryption RsaEncryptionFailure.EvenModulus
+            for padding in [ RsaEncryptionPadding.Pkcs1 ; RsaEncryptionPadding.Oaep ] do
+                OpenSslError.RsaEncryption (RsaEncryptionFailure.MessageTooLong padding)
+                OpenSslError.RsaDecryption (RsaDecryptionFailure.NoPrivateKey padding)
+                OpenSslError.RsaDecryption (RsaDecryptionFailure.CiphertextTooLarge padding)
+                OpenSslError.RsaDecryption (RsaDecryptionFailure.BadPadding padding)
         ]
 
     /// The code and text of an error in an RSA key, the text without the code.
@@ -113,6 +124,55 @@ module OpenSslError =
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 -> 0x030000EAu, "digital envelope routines::provider signature failure"
 
+    /// The code and text of a failure to encrypt, the text without the code.
+    let private rsaEncryptionReport (version : OpenSslVersion) (failure : RsaEncryptionFailure) : uint32 * string =
+        match version with
+        | OpenSslVersion.V1_1_1w ->
+            match failure with
+            | RsaEncryptionFailure.BadPublicExponent -> 0x04068065u, "rsa routines:rsa_ossl_public_encrypt:bad e value"
+            | RsaEncryptionFailure.MessageTooLong RsaEncryptionPadding.Pkcs1 ->
+                0x0406D06Eu, "rsa routines:RSA_padding_add_PKCS1_type_2:data too large for key size"
+            | RsaEncryptionFailure.MessageTooLong RsaEncryptionPadding.Oaep ->
+                0x0409A06Eu, "rsa routines:RSA_padding_add_PKCS1_OAEP_mgf1:data too large for key size"
+            | RsaEncryptionFailure.EvenModulus -> 0x0306E06Cu, "bignum routines:BN_mod_inverse:no inverse"
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 ->
+            match failure with
+            | RsaEncryptionFailure.BadPublicExponent -> 0x02000065u, "rsa routines::bad e value"
+            | RsaEncryptionFailure.MessageTooLong _ -> 0x0200006Eu, "rsa routines::data too large for key size"
+            | RsaEncryptionFailure.EvenModulus -> 0x0180006Cu, "bignum routines::no inverse"
+
+    /// The code and text of a failure to decrypt, the text without the code.
+    let private rsaDecryptionReport (version : OpenSslVersion) (failure : RsaDecryptionFailure) : uint32 * string =
+        match version with
+        | OpenSslVersion.V1_1_1w ->
+            match failure with
+            | RsaDecryptionFailure.NoPrivateKey _ -> 0x04084093u, "rsa routines::value missing"
+            | RsaDecryptionFailure.CiphertextTooLarge _ ->
+                0x04065084u, "rsa routines:rsa_ossl_private_decrypt:data too large for modulus"
+            | RsaDecryptionFailure.BadPadding RsaEncryptionPadding.Pkcs1 ->
+                0x04065072u, "rsa routines:rsa_ossl_private_decrypt:padding check failed"
+            | RsaDecryptionFailure.BadPadding RsaEncryptionPadding.Oaep ->
+                0x04099079u, "rsa routines:RSA_padding_check_PKCS1_OAEP_mgf1:oaep decoding error"
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 ->
+            match failure with
+            | RsaDecryptionFailure.NoPrivateKey RsaEncryptionPadding.Pkcs1 ->
+                0x020000B3u, "rsa routines::missing private key"
+            | RsaDecryptionFailure.CiphertextTooLarge RsaEncryptionPadding.Pkcs1 ->
+                0x02000084u, "rsa routines::data too large for modulus"
+            | RsaDecryptionFailure.NoPrivateKey RsaEncryptionPadding.Oaep
+            | RsaDecryptionFailure.CiphertextTooLarge RsaEncryptionPadding.Oaep ->
+                0x1C8000A2u, "Provider routines::failed to decrypt"
+            | RsaDecryptionFailure.BadPadding RsaEncryptionPadding.Pkcs1 ->
+                0x02000072u, "rsa routines::padding check failed"
+            | RsaDecryptionFailure.BadPadding RsaEncryptionPadding.Oaep ->
+                0x02000079u, "rsa routines::oaep decoding error"
+
     /// How `version` reports `error`, or `None` if it has not been seen to.
     let tryReport (version : OpenSslVersion) (error : OpenSslError) : OpenSslErrorReport option =
         // The version decides how the parts are packed into the code, and only 1.1.1 names the function.
@@ -142,6 +202,8 @@ module OpenSslError =
         | (OpenSslError.HkdfNoOutput | OpenSslError.HkdfWrongOutputLength), OpenSslVersion.V1_1_1w -> None
         | OpenSslError.InvalidRsaKey fault, version -> rsaKeyReport version fault ||> report
         | OpenSslError.RsaSigning failure, version -> rsaSigningReport version failure ||> report
+        | OpenSslError.RsaEncryption failure, version -> rsaEncryptionReport version failure ||> report
+        | OpenSslError.RsaDecryption failure, version -> rsaDecryptionReport version failure ||> report
 
     /// How `version` reports `error`. Throws if it has not been seen to.
     let report (version : OpenSslVersion) (error : OpenSslError) : OpenSslErrorReport =

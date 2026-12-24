@@ -9,8 +9,8 @@ open System.Text
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
 /// `Interop.EVP.DigestAlgs.cs`), the HMAC ones (`Interop.Hmac.cs`), `CryptoNative_Pbkdf2`, the
 /// `EVP_KDF` ones for HKDF and KBKDF (`Interop.EVP.Kdf.cs`), the `EVP_PKEY` ones that read, write and
-/// count references to an RSA key (`Interop.EvpPkey.cs`), or sign or verify with one
-/// (`Interop.EvpPkey.Rsa.cs`), and the
+/// count references to an RSA key (`Interop.EvpPkey.cs`), or sign, verify, encrypt or
+/// decrypt with one (`Interop.EvpPkey.Rsa.cs`), and the
 /// EVP cipher ones for AES, triple DES and ChaCha20-Poly1305 (`Interop.EVP.Cipher.cs`). Also
 /// the `CryptoNative_EnsureOpenSslInitialized` call that `Interop.CryptoInitializer`'s class
 /// constructor makes before any of them (every other `Interop.Crypto` member is preceded by that
@@ -2717,7 +2717,7 @@ module NativeCryptoNative =
         // -1.
         let args = ctx.Instruction.Arguments
         let version = state.Kernel.OpenSslVersion
-        let length = RsaSignature.length call.Key
+        let length = RsaKey.size call.Key
         requireDestination operation args.[6]
         let destinationLength = NativeCall.int32Argument operation args.[7]
 
@@ -2803,6 +2803,172 @@ module NativeCryptoNative =
             RsaSignature.verify call.Algorithm call.Scheme (call.Hash ()) signature call.Key
 
         pushInt32 (if isGood then 1 else 0) ctx state
+
+    /// What `CryptoNative_RsaEncrypt` and `CryptoNative_RsaDecrypt` are given, whose declarations are alike.
+    type private RsaEncryptionCall =
+        {
+            Key : RsaKey
+            Scheme : RsaEncryptionScheme
+            SourceLength : int
+            /// Reads the source.
+            Source : unit -> ImmutableArray<byte>
+            Destination : CliType
+        }
+
+    /// The arguments of `int32_t operation(EVP_PKEY* pkey, void* extraHandle, const uint8_t* source, int32_t
+    /// sourceLen, RsaPaddingMode padding, const EVP_MD* digest, uint8_t* destination, int32_t
+    /// destinationLen)`, which answers how many bytes it wrote, or -1. `None` if the call is declared
+    /// otherwise.
+    let private tryRsaEncryptionCall (operation : string) (ctx : NativeCallContext) : RsaEncryptionCall option =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
+            ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let args = instruction.Arguments
+            let key = pkeyArgument operation "pkey" args.[0] state
+            requireNoExtraHandle operation args.[1]
+            let sourceLength = NativeCall.int32Argument operation args.[3]
+
+            if sourceLength < 0 then
+                failwith
+                    $"%s{operation}: sourceLen is %d{sourceLength}, which is negative. CoreLib passes a span's length, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+            requireDestination operation args.[6]
+            let destinationLength = NativeCall.int32Argument operation args.[7]
+
+            if destinationLength < RsaKey.size key then
+                failwith
+                    $"%s{operation}: destinationLen is %d{destinationLength}, and the key's modulus has %d{RsaKey.size key} bytes. CoreLib always gives it that many, so this is a hand-rolled P/Invoke. OpenSSL's versions differ, and one writes past the end, so PawPrint does not model it."
+
+            {
+                Key = key
+                Scheme =
+                    match NativeCall.int32Argument operation args.[4] with
+                    // The shim does not look at the digest, which CoreLib leaves null.
+                    | 0 -> RsaEncryptionScheme.Pkcs1
+                    | 1 ->
+                        algorithmOfEvpMd operation "digest" args.[5]
+                        |> fixedLengthAlgorithm operation "digest"
+                        |> RsaEncryptionScheme.Oaep
+                    | other ->
+                        failwith
+                            $"%s{operation}: padding is %d{other}. The shim has 0, for PKCS#1, and 1, for OAEP, and CoreLib passes no other, so this is a hand-rolled P/Invoke."
+                SourceLength = sourceLength
+                Source = fun () -> bytesArgument ctx operation "source" args.[2] "sourceLen" sourceLength state
+                Destination = args.[6]
+            }
+            |> Some
+        | _ -> None
+
+    let private answerRsaEncryptionCall
+        (operation : string)
+        (ctx : NativeCallContext)
+        (call : RsaEncryptionCall)
+        (output : ImmutableArray<byte>)
+        (state : IlMachineState)
+        : NativeHandlerResult
+        =
+        let destination =
+            NativeSystemNative.bufferPointerArgument operation "destination" call.Destination
+            |> NativeSystemNative.requireUnscreenedStorage operation "destination"
+
+        state
+        |> NativeSystemNative.writeBytesThrough ctx operation destination output
+        |> pushInt32 output.Length ctx
+
+    let private rsaEncrypt (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let operation = "CryptoNative_RsaEncrypt"
+
+        match tryRsaEncryptionCall operation ctx with
+        | None -> NativeCall.refuseDeclaration ctx "int (nint, nint, byte*, int, int, nint, byte*, int)"
+        | Some call ->
+
+        match RsaEncryption.failure call.Scheme call.SourceLength call.Key with
+        | Some failure -> state |> failedWith (OpenSslError.RsaEncryption failure) ctx |> pushInt32 -1 ctx
+        | None ->
+
+        // OpenSSL draws from the generator that `CryptoNative_GetRandomBytes` uses.
+        let draw (length : int) (kernel : EmulatedKernel) : ImmutableArray<byte> * EmulatedKernel =
+            LinuxGetRandom.fill operation ctx.Thread length 0u kernel
+
+        /// Draws again in place of each byte that is 0.
+        let rec drawNonZero (length : int) (kernel : EmulatedKernel) : ImmutableArray<byte> * EmulatedKernel =
+            if length = 0 then
+                ImmutableArray<byte>.Empty, kernel
+            else
+
+            let bytes, kernel = draw length kernel
+            let bytes = bytes.RemoveAll (fun b -> b = 0uy)
+            let rest, kernel = drawNonZero (length - bytes.Length) kernel
+            bytes.AddRange rest, kernel
+
+        let randomLength = RsaEncryption.randomLength call.Scheme call.SourceLength call.Key
+
+        let random, kernel =
+            match call.Scheme with
+            | RsaEncryptionScheme.Pkcs1 -> drawNonZero randomLength state.Kernel
+            | RsaEncryptionScheme.Oaep _ -> draw randomLength state.Kernel
+
+        let encrypted = RsaEncryption.encrypt call.Scheme random (call.Source ()) call.Key
+
+        state.MapKernel (fun _ -> kernel)
+        |> answerRsaEncryptionCall operation ctx call encrypted
+
+    let private rsaDecrypt (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let operation = "CryptoNative_RsaDecrypt"
+
+        match tryRsaEncryptionCall operation ctx with
+        | None -> NativeCall.refuseDeclaration ctx "int (nint, nint, byte*, int, int, nint, byte*, int)"
+        | Some call ->
+
+        let size = RsaKey.size call.Key
+
+        if call.SourceLength <> size then
+            failwith
+                $"%s{operation}: sourceLen is %d{call.SourceLength}, and the key's modulus has %d{size} bytes. CoreLib checks that they are the same, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+        let padding = RsaEncryption.padding call.Scheme
+
+        let fail (failure : RsaDecryptionFailure) : NativeHandlerResult =
+            state |> failedWith (OpenSslError.RsaDecryption failure) ctx |> pushInt32 -1 ctx
+
+        if
+            call.Key.Private.IsNone
+            && OpenSslVersion.checksPrivateKeyFirst state.Kernel.OpenSslVersion
+        then
+            // The ciphertext is not read.
+            fail (RsaDecryptionFailure.NoPrivateKey padding)
+        else
+
+        let ciphertext = call.Source () |> Seq.toArray |> RsaOctets.toInteger
+
+        if ciphertext >= call.Key.Modulus then
+            fail (RsaDecryptionFailure.CiphertextTooLarge padding)
+        elif call.Key.Private.IsNone then
+            fail (RsaDecryptionFailure.NoPrivateKey padding)
+        else
+
+        match RsaKey.privateOperation call.Key ciphertext with
+        | None ->
+            failwith
+                $"%s{operation}: P and Q of this RSA key are not two odd primes. .NET imports such a key without a word, but OpenSSL then fails or decrypts wrongly, and PawPrint does not model that. Use a key that `openssl pkey -check` finds valid."
+        | Some encoded ->
+
+        match RsaEncryption.decode call.Scheme call.Key encoded with
+        | None -> fail (RsaDecryptionFailure.BadPadding padding)
+        | Some message -> answerRsaEncryptionCall operation ctx call message state
 
     let private errGetExceptionError (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -3127,6 +3293,10 @@ module NativeCryptoNative =
             rsaSignHash
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_RsaVerifyHash"),
             rsaVerifyHash
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_RsaEncrypt"),
+            rsaEncrypt
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_RsaDecrypt"),
+            rsaDecrypt
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
             getRandomBytes
         ]
