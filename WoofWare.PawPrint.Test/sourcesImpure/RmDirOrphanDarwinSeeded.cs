@@ -23,7 +23,7 @@ using System.Runtime.InteropServices;
 //     there, but at least 2 bytes    ENOENT on both
 //   getcwd with a one-byte buffer    ENOENT on Linux, ERANGE on Darwin
 //
-// The last of those is `SimulatedUnixPlatform.getCwdOrphanAnswer`, and it is the
+// The last of those is Darwin's library checking for room for "/" first, and is the
 // only thing this file asserts that its twin does not. The row above it is what
 // makes that answer a *minimum size* rather than a comparison against the stale
 // path: measured by sweeping the size from 1 past the old path's length, Darwin
