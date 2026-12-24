@@ -698,6 +698,7 @@
     <Compile Include="TestAppContextBaseDirectory.fs" />
     <Compile Include="TestHostPath.fs" />
     <Compile Include="TestHostAssemblies.fs" />
+    <Compile Include="TestHostBindingWitnesses.fs" />
     <Compile Include="TestCalliSuspensionOutcome.fs" />
     <Compile Include="TestStepEffectStreaming.fs" />
     <Compile Include="UserGuideGuest.fs" />
