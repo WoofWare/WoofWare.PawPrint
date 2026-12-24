@@ -259,6 +259,26 @@ type EvpPkeyHandle =
         match this with
         | EvpPkeyHandle.EvpPkeyHandle i -> $"<EVP_PKEY #%i{i}>"
 
+/// Opaque handle for one `EC_KEY` that the OpenSSL shim has made. Round-trips through guest code as an `IntPtr`
+/// (see `OpenSslPointer.EcKey`), wrapped by the BCL in a `SafeEcKeyHandle`. Globally scoped within the
+/// `IlMachineState`; never reused once the object is freed, so that use-after-free is caught at the use site.
+type EcKeyHandle =
+    | EcKeyHandle of int64
+
+    override this.ToString () =
+        match this with
+        | EcKeyHandle.EcKeyHandle i -> $"<EC_KEY #%i{i}>"
+
+/// Opaque handle for one `BIGNUM` that the OpenSSL shim has made for the guest, which frees it. Round-trips
+/// through guest code as an `IntPtr` (see `OpenSslPointer.BigNum`), wrapped by the BCL in a
+/// `SafeBignumHandle`. Never reused once the object is freed, as `EcKeyHandle` is not.
+type BigNumHandle =
+    | BigNumHandle of int64
+
+    override this.ToString () =
+        match this with
+        | BigNumHandle.BigNumHandle i -> $"<BIGNUM #%i{i}>"
+
 /// A key derivation function that `EVP_KDF_fetch` finds by name: what an `EVP_KDF*` names.
 [<RequireQualifiedAccess>]
 type EvpKdfAlgorithm =
@@ -290,6 +310,15 @@ type OpenSslPointer =
     | EvpKdf of EvpKdfAlgorithm
     /// `EVP_PKEY*`: what `CryptoNative_DecodePkcs8PrivateKey` and its siblings return.
     | EvpPkey of EvpPkeyHandle
+    /// `EC_KEY*`: what `CryptoNative_EcKeyCreateByOid` and its siblings return.
+    | EcKey of EcKeyHandle
+    /// `BIGNUM*`: what `CryptoNative_GetECKeyParameters` gives for the public point.
+    | BigNum of BigNumHandle
+    /// `const BIGNUM*`: what `CryptoNative_GetECKeyParameters` gives for the private number. It is the
+    /// `EC_KEY`'s own, so it is gone when that is, and the guest does not free it.
+    | EcKeyPrivateNumber of EcKeyHandle
+    /// `const ASN1_OBJECT*`: what `CryptoNative_ObjNid2Obj` returns for a curve. It is never freed.
+    | Asn1ObjectOfCurve of EcCurve
 
     override this.ToString () =
         match this with
@@ -300,6 +329,10 @@ type OpenSslPointer =
         | OpenSslPointer.EvpCipherCtx handle -> $"%O{handle}"
         | OpenSslPointer.EvpKdf algorithm -> $"<EVP_KDF for %O{algorithm}>"
         | OpenSslPointer.EvpPkey handle -> $"%O{handle}"
+        | OpenSslPointer.EcKey handle -> $"%O{handle}"
+        | OpenSslPointer.BigNum handle -> $"%O{handle}"
+        | OpenSslPointer.EcKeyPrivateNumber handle -> $"<the private BIGNUM of %O{handle}>"
+        | OpenSslPointer.Asn1ObjectOfCurve curve -> $"<ASN1_OBJECT for %O{curve}>"
 
 /// An assembly binder: the native half of an `AssemblyLoadContext`, which decides what an assembly
 /// reference binds to. `AssemblyNative_InitializeAssemblyLoadContext` returns one, and it round-trips
