@@ -33,6 +33,12 @@ type EcKeyFault =
     /// The private number makes no public point.
     | PointAtInfinity
 
+/// Why two keys have no secret in common.
+[<RequireQualifiedAccess>]
+type EcAgreementFailure =
+    | DifferentCurves
+    | NoPrivateKey
+
 [<RequireQualifiedAccess>]
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
 module EcKey =
@@ -81,3 +87,12 @@ module EcKey =
         | Ok key when key.Numbers = EcKeyNumbers.Private (x, y, d) -> Ok key
         | Ok _
         | Error _ -> Error EcKeyFault.PrivateNumberNotOfPoint
+
+    /// The secret that the owner of the private number `d` and the owner of the public point `(x, y)` have in common,
+    /// which is the X of their product, as long as a coordinate. The point must be on the curve, and `d` above 0 and
+    /// below the curve's order.
+    let agree (curve : EcCurve) (d : BigInteger) (x : BigInteger) (y : BigInteger) : byte[] =
+        match EcCurve.multiply curve d (EcPoint.Affine (x, y)) with
+        | EcPoint.Affine (x, _) -> RsaOctets.ofInteger ((EcCurve.bits curve + 7) / 8) x
+        | EcPoint.Infinity ->
+            failwith "logic error: the order of a point on this curve is the curve's, which is above d"

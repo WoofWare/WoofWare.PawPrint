@@ -24,6 +24,8 @@ type OpenSslError =
     | InvalidEcKey of EcKeyFault
     /// A hash that cannot be signed with an elliptic curve key.
     | EcdsaSigning of EcdsaSigningFailure
+    /// Two elliptic curve keys without a secret in common.
+    | EcAgreement of EcAgreementFailure
 
 /// What a guest can learn of an `OpenSslError`.
 type OpenSslErrorReport =
@@ -73,6 +75,8 @@ module OpenSslError =
             OpenSslError.InvalidEcKey EcKeyFault.PointAtInfinity
             OpenSslError.EcdsaSigning EcdsaSigningFailure.BufferTooSmall
             OpenSslError.EcdsaSigning EcdsaSigningFailure.NoPrivateKey
+            OpenSslError.EcAgreement EcAgreementFailure.DifferentCurves
+            OpenSslError.EcAgreement EcAgreementFailure.NoPrivateKey
             for padding in [ RsaEncryptionPadding.Pkcs1 ; RsaEncryptionPadding.Oaep ] do
                 OpenSslError.RsaEncryption (RsaEncryptionFailure.MessageTooLong padding)
                 OpenSslError.RsaDecryption (RsaDecryptionFailure.NoPrivateKey padding)
@@ -217,6 +221,23 @@ module OpenSslError =
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 -> Some (0x030000EAu, "digital envelope routines::provider signature failure")
 
+    /// The code and text of a failure to agree on a secret, the text without the code.
+    let private ecAgreementReport (version : OpenSslVersion) (failure : EcAgreementFailure) : uint32 * string =
+        match version with
+        | OpenSslVersion.V1_1_1w ->
+            match failure with
+            | EcAgreementFailure.DifferentCurves ->
+                0x0609B099u, "digital envelope routines:EVP_PKEY_derive_set_peer:different parameters"
+            | EcAgreementFailure.NoPrivateKey ->
+                0x1010107Du, "elliptic curve routines:ecdh_simple_compute_key:missing private key"
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 ->
+            match failure with
+            | EcAgreementFailure.DifferentCurves -> 0x1C8000CBu, "Provider routines::mismatching domain parameters"
+            | EcAgreementFailure.NoPrivateKey -> 0x0800007Du, "elliptic curve routines::missing private key"
+
     /// The code and text of an error in an elliptic curve key, the text without the code.
     let private ecKeyReport (version : OpenSslVersion) (fault : EcKeyFault) : uint32 * string =
         match version with
@@ -274,6 +295,7 @@ module OpenSslError =
         | OpenSslError.RsaSigning failure, version -> rsaSigningReport version failure ||> report
         | OpenSslError.RsaEncryption failure, version -> rsaEncryptionReport version failure ||> report
         | OpenSslError.InvalidEcKey fault, version -> ecKeyReport version fault ||> report
+        | OpenSslError.EcAgreement failure, version -> ecAgreementReport version failure ||> report
         | OpenSslError.EcdsaSigning failure, version -> ecdsaSigningReport version failure |> Option.bind ((<||) report)
         | OpenSslError.RsaDecryption failure, version ->
             rsaDecryptionReport version failure |> Option.bind ((<||) report)

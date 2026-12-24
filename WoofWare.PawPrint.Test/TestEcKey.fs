@@ -141,3 +141,42 @@ module TestEcKey =
 
             EcKey.ofPair curve x y d |> shouldEqual expected
             EcKey.ofPrivate curve d |> shouldEqual expected
+
+    [<TestCaseSource(nameof curves)>]
+    let ``two keys agree on the secret that the host's do`` (curve : EcCurve) : unit =
+        let host =
+            match curve with
+            | EcCurve.P256 -> ECCurve.NamedCurves.nistP256
+            | EcCurve.P384 -> ECCurve.NamedCurves.nistP384
+            | EcCurve.P521 -> ECCurve.NamedCurves.nistP521
+
+        let toInteger (bytes : byte[]) : BigInteger =
+            BigInteger (ReadOnlySpan<byte> bytes, isUnsigned = true, isBigEndian = true)
+
+        let agree (ours : ECParameters) (theirs : ECParameters) : byte[] =
+            EcKey.agree curve (toInteger ours.D) (toInteger theirs.Q.X) (toInteger theirs.Q.Y)
+
+        for _ in 1..20 do
+            use ours = ECDiffieHellman.Create host
+            use theirs = ECDiffieHellman.Create host
+            let expected = ours.DeriveRawSecretAgreement theirs.PublicKey
+            let ours, theirs = ours.ExportParameters true, theirs.ExportParameters true
+            agree ours theirs |> shouldEqual expected
+            agree theirs ours |> shouldEqual expected
+
+    [<TestCaseSource(nameof curves)>]
+    let ``a secret is as long as a coordinate, however small it is`` (curve : EcCurve) : unit =
+        let length = (EcCurve.bits curve + 7) / 8
+        let generator = pointOf curve BigInteger.One
+
+        // P-521's own first byte is 0 or 1, so look for a second byte of 0 there.
+        let index = if curve = EcCurve.P521 then 1 else 0
+
+        Seq.initInfinite (fun d -> BigInteger (d + 1))
+        |> Seq.map (fun d -> EcKey.agree curve d (fst generator) (snd generator), fst (pointOf curve d))
+        |> Seq.find (fun (secret, _) -> secret.[index] = 0uy)
+        |> fun (secret, x) ->
+            secret.Length |> shouldEqual length
+
+            BigInteger (ReadOnlySpan<byte> secret, isUnsigned = true, isBigEndian = true)
+            |> shouldEqual x
