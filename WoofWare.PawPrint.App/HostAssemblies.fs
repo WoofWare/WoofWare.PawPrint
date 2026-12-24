@@ -85,9 +85,12 @@ module internal HostAssemblies =
             let definition = metadata.GetAssemblyDefinition ()
 
             let culture =
-                match metadata.GetString definition.Culture with
-                | "" -> None
-                | culture -> Some culture
+                let culture = metadata.GetString definition.Culture
+
+                if AssemblyBinding.isNeutralCulture (Some culture) then
+                    None
+                else
+                    Some culture
 
             Ok (metadata.GetString definition.Name, culture)
         with
