@@ -20,6 +20,8 @@ type OpenSslError =
     | RsaEncryption of RsaEncryptionFailure
     /// `EVP_PKEY_decrypt` for RSA, or the shim's check before it.
     | RsaDecryption of RsaDecryptionFailure
+    /// An elliptic curve key with numbers that cannot be its own.
+    | InvalidEcKey of EcKeyFault
 
 /// What a guest can learn of an `OpenSslError`.
 type OpenSslErrorReport =
@@ -62,6 +64,11 @@ module OpenSslError =
             OpenSslError.RsaSigning (RsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pss)
             OpenSslError.RsaEncryption RsaEncryptionFailure.BadPublicExponent
             OpenSslError.RsaEncryption RsaEncryptionFailure.EvenModulus
+            OpenSslError.InvalidEcKey EcKeyFault.PointNotOnCurve
+            OpenSslError.InvalidEcKey EcKeyFault.CoordinatesNotReduced
+            OpenSslError.InvalidEcKey EcKeyFault.PrivateNumberTooLarge
+            OpenSslError.InvalidEcKey EcKeyFault.PrivateNumberNotOfPoint
+            OpenSslError.InvalidEcKey EcKeyFault.PointAtInfinity
             for padding in [ RsaEncryptionPadding.Pkcs1 ; RsaEncryptionPadding.Oaep ] do
                 OpenSslError.RsaEncryption (RsaEncryptionFailure.MessageTooLong padding)
                 OpenSslError.RsaDecryption (RsaDecryptionFailure.NoPrivateKey padding)
@@ -184,6 +191,32 @@ module OpenSslError =
             | RsaDecryptionFailure.BadPadding RsaEncryptionPadding.Oaep ->
                 Some (0x02000079u, "rsa routines::oaep decoding error")
 
+    /// The code and text of an error in an elliptic curve key, the text without the code.
+    let private ecKeyReport (version : OpenSslVersion) (fault : EcKeyFault) : uint32 * string =
+        match version with
+        | OpenSslVersion.V1_1_1w ->
+            match fault with
+            | EcKeyFault.PointNotOnCurve ->
+                0x1012606Bu, "elliptic curve routines:EC_POINT_set_affine_coordinates:point is not on curve"
+            | EcKeyFault.CoordinatesNotReduced ->
+                0x100E5092u, "elliptic curve routines:EC_KEY_set_public_key_affine_coordinates:coordinates out of range"
+            | EcKeyFault.PrivateNumberTooLarge ->
+                0x10102082u, "elliptic curve routines:ec_key_simple_check_key:wrong order"
+            | EcKeyFault.PrivateNumberNotOfPoint ->
+                0x1010207Bu, "elliptic curve routines:ec_key_simple_check_key:invalid private key"
+            | EcKeyFault.PointAtInfinity ->
+                0x1010206Au, "elliptic curve routines:ec_key_simple_check_key:point at infinity"
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 ->
+            match fault with
+            | EcKeyFault.PointNotOnCurve -> 0x0800006Bu, "elliptic curve routines::point is not on curve"
+            | EcKeyFault.CoordinatesNotReduced -> 0x08000092u, "elliptic curve routines::coordinates out of range"
+            | EcKeyFault.PrivateNumberTooLarge
+            | EcKeyFault.PrivateNumberNotOfPoint -> 0x0800007Bu, "elliptic curve routines::invalid private key"
+            | EcKeyFault.PointAtInfinity -> 0x0800006Au, "elliptic curve routines::point at infinity"
+
     /// How `version` reports `error`, or `None` if it has not been seen to.
     let tryReport (version : OpenSslVersion) (error : OpenSslError) : OpenSslErrorReport option =
         // The version decides how the parts are packed into the code, and only 1.1.1 names the function.
@@ -214,6 +247,7 @@ module OpenSslError =
         | OpenSslError.InvalidRsaKey fault, version -> rsaKeyReport version fault ||> report
         | OpenSslError.RsaSigning failure, version -> rsaSigningReport version failure ||> report
         | OpenSslError.RsaEncryption failure, version -> rsaEncryptionReport version failure ||> report
+        | OpenSslError.InvalidEcKey fault, version -> ecKeyReport version fault ||> report
         | OpenSslError.RsaDecryption failure, version ->
             rsaDecryptionReport version failure |> Option.bind ((<||) report)
 
