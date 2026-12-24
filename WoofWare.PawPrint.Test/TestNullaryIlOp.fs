@@ -4391,6 +4391,58 @@ module TestNullaryIlOp =
             for pushes in [ true ; false ] do
                 coverage.Count (op, pushes) |> shouldBeGreaterThan 20
 
+    /// The bits that a handle becomes when a guest does arithmetic on it are a number, and overflow where that
+    /// number does. The result is still marked as made from a handle, so that it cannot be used as a pointer.
+    [<Test>]
+    let ``a conversion of a handle's bits is that of the number they make, and says that they are a handle's``
+        ()
+        : unit
+        =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        let markedAsHandleBits (value : EvalStackValue) : EvalStackValue =
+            match value with
+            | EvalStackValue.NativeInt (NativeIntSource.Verbatim bits) ->
+                EvalStackValue.NativeInt (NativeIntSource.OpaqueHashBits bits)
+            | EvalStackValue.Int64 (Int64Source.Verbatim bits) -> EvalStackValue.Int64 (Int64Source.OpaqueHashBits bits)
+            | _ -> failwith $"%O{value} is not a plain 64-bit number"
+
+        let property (cover : NullaryIlOp * bool -> unit) (bits : int64) : unit =
+            for number in
+                [
+                    EvalStackValue.NativeInt (NativeIntSource.Verbatim bits)
+                    EvalStackValue.Int64 (Int64Source.Verbatim bits)
+                ] do
+                for op in keepsWholeNumber do
+                    let expected =
+                        match nullaryOutcome loggerFactory op number with
+                        | NullaryOutcome.Pushed pushed ->
+                            cover (op, true)
+                            NullaryOutcome.Pushed (markedAsHandleBits pushed)
+                        | NullaryOutcome.Overflowed ->
+                            cover (op, false)
+                            NullaryOutcome.Overflowed
+                        | NullaryOutcome.DividedByZero
+                        | NullaryOutcome.Refused as other -> failwith $"%O{op} of %O{number} gave %O{other}"
+
+                    let actual = nullaryOutcome loggerFactory op (markedAsHandleBits number)
+
+                    if actual <> expected then
+                        failwith $"%O{op} of the handle bits %O{number}: expected %O{expected}, got %O{actual}"
+
+        for bits in [ Int64.MinValue ; -1L ; 0L ; 1L ; Int64.MaxValue ] do
+            property ignore bits
+
+        // Each case tries every conversion, at both widths.
+        let coverage =
+            CoverageSample.check (config.WithMaxTest 60) (Arb.fromGen genWideInt64) property
+
+        // These two overflow on half of all numbers.
+        for op in [ NullaryIlOp.Conv_ovf_u ; NullaryIlOp.Conv_ovf_i_un ] do
+            for pushes in [ true ; false ] do
+                coverage.Count (op, pushes) |> shouldBeGreaterThan 20
+
     /// An offset with no distance could be any number but 0, of either sign. A conversion that overflows on
     /// some of those numbers is refused, as is one that makes another number of them. What the rest give is
     /// right for them all.

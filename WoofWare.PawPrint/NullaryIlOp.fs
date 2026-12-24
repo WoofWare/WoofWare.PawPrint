@@ -728,15 +728,18 @@ module NullaryIlOp =
             // Inversion of `Conv.U8` / `Conv.I8` followed by `Conv.ovf.u`. On a
             // 64-bit interpreter the widening is bit-preserving, so the
             // truncation back to native int recovers the original
-            // NativeIntSource. The overflow check here would be redundant for
-            // pointer-shaped sources, and for a `Verbatim` underlying we treat
-            // its bits as pointer-domain on round-trip (consistent with
-            // `Conv_U`'s charity).
+            // NativeIntSource. `Int64Source.widenedNativeInt` normalises away
+            // every numeric underlying source, so what survives here is always
+            // pointer-shaped and the overflow check cannot fire.
             Ok src
         | EvalStackValue.Int64 (Int64Source.OpaqueHashBits bits) ->
-            // Synthesised hash bits: preserve the tag so downstream code sees
-            // deterministic numeric content rather than a fake pointer.
-            NativeIntSource.OpaqueHashBits bits |> Ok
+            // Synthesised hash bits are a number, so they are range-checked like one:
+            // `not` and `neg` of a handle set the top bit, as they do of a real address.
+            // Preserve the tag so downstream code does not take the result for a pointer.
+            if bits < 0L then
+                Error ()
+            else
+                NativeIntSource.OpaqueHashBits bits |> Ok
         | EvalStackValue.NativeInt src ->
             match src with
             | NativeIntSource.Verbatim n ->
@@ -746,7 +749,7 @@ module NullaryIlOp =
                     NativeIntSource.Verbatim n |> Ok
             | NativeIntSource.SyntheticCrossArrayOffset offset -> convOvfChangingSignedness "Conv_ovf_u" offset
             | NativeIntSource.ManagedPointer _ -> Ok src
-            | NativeIntSource.OpaqueHashBits _ -> Ok src
+            | NativeIntSource.OpaqueHashBits bits -> if bits < 0L then Error () else Ok src
             | NativeIntSource.FunctionPointer methodInfo ->
                 failwith $"Conv_ovf_u: refusing to convert function pointer %O{methodInfo} to unsigned native int"
             | NativeIntSource.FieldHandlePtr handle ->
