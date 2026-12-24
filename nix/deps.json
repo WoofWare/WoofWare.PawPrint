@@ -501,8 +501,8 @@
   },
   {
     "pname": "WoofWare.PosixKernel",
-    "version": "0.1.460",
-    "hash": "sha256-LSOQXzpb4OwkfEHiyDVXvoPSfDMP9T7ZUt7+G4A6AUY="
+    "version": "0.1.463",
+    "hash": "sha256-ac2d2gEEKDUA3fbkAMRd9Bq9qYkE//JbgiNY+J/EoHA="
   },
   {
     "pname": "WoofWare.Whippet.Fantomas",

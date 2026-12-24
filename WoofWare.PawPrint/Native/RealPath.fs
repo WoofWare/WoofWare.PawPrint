@@ -6,9 +6,9 @@ open WoofWare.PosixKernel
 /// How a call of `realpath(3)` ended.
 [<RequireQualifiedAccess>]
 type RealPathAnswer =
-    /// The canonical path, without a terminator. `errno` is what the call leaves there although it
-    /// succeeded, or `None` where it leaves errno as it was.
-    | Resolved of path : ImmutableArray<byte> * errno : UnixError option
+    /// The canonical path, without a terminator, and what the call leaves in errno although it
+    /// succeeded.
+    | Resolved of path : ImmutableArray<byte> * errno : ErrnoOnSuccess
     /// The call failed with `error`, which it leaves in errno.
     | Failed of error : UnixError
 
@@ -89,9 +89,9 @@ module RealPath =
         | ReadLinkAnswer.Reported target -> Ok (Seq.toArray target)
         | ReadLinkAnswer.Failed error -> Error error
 
-    /// `getcwd(buffer, size)`, without the terminator.
-    let private getcwd (calls : Calls) (size : int) : Result<byte[], UnixError> =
-        let answer =
+    /// `getcwd(buffer, size)`, without the terminator, and the kernel after it.
+    let private getcwd (calls : Calls) (size : int) : Result<byte[], UnixError> * EmulatedKernel =
+        let answer, system =
             refusing
                 calls
                 "getcwd"
@@ -103,9 +103,12 @@ module RealPath =
                         calls.Kernel.System
                 )
 
-        match answer with
-        | GetCwdAnswer.Failed error -> Error error
-        | GetCwdAnswer.Reported terminated -> Ok (Seq.toArray terminated |> Array.takeWhile (fun b -> b <> 0uy))
+        let path =
+            match answer with
+            | GetCwdAnswer.Failed error -> Error error
+            | GetCwdAnswer.Reported terminated -> Ok (Seq.toArray terminated |> Array.takeWhile (fun b -> b <> 0uy))
+
+        path, EmulatedKernel.withUnix system calls.Kernel
 
     /// `path` without its last component: up to and including the slash before it.
     let private directoryOf (path : byte[]) : byte[] =
@@ -200,7 +203,7 @@ module RealPath =
             (path : byte[])
             (at : int)
             (links : int)
-            (errno : UnixError option)
+            (errno : ErrnoOnSuccess)
             : RealPathAnswer
             =
             let start = afterSlashes path at
@@ -234,85 +237,31 @@ module RealPath =
             | Error error ->
                 if needsDirectory path past then
                     match accessible calls (Array.append candidate [| slash |]) with
-                    | Ok () -> walk candidate path past links (Some error)
+                    | Ok () -> walk candidate path past links (ErrnoOnSuccess.Left error)
                     | Error error -> RealPathAnswer.Failed error
                 elif error = UnixError.EINVAL then
                     // It is there, and is not a link.
-                    walk candidate path past links (Some error)
+                    walk candidate path past links (ErrnoOnSuccess.Left error)
                 else
                     RealPathAnswer.Failed error
 
         if path.Length = 0 then
             RealPathAnswer.Failed UnixError.ENOENT
         elif path.[0] = slash then
-            walk [| slash |] path 0 0 None
+            walk [| slash |] path 0 0 ErrnoOnSuccess.Untouched
         else
 
-        // The buffer is 1024 bytes, and doubles while the answer does not fit.
-        let rec currentDirectory (size : int) (errno : UnixError option) : RealPathAnswer =
-            match getcwd calls size with
+        // The buffer is 1024 bytes, and doubles while the answer does not fit. The kernel refuses a path
+        // longer than PATH_MAX, so it comes to fit. Linux's `getcwd` changes nothing in the kernel.
+        let rec currentDirectory (size : int) (errno : ErrnoOnSuccess) : RealPathAnswer =
+            match fst (getcwd calls size) with
             | Ok directory -> walk directory path 0 0 errno
-            | Error UnixError.ERANGE when size >= pathMax calls ->
-                // Linux answers ENAMETOOLONG for such a directory, whatever the buffer's size.
-                failwith
-                    $"%s{calls.Operation}: the current directory's path is longer than the kernel will report, and glibc then finds it by reading each directory above it, which is not modelled."
-            | Error UnixError.ERANGE -> currentDirectory (2 * size) (Some UnixError.ERANGE)
+            | Error UnixError.ERANGE -> currentDirectory (2 * size) (ErrnoOnSuccess.Left UnixError.ERANGE)
             | Error error -> RealPathAnswer.Failed error
 
-        currentDirectory 1024 None
+        currentDirectory 1024 ErrnoOnSuccess.Untouched
 
     // ------------------------------------------------------------------ Darwin
-
-    /// Darwin's `getcwd`, which the kernel's differs from in not looking at permissions.
-    ///
-    /// The C opens the current directory and asks where the descriptor is. If it cannot do that (it
-    /// may not read the directory, or has no descriptor to spare) or gets no answer (the directory
-    /// has been removed, or its path is longer than PATH_MAX), it climbs to the root instead, and
-    /// looks in each directory above for the one it came from. Its answer then depends on what it may
-    /// read up there, so all of that is refused.
-    ///
-    /// Beside the path is the directory's device.
-    let private darwinGetcwd (calls : Calls) : Result<byte[] * int64, UnixError> =
-        let here = [| '.'B |]
-
-        // Measured on Darwin 27.3 as an ordinary user, over the owner's permissions of the current
-        // directory and the two above it, and over directories removed and longer than PATH_MAX:
-        // EACCES for a directory which cannot be searched comes before every other error.
-        match stat calls SymlinkPolicy.Follow here with
-        | Error error -> Error error
-        | Ok _ ->
-
-        let climbs (reason : string) : 'a =
-            failwith
-                $"%s{calls.Operation}: %s{reason}, and Darwin's getcwd then finds it by reading each directory above it, which is not modelled."
-
-        let opened, _ =
-            refusing
-                calls
-                "open"
-                (fun () ->
-                    UnixNamespace.openPath
-                        (calls.Kernel.Caller calls.Thread)
-                        (pathArgument calls here)
-                        (OpenFlagsPal.directoryStream calls.Kernel.UnixPlatform)
-                        0
-                        calls.Kernel.System
-                )
-
-        match opened with
-        | OpenOutcome.Answered (DescriptorAnswer.Failed error) ->
-            climbs $"opening the current directory answers %O{error}"
-        | OpenOutcome.WouldBlock condition ->
-            failwith
-                $"%s{calls.Operation}: opening a directory would sleep until %A{condition} (this is a bug in the kernel library)."
-        | OpenOutcome.Answered (DescriptorAnswer.Returned _) ->
-
-        match getcwd calls (pathMax calls) with
-        | Error error -> climbs $"the kernel cannot say where the current directory is (%O{error})"
-        | Ok directory ->
-            // The directories above must all be searchable too.
-            stat calls SymlinkPolicy.Follow directory
-            |> Result.map (fun status -> directory, status.DeviceId)
 
     /// What `statfs(path)` leaves in errno, if it fails.
     let private statfsErrno (calls : Calls) (path : byte[]) : UnixError option =
@@ -332,8 +281,8 @@ module RealPath =
         | FileSystemStatisticsAnswer.Reported _ -> None
         | FileSystemStatisticsAnswer.Failed error -> Some error
 
-    /// Darwin's `realpath$DARWIN_EXTSN`, which is the variant the shim links.
-    let private darwin (calls : Calls) (path : byte[]) : RealPathAnswer =
+    /// Darwin's `realpath$DARWIN_EXTSN`, which is the variant the shim links, and the kernel after it.
+    let private darwin (calls : Calls) (path : byte[]) : RealPathAnswer * EmulatedKernel =
         // Every buffer in the C is this long, and holds a terminator.
         let pathMax = pathMax calls
 
@@ -349,7 +298,7 @@ module RealPath =
         // have left there.
         let rec walk
             (device : int64)
-            (errno : UnixError option)
+            (errno : ErrnoOnSuccess)
             (resolved : byte[])
             (left : byte[])
             (links : int)
@@ -400,7 +349,9 @@ module RealPath =
                 if status.DeviceId = device then
                     errno
                 else
-                    statfsErrno calls candidate |> Option.orElse errno
+                    match statfsErrno calls candidate with
+                    | Some error -> ErrnoOnSuccess.Left error
+                    | None -> errno
 
             let device = status.DeviceId
 
@@ -437,25 +388,46 @@ module RealPath =
                 walk device errno resolved left (links + 1)
 
         if path.Length = 0 then
-            RealPathAnswer.Failed UnixError.ENOENT
+            RealPathAnswer.Failed UnixError.ENOENT, calls.Kernel
         elif path.[0] = slash then
-            if path.Length - 1 >= pathMax then
-                tooLong
-            else
-                walk rootDevice None [| slash |] path.[1..] 0
+            let answer =
+                if path.Length - 1 >= pathMax then
+                    tooLong
+                else
+                    walk rootDevice ErrnoOnSuccess.Untouched [| slash |] path.[1..] 0
+
+            answer, calls.Kernel
         else
 
-        match darwinGetcwd calls with
-        | Error error -> RealPathAnswer.Failed error
-        | Ok (directory, device) ->
+        // The walk below reads nothing that `getcwd` changes, which is directories' access times.
+        let directory, kernel = getcwd calls pathMax
 
-        if path.Length >= pathMax then
-            tooLong
-        else
-            walk device None directory path 0
+        let answer =
+            match directory with
+            | Error error -> RealPathAnswer.Failed error
+            | Ok _ when path.Length >= pathMax -> tooLong
+            | Ok directory ->
+
+            let device =
+                if directory.Length > 1 then
+                    stat calls SymlinkPolicy.Follow directory
+                    |> Result.map (fun status -> status.DeviceId)
+                else
+                    Ok rootDevice
+
+            match device with
+            | Error error -> RealPathAnswer.Failed error
+            | Ok device ->
+
+            let errno =
+                GetCwdErrno.onSuccess calls.Operation calls.Thread (ImmutableArray.CreateRange directory) calls.Kernel
+
+            walk device errno directory path 0
+
+        answer, kernel
 
     /// `realpath(path, NULL)` on `thread`, where `path` is the C string's bytes without its
-    /// terminator.
+    /// terminator. Beside the answer is the kernel after the call.
     ///
     /// `operation` names the entry point that asked, for diagnostics, and `advice` says what would
     /// lift a refusal of a system call it makes, or is empty.
@@ -465,7 +437,7 @@ module RealPath =
         (thread : ThreadId)
         (path : ImmutableArray<byte>)
         (kernel : EmulatedKernel)
-        : RealPathAnswer
+        : RealPathAnswer * EmulatedKernel
         =
         let calls =
             {
@@ -478,5 +450,5 @@ module RealPath =
         let path = Seq.toArray path
 
         match SimulatedUnixPlatform.flavour kernel.UnixPlatform with
-        | SimulatedUnixFlavour.Linux -> glibc calls path
+        | SimulatedUnixFlavour.Linux -> glibc calls path, kernel
         | SimulatedUnixFlavour.Darwin -> darwin calls path
