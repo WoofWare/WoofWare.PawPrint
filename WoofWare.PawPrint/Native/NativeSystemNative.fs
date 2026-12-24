@@ -4434,6 +4434,9 @@ module NativeSystemNative =
                 |> NativeHandlerResult.completed
             else
 
+            // As for `SystemNative_MkFifo`, the path is read before the kernel has looked at the
+            // type, so a pointer that PawPrint cannot read a string from is refused even where a
+            // real kernel would answer for the type alone.
             pathSyscall
                 ctx
                 operation

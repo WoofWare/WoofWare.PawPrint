@@ -1,5 +1,6 @@
 namespace WoofWare.PawPrint.Test.ImpureGuests
 
+open System
 open System.Collections.Immutable
 open WoofWare.PawPrint
 open WoofWare.PawPrint.Test
@@ -10,7 +11,8 @@ open WoofWare.PosixKernel
 module MkNod =
 
     /// `MkNod.cs` under `platform`: 0 for Linux's answers and 100 for Darwin's.
-    /// Compared against the real runtime on a host of the same flavour: the
+    /// Compared against the real runtime on a host of the same flavour, unless
+    /// it runs as root, which may make the devices that the guest is refused. The
     /// guest observes no mode that depends on what the umask is.
     let private mkNodCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
         {
@@ -30,7 +32,11 @@ module MkNod =
                             ]
                 }
             AppContext = AppContextProperties.empty
-            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            Oracle =
+                if Environment.IsPrivilegedProcess then
+                    OraclePolicy.Never
+                else
+                    OraclePolicy.WhenHostMatchesEmulatedFlavour
             ExpectsUnhandledException = false
             AssertTerminalState = None
         }
