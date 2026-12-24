@@ -9377,6 +9377,161 @@ module NativeSystemNative =
                 ctx
                 "int (nint socket, int socketOptionLevel, int socketOptionName, byte* optionValue, int* optionLen), which may return an enum over int, and where socketOptionLevel and socketOptionName may each be an enum over int"
 
+    let private getSocketType (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_GetSocketType(intptr_t socket, int32_t* addressFamily,
+        // int32_t* socketType, int32_t* protocolType, int32_t* isListening)`
+        // (pal_networking.c): what a socket says it is, in the PAL's numbering, -1
+        // standing for whatever that has no number for. `new Socket(SafeSocketHandle)`
+        // calls it.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePointer _ ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            let operation = "SystemNative_GetSocketType"
+
+            let outs =
+                [ "addressFamily" ; "socketType" ; "protocolType" ; "isListening" ]
+                |> List.mapi (fun i name -> name, bufferPointerArgument operation name instruction.Arguments.[i + 1])
+
+            if outs |> List.exists (fun (_, out) -> out = BufferPointer.RawAddress 0UL) then
+                returnPalError ctx (UnixErrorPal.toPal UnixError.EFAULT) state
+            else
+
+            let fd = fdArgument operation instruction.Arguments.[0]
+            let platform = state.Kernel.UnixPlatform
+
+            let refusing (call : unit -> 'a) : 'a =
+                try
+                    call ()
+                with :? UnmodelledException as e ->
+                    KernelRefusal.fail $"%s{operation}: fd %d{fd}" e
+
+            /// Store what the socket said, each number the platform's, or `None`
+            /// where it did not say.
+            let store
+                (family : int option)
+                (socketType : int option)
+                (protocol : int option)
+                (listening : bool)
+                (state : IlMachineState)
+                : NativeHandlerResult
+                =
+                let cells = outs |> List.map (fun (name, out) -> requireStorage operation name out)
+
+                let write (cell : ManagedPointerSource) (value : int) (state : IlMachineState) : IlMachineState =
+                    let bytes = Array.zeroCreate<byte> 4
+                    BinaryPrimitives.WriteInt32LittleEndian (Span<byte> bytes, value)
+                    writeBytesThrough ctx operation cell (ImmutableArray.CreateRange bytes) state
+
+                let orUnknown : int option -> int = Option.defaultValue -1
+
+                let state =
+                    state
+                    |> write
+                        cells.[0]
+                        (family
+                         |> Option.bind (SocketArgumentsPal.addressFamilyPlatformToPal platform)
+                         |> orUnknown)
+                    |> write
+                        cells.[1]
+                        (socketType
+                         |> Option.bind SocketArgumentsPal.socketTypePlatformToPal
+                         |> orUnknown)
+
+                // The C reads the family back from the caller's own cell, which the
+                // socket type's may overlap.
+                let palFamily =
+                    BinaryPrimitives.ReadInt32LittleEndian (
+                        (readBytesThrough ctx operation cells.[0] 4 state).AsSpan ()
+                    )
+
+                state
+                |> write
+                    cells.[2]
+                    (protocol
+                     |> Option.bind (SocketArgumentsPal.protocolTypePlatformToPal platform palFamily)
+                     |> orUnknown)
+                |> write cells.[3] (if listening then 1 else 0)
+                |> returnPalError ctx UnixErrorPal.palSuccess
+
+            let acceptsConnections = SimulatedUnixPlatform.acceptsConnectionsOption platform
+
+            match SimulatedUnixPlatform.flavour platform with
+            | SimulatedUnixFlavour.Darwin ->
+                match
+                    refusing (fun () ->
+                        UnixSocket.procPidFdSocketInfo (state.Kernel.Caller ctx.Thread) fd state.Kernel.System
+                    )
+                with
+                | ProcSocketInfoAnswer.Failed error ->
+                    // Whatever went wrong, the shim says EFAULT.
+                    withErrnoOnly ctx error state
+                    |> returnPalError ctx (UnixErrorPal.toPal UnixError.EFAULT)
+                | ProcSocketInfoAnswer.Reported info ->
+                    store
+                        (Some info.SoiFamily)
+                        (Some info.SoiType)
+                        (Some info.SoiProtocol)
+                        (info.SoiOptions &&& acceptsConnections <> 0)
+                        state
+            | SimulatedUnixFlavour.Linux ->
+
+            /// `getsockopt(fd, SOL_SOCKET, name)` into an `int` of the shim's own.
+            /// One that fails leaves its errno, and the shim carries on.
+            let ask (name : int) (state : IlMachineState) : int option * IlMachineState =
+                let answer, unix =
+                    refusing (fun () ->
+                        match
+                            UnixSocket.getsockopt
+                                (state.Kernel.Caller ctx.Thread)
+                                fd
+                                (SimulatedUnixPlatform.socketOptionLevel platform)
+                                name
+                                (UserBuffer.Mapped KernelAddress.ByValue)
+                                (UserBuffer.Mapped KernelAddress.ByValue)
+                                state.Kernel.System
+                        with
+                        | CallProgress.Answered answer -> answer
+                        | CallProgress.NeedsCopyIn paused -> UnixSocket.getsockoptWithLength 4u paused
+                    )
+
+                match answer with
+                | GetSockOptAnswer.Failed (error, _) -> None, withErrno ctx error unix state
+                | GetSockOptAnswer.Reported (GetSockOptStores.ValueThenLength copied)
+                | GetSockOptAnswer.Reported (GetSockOptStores.LengthThenValue copied) ->
+                    if copied.Length <> 4 then
+                        failwith
+                            $"%s{operation}: fd %d{fd}: getsockopt of option %d{name} reported %d{copied.Length} bytes for an int. This is an interpreter bug."
+
+                    Some (BinaryPrimitives.ReadInt32LittleEndian (copied.AsSpan ())), withAnswered unix state
+
+            let numberOf (name : string) (option : int option) : int =
+                match option with
+                | Some option -> option
+                | None -> failwith $"%s{operation}: %O{platform} is a Linux flavour without %s{name}"
+
+            let family, state =
+                ask (numberOf "SO_DOMAIN" (SimulatedUnixPlatform.socketDomainOption platform)) state
+
+            let socketType, state = ask (SimulatedUnixPlatform.socketTypeOption platform) state
+
+            let protocol, state =
+                ask (numberOf "SO_PROTOCOL" (SimulatedUnixPlatform.socketProtocolOption platform)) state
+
+            let listening, state = ask acceptsConnections state
+            store family socketType protocol (listening |> Option.exists (fun value -> value <> 0)) state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (nint socket, int* addressFamily, int* socketType, int* protocolType, int* isListening), which may return an enum over int"
+
     let private setRawSockOpt (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -11773,6 +11928,7 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetBytesAvailable"), getBytesAvailable
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetSockOpt"), setSockOpt
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSockOpt"), getSockOpt
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSocketType"), getSocketType
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetRawSockOpt"), setRawSockOpt
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetRawSockOpt"), getRawSockOpt
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetLingerOption"), setLingerOption

@@ -64,8 +64,7 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
 10. **Identity of the machine and process.** `GetUnixVersion` (`utsname.version`), `GetDomainName`, `GetSid`,
     `GetPriority`, `SetPriority`, `SchedGetAffinity`, `SchedSetAffinity`, `GetRLimit`, `SetRLimit`, `GetPeerID`.
 11. **Mounts.** `GetAllMountPoints`, `GetSpaceInfoForMountPoint`, `GetFileSystemTypeNameForMountPoint`.
-12. **Sockets.** `GetSocketType` (Linux's shim asks for `SO_DOMAIN`, `SO_TYPE`, `SO_PROTOCOL` and `SO_ACCEPTCONN`, and
-    Darwin's makes one `proc_pidfdinfo`), `ReceiveMessage`, `TryGetIPPacketInformation`, `ReceiveSocketError`,
+12. **Sockets.** `GetSocketType`, which is done, and `ReceiveMessage`, `TryGetIPPacketInformation`, `ReceiveSocketError`,
     `Select`, `SetSendTimeout`, `SetReceiveTimeout`, `GetAtOutOfBandMark`, the four multicast options, `Connectx`.
 13. **Children.** `WaitIdAnyExitedNoHangNoWait`, `WaitPidExitedNoHang`. These wait for the kernel's `fork` and `wait`,
     which are already being worked on there.

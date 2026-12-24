@@ -552,3 +552,42 @@ module TestSocketCreation =
 
         checkedRows |> shouldEqual errorRows
         errorRows |> shouldBeGreaterThan 100
+
+    [<Test>]
+    let ``the shim's conversions of a socket's numbers to the PAL's undo those from it`` () : unit =
+        let families = [ 0 ; 1 ; 2 ; 23 ; 65536 ; 65537 ]
+        let mutable converted = 0
+
+        for platform in [ SimulatedUnixPlatform.linuxX64 ; SimulatedUnixPlatform.macOsArm64 ] do
+            for family in families do
+                match SocketArgumentsPal.addressFamilyPalToPlatform platform family with
+                | None -> ()
+                | Some number ->
+                    SocketArgumentsPal.addressFamilyPlatformToPal platform number
+                    |> shouldEqual (Some family)
+
+                    for protocol in 0..255 do
+                        match SocketArgumentsPal.protocolTypePalToPlatform family protocol with
+                        | None ->
+                            // No platform number is converted to one the shim would not take.
+                            for number in 0..255 do
+                                SocketArgumentsPal.protocolTypePlatformToPal platform family number = Some protocol
+                                |> shouldEqual false
+                        | Some number ->
+                            converted <- converted + 1
+
+                            // `PT_ICMP` goes out under AF_INET6 as the number `PT_ICMPV6` does.
+                            let expected = if family = 23 && protocol = 1 then 58 else protocol
+
+                            SocketArgumentsPal.protocolTypePlatformToPal platform family number
+                            |> shouldEqual (Some expected)
+
+        // Linux's AF_PACKET alone takes all 256.
+        converted |> shouldBeGreaterThan 256
+
+        for socketType in -1 .. 10 do
+            match SocketArgumentsPal.socketTypePalToPlatform socketType with
+            | Some number ->
+                SocketArgumentsPal.socketTypePlatformToPal number
+                |> shouldEqual (Some socketType)
+            | None -> SocketArgumentsPal.socketTypePlatformToPal socketType |> shouldEqual None
