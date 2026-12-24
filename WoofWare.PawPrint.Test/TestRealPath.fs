@@ -42,16 +42,26 @@ module TestRealPath =
             hostFree resolved
             Some text, errno
 
+    /// `RealPath`'s answer, and the kernel after it.
+    let private resolve (path : string) (kernel : EmulatedKernel) : RealPathAnswer * EmulatedKernel =
+        RealPath.resolve "test" "" kernel.Leader (ImmutableArray.CreateRange (Encoding.UTF8.GetBytes path)) kernel
+
+    /// As `onHost`. The host's errno is 0 before the call, so this too is 0 both where the call leaves
+    /// errno alone and where it clears it.
     let private inModel (path : string) (kernel : EmulatedKernel) : string option * int =
         let number (error : UnixError) : int =
             UnixError.toRawErrnoUnder (SimulatedUnixPlatform.rawErrnoNumbering kernel.UnixPlatform) error
 
-        match
-            RealPath.resolve "test" "" kernel.Leader (ImmutableArray.CreateRange (Encoding.UTF8.GetBytes path)) kernel
-        with
+        match fst (resolve path kernel) with
         | RealPathAnswer.Failed error -> None, number error
         | RealPathAnswer.Resolved (path, errno) ->
-            Some (Encoding.UTF8.GetString (Seq.toArray path)), errno |> Option.map number |> Option.defaultValue 0
+            let errno =
+                match errno with
+                | ErrnoOnSuccess.Untouched
+                | ErrnoOnSuccess.Cleared -> 0
+                | ErrnoOnSuccess.Left error -> number error
+
+            Some (Encoding.UTF8.GetString (Seq.toArray path)), errno
 
     let rec private makeOnHost (directory : string) (entries : (string * RealPathEntry) list) : unit =
         for name, entry in entries do
@@ -362,10 +372,11 @@ module TestRealPath =
         refused.Message |> shouldContainText reason
 
     // Measured with a C program on Darwin 27.3, and on Linux 6.18.5 with glibc 2.36, whose `realpath`
-    // is 2.41's. Where Darwin's library finds the current directory by reading each one above it,
-    // the model refuses.
+    // is 2.41's. Where Darwin's library may not read the current directory, it finds it by reading each
+    // one above it, and leaves 0 in errno.
 
-    let private climbs : string = "by reading each directory above it"
+    let private answered (path : string) (errno : ErrnoOnSuccess) : RealPathAnswer =
+        RealPathAnswer.Resolved (ImmutableArray.CreateRange (Encoding.UTF8.GetBytes path), errno)
 
     [<Test>]
     let ``the current directory's permissions fail a relative path as measured`` () : unit =
@@ -380,10 +391,10 @@ module TestRealPath =
                     "pawK", "/pawG/pawP/pawC/pawK", true
                     "pawK/..", "/pawG/pawP/pawC", true
                 ] do
-                let answer (flavour : SimulatedUnixFlavour) : string option * int =
-                    inModel
-                        path
-                        (inDirectoryOfMode flavour (0o755, 0o755, mode) (seed [ "pawK", RealPathEntry.Dir [] ]))
+                let kernel (flavour : SimulatedUnixFlavour) : EmulatedKernel =
+                    inDirectoryOfMode flavour (0o755, 0o755, mode) (seed [ "pawK", RealPathEntry.Dir [] ])
+
+                let answer (flavour : SimulatedUnixFlavour) : string option * int = inModel path (kernel flavour)
 
                 let linux = answer SimulatedUnixFlavour.Linux
 
@@ -394,10 +405,15 @@ module TestRealPath =
 
                 if not searchable then
                     answer SimulatedUnixFlavour.Darwin |> shouldEqual barred
-                elif mode &&& 0o400 = 0 then
-                    shouldRefuse climbs (fun () -> answer SimulatedUnixFlavour.Darwin)
                 else
-                    answer SimulatedUnixFlavour.Darwin |> shouldEqual (Some resolved, 0)
+                    let errno =
+                        if mode &&& 0o400 = 0 then
+                            ErrnoOnSuccess.Cleared
+                        else
+                            ErrnoOnSuccess.Untouched
+
+                    fst (resolve path (kernel SimulatedUnixFlavour.Darwin))
+                    |> shouldEqual (answered resolved errno)
 
     [<Test>]
     let ``the permissions of the directories above fail the current one as measured`` () : unit =
@@ -406,7 +422,7 @@ module TestRealPath =
 
         for grandparent in modes do
             for parent in modes do
-                for current in [ 0o000 ; 0o400 ; 0o500 ] do
+                for current in [ 0o000 ; 0o100 ; 0o300 ; 0o400 ; 0o500 ] do
                     let directories = grandparent, parent, current
 
                     inModel "." (inDirectoryOfMode SimulatedUnixFlavour.Linux directories Map.empty)
@@ -414,12 +430,57 @@ module TestRealPath =
 
                     let expected =
                         if current = 0o500 && parent &&& 0o100 <> 0 && grandparent &&& 0o100 <> 0 then
-                            resolved
+                            answered "/pawG/pawP/pawC" ErrnoOnSuccess.Untouched
+                        elif current &&& 0o100 <> 0 && parent = 0o500 && grandparent = 0o500 then
+                            answered "/pawG/pawP/pawC" ErrnoOnSuccess.Cleared
                         else
-                            barred
+                            RealPathAnswer.Failed UnixError.EACCES
 
-                    inModel "." (inDirectoryOfMode SimulatedUnixFlavour.Darwin directories Map.empty)
+                    fst (resolve "." (inDirectoryOfMode SimulatedUnixFlavour.Darwin directories Map.empty))
                     |> shouldEqual expected
+
+    [<Test>]
+    let ``finding the current directory by reading those above it moves their access times`` () : unit =
+        let argument (path : string) : PathArgumentBytes =
+            match UnixByteString.ofString path with
+            | Ok bytes -> PathArgumentBytes.Bytes bytes
+            | Error defect -> failwith $"%A{defect}"
+
+        let accessTimes (kernel : EmulatedKernel) : UnixTimestamp list =
+            [ "/pawG" ; "/pawG/pawP" ; "/pawG/pawP/pawC" ]
+            |> List.map (fun directory ->
+                match
+                    UnixPathResolution.stat
+                        (kernel.Caller kernel.Leader)
+                        SymlinkPolicy.Follow
+                        (argument directory)
+                        (UserBuffer.Mapped KernelAddress.ByValue)
+                        kernel.System
+                with
+                | FileStatusAnswer.Reported status -> status.AccessTime
+                | FileStatusAnswer.Failed error -> failwith $"stat: %O{error}"
+            )
+
+        /// Darwin moves an access time only if it is before the modification time, which making a
+        /// directory there puts it.
+        let modifying (path : string) (kernel : EmulatedKernel) : EmulatedKernel =
+            let kernel =
+                EmulatedKernel.withUnix (UnixSystem.advanceClock 1_000_000L kernel.System) kernel
+
+            match UnixNamespace.mkdir (kernel.Caller kernel.Leader) (argument path) 0o755 kernel.System with
+            | SyscallAnswer.Completed _, system -> EmulatedKernel.withUnix system kernel
+            | SyscallAnswer.Failed error, _ -> failwith $"mkdir: %O{error}"
+
+        for current, moved in [ 0o300, [ true ; true ; false ] ; 0o700, [ false ; false ; false ] ] do
+            let before =
+                inDirectoryOfMode SimulatedUnixFlavour.Darwin (0o755, 0o755, current) Map.empty
+                |> modifying "/pawG/new"
+                |> modifying "/pawG/pawP/new"
+                |> modifying "/pawG/pawP/pawC/new"
+
+            let _, after = resolve "." before
+
+            List.map2 (<>) (accessTimes before) (accessTimes after) |> shouldEqual moved
 
     [<Test>]
     let ``a current directory near Darwin's limit on length answers as measured`` () : unit =
@@ -435,8 +496,9 @@ module TestRealPath =
         // `getcwd` answers it, and `realpath` then has no room for a slash.
         snd (answer 1023) |> shouldEqual (None, 63)
 
+        // Nor has `getcwd` room for these. ERANGE is 34.
         for length in [ 1024 ; 1025 ] do
-            shouldRefuse climbs (fun () -> snd (answer length))
+            snd (answer length) |> shouldEqual (None, 34)
 
     [<Test>]
     let ``a removed current directory fails a relative path as measured`` () : unit =
@@ -458,8 +520,8 @@ module TestRealPath =
         for mode in [ 0o000 ; 0o400 ] do
             answer SimulatedUnixFlavour.Darwin mode |> shouldEqual barred
 
-        for mode in [ 0o100 ; 0o500 ; 0o700 ] do
-            shouldRefuse climbs (fun () -> answer SimulatedUnixFlavour.Darwin mode)
+        for mode in [ 0o100 ; 0o300 ; 0o500 ; 0o700 ] do
+            answer SimulatedUnixFlavour.Darwin mode |> shouldEqual (None, 2)
 
     [<Test>]
     let ``a current directory longer than Linux will report is refused`` () : unit =
@@ -479,7 +541,7 @@ module TestRealPath =
             |> shouldEqual (Some directory, (if length < 1024 then 0 else 34))
 
         shouldRefuse
-            "longer than the kernel will report"
+            "more than Linux's PATH_MAX"
             (fun () -> inModel "." (kernelHolding SimulatedUnixFlavour.Linux (directory 4096) []))
 
     [<Test>]
@@ -493,7 +555,8 @@ module TestRealPath =
             let before = GC.GetAllocatedBytesForCurrentThread ()
 
             RealPath.resolve "test" "" kernel.Leader path kernel
-            |> shouldEqual (RealPathAnswer.Resolved (ImmutableArray.Create<byte> (byte '/'), None))
+            |> fst
+            |> shouldEqual (RealPathAnswer.Resolved (ImmutableArray.Create<byte> (byte '/'), ErrnoOnSuccess.Untouched))
 
             GC.GetAllocatedBytesForCurrentThread () - before
 

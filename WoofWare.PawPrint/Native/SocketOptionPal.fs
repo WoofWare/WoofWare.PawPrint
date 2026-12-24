@@ -19,10 +19,9 @@ type KernelSocketOption =
 type ShimSocketOption =
     /// The shim makes the syscall at a POSIX option the kernel models.
     | Kernel of KernelSocketOption
-    /// The shim makes a syscall at a POSIX option the kernel does not model,
-    /// named here, or (for `SO_REUSEADDR` and the exclusive-use option it
-    /// derives from it, and Darwin's `SO_ACCEPTCONN`) does some work of its own
-    /// that reaches one.
+    /// PawPrint does not answer for this option, for the reason given: the kernel
+    /// does not model the POSIX option the shim passes it on as, or the shim does
+    /// some work of its own for it.
     | Unmodelled of description : string
     /// `TryGetPlatformSocketOption` has no mapping: the shim answers ENOTSUP
     /// without a syscall, and sets no errno.
@@ -88,7 +87,7 @@ module SocketOptionPal =
         | SolSocket ->
             match name with
             | 0x0001 -> unmodelled "SO_DEBUG"
-            | 0x0002 -> unmodelled "SO_ACCEPTCONN"
+            | 0x0002 -> ShimSocketOption.Unmodelled "PawPrint does not do what the shim does for SO_ACCEPTCONN"
             | 0x0004 -> unmodelled "SO_REUSEADDR"
             | 0x0008 -> unmodelled "SO_KEEPALIVE"
             | 0x0010 -> unmodelled "SO_DONTROUTE"
@@ -102,7 +101,7 @@ module SocketOptionPal =
             | 0x1005 -> unmodelled "SO_SNDTIMEO"
             | 0x1006 -> unmodelled "SO_RCVTIMEO"
             | 0x1007 -> ShimSocketOption.Kernel KernelSocketOption.Error
-            | 0x1008 -> unmodelled "SO_TYPE"
+            | 0x1008 -> ShimSocketOption.Unmodelled "PawPrint does not do what the shim does for SO_TYPE"
             | _ -> ShimSocketOption.NotSupported
         | SolIp ->
             match name with
