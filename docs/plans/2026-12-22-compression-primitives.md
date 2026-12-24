@@ -97,6 +97,15 @@ Refused, because the answer would depend on bytes that the C leaves in its buffe
 frame's window, if the C may have written over that part of its buffer; and, decoding a frame at once, a block of more than
 64 KiB of literals that outputs more than a block may.
 
+A dictionary or a prefix is memory of the guest's, which Zstandard refers to and does not copy. So `ZstandardDecoder` keeps
+only its size and the tables that it begins with, and asks for its content when a match needs it. What a guest writes there
+in the meantime is what the match then finds. Copying it instead, when the decoder comes to refer to it, would be simpler, and
+wrong for such a guest.
+
+One more thing is refused. When a frame's dictionary does not end at the same address as the last frame's, the C carries out
+the next compressed block's sequences in another order, and so may answer a corrupted one with another error. PawPrint does not
+know where two dictionaries are, nor whether one of no bytes has an address at all, so it refuses if the error would differ.
+
 ## Decisions for Patrick
 
 ### A. Where the large encoders live
@@ -136,12 +145,14 @@ One PR each, unless a stage says otherwise.
    1.2.1 differs from the runtime's 1.1.0 in one case, a metablock with only one type of block that has more elements
    than a block can hold. 1.2.1 answers that with an error, and 1.1.0 can loop for ever, or carry on, depending on how
    much input it has. PawPrint refuses it, and the host is the oracle otherwise.
-7. **The Zstandard decoder**, for .NET 11, in two parts.
-   1. (done) Decoding with no dictionary: `ZSTD_createDCtx`, `freeDCtx`, `DCtx_reset`, `DCtx_setParameter`, `decompressStream`,
+7. **The Zstandard decoder** (done), for .NET 11, in two parts.
+   1. Decoding with no dictionary: `ZSTD_createDCtx`, `freeDCtx`, `DCtx_reset`, `DCtx_setParameter`, `decompressStream`,
       `decompress` and `decompressBound`, and what `ZstandardUtils` asks about results and levels.
    2. Dictionaries and prefixes: `ZSTD_DCtx_refPrefix`, `createDDict_byReference`, `DCtx_refDDict` and
       `decompress_usingDDict`. *Read*: `ZstandardDictionary.Create` makes a compression dictionary as well, before the other, and
-      fails if it cannot. So this needs as much of `ZSTD_createCDict_byReference` as decides whether it succeeds.
+      fails if it cannot. So this has as much of `ZSTD_createCDict_byReference` as decides whether it succeeds, which it does for
+      just the same content as the other. Training a dictionary (`ZDICT_trainFromBuffer`) is the encoder's work, and refuses by
+      name with the rest of it.
 8. **The Brotli and Zstandard encoders**, each with a plan of its own, if decision B is changed.
 
 ## Tests

@@ -43,6 +43,24 @@ public static unsafe class Program
     [DllImport(Lib, EntryPoint = "ZSTD_DCtx_refPrefix")]
     private static extern nuint RefPrefix(IntPtr dctx, byte* prefix, nuint size);
 
+    [DllImport(Lib, EntryPoint = "ZSTD_DCtx_refDDict")]
+    private static extern nuint RefDictionary(IntPtr dctx, IntPtr ddict);
+
+    [DllImport(Lib, EntryPoint = "ZSTD_createDDict_byReference")]
+    private static extern IntPtr CreateDictionary(byte* content, nuint size);
+
+    [DllImport(Lib, EntryPoint = "ZSTD_freeDDict")]
+    private static extern nuint FreeDictionary(IntPtr ddict);
+
+    [DllImport(Lib, EntryPoint = "ZSTD_createCDict_byReference")]
+    private static extern IntPtr CreateToCompress(byte* content, nuint size, int level);
+
+    [DllImport(Lib, EntryPoint = "ZSTD_freeCDict")]
+    private static extern nuint FreeToCompress(IntPtr cdict);
+
+    [DllImport(Lib, EntryPoint = "ZSTD_decompress_usingDDict")]
+    private static extern nuint WholeUsing(IntPtr dctx, byte* output, nuint room, byte* input, nuint size, IntPtr ddict);
+
     [DllImport(Lib, EntryPoint = "ZSTD_decompressStream")]
     private static extern nuint Stream(IntPtr dctx, Buffer* output, Buffer* input);
 
@@ -60,6 +78,11 @@ public static unsafe class Program
 
     private static readonly byte[] Frame =
         { 0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x0B, 0x59, 0, 0, (byte)'h', (byte)'e', (byte)'l', (byte)'l', (byte)'o', (byte)' ', (byte)'w', (byte)'o', (byte)'r', (byte)'l', (byte)'d', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+    // The byte 1, and then the three from the 4th to the 2nd before it. The window is 1 KiB, and the frame does not say how
+    // much there is.
+    private static readonly byte[] Referring =
+        { 0x28, 0xB5, 0x2F, 0xFD, 0, 0, 0x45, 0, 0, 0x08, 1, 1, 0x54, 1, 3, 0, 0x08 };
 
     public static int Main(string[] args)
     {
@@ -122,8 +145,40 @@ public static unsafe class Program
                "refusing a input declared as something of 16 bytes, where ZSTD_inBuffer is a struct of 24")>]
     [<TestCase("return IsErrorSigned(0);", "which implements only uint (nuint)")>]
     // Not implemented.
-    [<TestCase("return (int)RefPrefix(dctx, frame, 5);", "does not implement a prefix")>]
     [<TestCase("return (int)SetParameter(dctx, 1002, 1);", "refusing to set parameter 1002 to 1")>]
+    [<TestCase("return (int)RefPrefix(dctx, frame, nuint.MaxValue);",
+               "refusing a `prefix` of 18446744073709551615 bytes")>]
+    [<TestCase("byte* p = (byte*)NativeMemory.AllocZeroed(10); CreateDictionary(p, 11); CreateToCompress(p, 10, 3); return (int)CreateToCompress(p, 11, 3);",
+               "refusing a dictionary of 11 bytes")>]
+    // The output goes over what is read of the prefix, or one byte of it.
+    [<TestCase("RefPrefix(dctx, room, 10); fixed (byte* referring = Referring) { input.Start = referring; input.Size = 17; return (int)Stream(dctx, &output, &input); }",
+               "whose the dictionary it read (3 bytes")>]
+    [<TestCase("output.Start = room + 8; output.Size = 56; RefPrefix(dctx, room, 10); fixed (byte* referring = Referring) { input.Start = referring; input.Size = 17; return (int)Stream(dctx, &output, &input); }",
+               "overlaps the room for output (56 bytes")>]
+    [<TestCase("IntPtr d = CreateDictionary(room, 10); fixed (byte* referring = Referring) return (int)WholeUsing(dctx, room, 64, referring, 17, d);",
+               "whose the dictionary it read (3 bytes")>]
+    // The frame needs what is past the end of the prefix's memory.
+    [<TestCase("byte* p = (byte*)NativeMemory.Alloc(6); RefPrefix(dctx, p, 10); fixed (byte* referring = Referring) { input.Start = referring; input.Size = 17; return (int)Stream(dctx, &output, &input); }",
+               "ZSTD_decompressStream")>]
+    // Zstandard refers to a dictionary until it is told not to.
+    [<TestCase("IntPtr d = CreateDictionary(room, 10); RefDictionary(dctx, d); FreeDictionary(d); return (int)Stream(dctx, &output, &input);",
+               "refusing a decoder whose dictionary has been freed")>]
+    [<TestCase("IntPtr d = CreateDictionary(room, 10); FreeDictionary(d); return (int)RefDictionary(dctx, d);",
+               "which is not a dictionary that ZSTD_createDDict_byReference returned")>]
+    [<TestCase("return (int)RefDictionary(dctx, dctx);",
+               "which is not a dictionary that ZSTD_createDDict_byReference returned")>]
+    [<TestCase("IntPtr d = CreateToCompress(room, 10, 3); return (int)RefDictionary(dctx, d);",
+               "which is not a dictionary that ZSTD_createDDict_byReference returned")>]
+    [<TestCase("IntPtr d = CreateToCompress(room, 10, 3); return (int)FreeDictionary(d);",
+               "which is not a dictionary that ZSTD_createDDict_byReference returned")>]
+    [<TestCase("IntPtr d = CreateDictionary(room, 10); return (int)FreeToCompress(d);",
+               "which is not a dictionary that ZSTD_createCDict_byReference returned")>]
+    [<TestCase("IntPtr d = CreateDictionary(room, 10); FreeDictionary(d); return (int)FreeDictionary(d);",
+               "which is not a dictionary that ZSTD_createDDict_byReference returned")>]
+    [<TestCase("return (int)WholeUsing(IntPtr.Zero, room, 64, frame, 20, IntPtr.Zero);", "which is not a decoder")>]
+    // It would write over what the decoder knows of the other frame.
+    [<TestCase("input.Size = 10; Stream(dctx, &output, &input); return (int)WholeUsing(dctx, room, 64, frame, 20, IntPtr.Zero);",
+               "with a decoder that is within another")>]
     // What is in Zstandard's own state is not modelled.
     [<TestCase("return ((byte*)dctx)[0];", "of size 0")>]
     [<TestCase("return (int)Reset(IntPtr.Zero, 1);", "which is not a decoder")>]
@@ -139,9 +194,17 @@ public static unsafe class Program
 
         exc.Message |> shouldContainText expected
 
-    /// Ranges that only touch, more room promised than there is but not needed, more input promised than there is after
+    /// A prefix that ends where the output begins, or that is the input, or of which too few bytes or some that are
+    /// overwritten are not needed; and a dictionary that is freed when nothing refers to it. Then:
+    /// ranges that only touch, more room promised than there is but not needed, more input promised than there is after
     /// a frame that is not decoded at once, and output with nowhere to go, which Zstandard notices only if it decodes a
     /// whole frame at once.
+    [<TestCase("for (int i = 0; i < 10; i++) room[i] = (byte)(i + 1); output.Start = room + 9; output.Size = 55; RefPrefix(dctx, room, 9); fixed (byte* referring = Referring) { input.Start = referring; input.Size = 17; return Stream(dctx, &output, &input) == 0 && room[9] == 1 && room[10] == 6 && room[12] == 8 ? 0 : 2; }")>]
+    [<TestCase("fixed (byte* referring = Referring) { RefPrefix(dctx, referring, 17); input.Start = referring; input.Size = 17; return Stream(dctx, &output, &input) == 0 && room[1] == 1 && room[2] == 3 && room[3] == 0 ? 0 : 2; }")>]
+    [<TestCase("byte* p = (byte*)NativeMemory.Alloc(6); return RefPrefix(dctx, p, 1000) == 0 && Stream(dctx, &output, &input) == 0 ? 0 : 2;")>]
+    [<TestCase("RefPrefix(dctx, room, 10); return Stream(dctx, &output, &input) == 0 && room[0] == 'h' ? 0 : 2;")>]
+    [<TestCase("IntPtr d = CreateDictionary(room, 10); RefDictionary(dctx, d); RefDictionary(dctx, IntPtr.Zero); FreeDictionary(d); return Stream(dctx, &output, &input) == 0 ? 0 : 2;")>]
+    [<TestCase("IntPtr d = CreateDictionary(room, 10); RefDictionary(dctx, d); Reset(dctx, 2); FreeDictionary(d); return Stream(dctx, &output, &input) == 0 ? 0 : 2;")>]
     [<TestCase("output.Start = frame + 20; output.Size = 11; return Stream(dctx, &output, &input) == 0 && frame[20] == 'h' && output.Position == 11 ? 0 : 2;")>]
     [<TestCase("for (int i = 19; i >= 0; i--) frame[11 + i] = frame[i]; input.Start = frame + 11; output.Start = frame; output.Size = 11; return Stream(dctx, &output, &input) == 0 && frame[10] == 'd' ? 0 : 2;")>]
     [<TestCase("byte* p = (byte*)NativeMemory.Alloc(11); output.Start = p; output.Size = nuint.MaxValue; return Stream(dctx, &output, &input) == 0 && p[10] == 'd' && output.Position == 11 ? 0 : 2;")>]
