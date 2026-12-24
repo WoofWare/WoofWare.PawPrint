@@ -84,6 +84,13 @@ public static unsafe class Program
     private static readonly byte[] Referring =
         { 0x28, 0xB5, 0x2F, 0xFD, 0, 0, 0x45, 0, 0, 0x08, 1, 1, 0x54, 1, 3, 0, 0x08 };
 
+    // 20 zeros, and then a block of four sequences, each of one literal and three bytes, with more bits than they need.
+    private static readonly byte[] TooManyBits =
+    {
+        0x28, 0xB5, 0x2F, 0xFD, 0, 0, 0xA0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0xAD, 0, 0, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0x54, 1, 3, 0, 0, 0, 1,
+    };
+
     public static int Main(string[] args)
     {
         IntPtr dctx = Create();
@@ -176,6 +183,9 @@ public static unsafe class Program
     [<TestCase("IntPtr d = CreateDictionary(room, 10); FreeDictionary(d); return (int)FreeDictionary(d);",
                "which is not a dictionary that ZSTD_createDDict_byReference returned")>]
     [<TestCase("return (int)WholeUsing(IntPtr.Zero, room, 64, frame, 20, IntPtr.Zero);", "which is not a decoder")>]
+    // The answer depends on whether the two dictionaries end at the same address. They are alike in everything else.
+    [<TestCase("byte* c = stackalloc byte[200]; IntPtr a = CreateDictionary(c, 50); IntPtr b = CreateDictionary(c + 100, 50); fixed (byte* bits = TooManyBits) { WholeUsing(dctx, room, 64, bits, 53, a); WholeUsing(dctx, room, 64, bits, 53, b); return (int)WholeUsing(dctx, room, 32, bits, 53, a); }",
+               "refusing a corrupted block, which is the first compressed one since the decoder turned to a dictionary")>]
     // It would write over what the decoder knows of the other frame.
     [<TestCase("input.Size = 10; Stream(dctx, &output, &input); return (int)WholeUsing(dctx, room, 64, frame, 20, IntPtr.Zero);",
                "with a decoder that is within another")>]

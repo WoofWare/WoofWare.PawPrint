@@ -212,7 +212,9 @@ module internal ZstandardEntropy =
 /// What a frame may begin with, besides itself: content that its matches may refer to as though it had been output
 /// before the frame, and perhaps what to decode its first blocks with (RFC 8878 section 5).
 ///
-/// This does not hold the content. Zstandard refers to the caller's, and reads it only when a match refers to it.
+/// This does not hold the content. Zstandard refers to the caller's, and reads it only when a match refers to it. So a
+/// dictionary is equal only to itself, because another that is like it in everything here may have other content.
+[<ReferenceEquality>]
 type ZstandardDictionary =
     internal
         {

@@ -427,6 +427,11 @@ module NativeZstandard =
             let operation = "ZSTD_DCtx_refPrefix"
             let block, context = decoderArgument operation instruction.Arguments.[0] state
 
+            // Zstandard looks at nothing else if so.
+            if ZstandardDecoder.isWithinFrame context.Decoder then
+                answerError ZstandardError.StageWrong ctx state
+            else
+
             let content, size =
                 contentArguments operation "prefix" instruction.Arguments.[1] instruction.Arguments.[2]
 
@@ -454,6 +459,12 @@ module NativeZstandard =
           MethodReturnType.Returns (ConcreteUIntPtr concreteTypes) ->
             let operation = "ZSTD_DCtx_refDDict"
             let block, context = decoderArgument operation instruction.Arguments.[0] state
+
+            // Zstandard looks at nothing else if so.
+            if ZstandardDecoder.isWithinFrame context.Decoder then
+                answerError ZstandardError.StageWrong ctx state
+            else
+
             let dictionary = dictionaryArgument operation instruction.Arguments.[1] state
 
             let outcome =

@@ -198,7 +198,7 @@ public static unsafe class Program
                 if (RefPrefix(dctx, prefix, size) != 0 || Stream(dctx, WithPrefix, output, chunk) != 0) return 1;
             }
 
-            // What the decoder is told within a frame, it does not do.
+            // What the decoder is told within a frame, it does not do, and does not look at.
             if (RefPrefix(dctx, prefix, size) != 0) return 11;
             new Span<byte>(output, Text.Length).Clear();
 
@@ -208,6 +208,7 @@ public static unsafe class Program
                 Buffer room = new Buffer { Start = output, Size = (nuint)Text.Length };
                 if (DecompressStream(dctx, &room, &part) > Error(120) || part.Position != 50 || room.Position != 0) return 12;
                 if (RefPrefix(dctx, prefix + 1, 100) != Error(60) || RefDictionary(dctx, IntPtr.Zero) != Error(60)) return 13;
+                if (RefPrefix(dctx, prefix, nuint.MaxValue) != Error(60) || RefDictionary(dctx, (IntPtr)8) != Error(60)) return 15;
                 part.Size = (nuint)WithPrefix.Length;
                 if (DecompressStream(dctx, &room, &part) != 0 || !IsText(output)) return 14;
             }
