@@ -75,17 +75,9 @@ public static class Program
     /// directory. This errs towards reporting one; the trace check in `compare` catches one
     /// missed here.
     let private gatherSettings () : HostPolicySettings =
-        // `shared_store::get_paths` names `<store>/<arch>/<tfm>`, and the host probes it only if it
-        // exists.
-        let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
-
+        // The host probes `<store>/<arch>/<tfm>` alone, but the App refuses any store.
         let besideMuxer =
-            Path.Combine (
-                Path.GetDirectoryName RealRuntime.muxerPath,
-                "store",
-                RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant (),
-                "net" + version.Substring (0, version.IndexOf '.') + ".0"
-            )
+            Path.Combine (Path.GetDirectoryName RealRuntime.muxerPath, "store")
 
         {
             UseRidGraph = false

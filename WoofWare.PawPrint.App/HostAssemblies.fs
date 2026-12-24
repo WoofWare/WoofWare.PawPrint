@@ -66,13 +66,6 @@ module internal HostAssemblies =
         | HostAssembliesError.CoreClrMismatch reason ->
             $"the application's runtime is not laid out as PawPrint expects: %s{reason}"
 
-    /// Whether `path` names something, once its links are followed: what the host's `file_exists`
-    /// asks. `Path.Exists` would say yes to a link that leads nowhere.
-    let private exists (path : string) : bool =
-        match HostPath.realPath path with
-        | Ok _ -> true
-        | Error _ -> false
-
     /// `read path`, or `None` if nothing is there.
     let private readIfExists (path : string) : Result<byte[] option, HostAssembliesError> =
         try
@@ -198,14 +191,15 @@ module internal HostAssemblies =
              || path.EndsWith (".exe", StringComparison.OrdinalIgnoreCase))
             && (
                 match HostPath.realPath path with
-                | Error _ -> false
+                // A target whose name .NET cannot spell, so nothing can say what it is.
+                | Error _ -> true
                 | Ok target -> not (Directory.Exists target) && FileInfo(target).Length = 0L
             )
 
         try
             let entries =
                 Directory.EnumerateFileSystemEntries directory
-                |> Seq.filter exists
+                |> Seq.filter HostPath.exists
                 |> List.ofSeq
 
             match entries |> List.tryFind isEmptyAssembly with
@@ -274,11 +268,12 @@ module internal HostAssemblies =
                 frameworks
                 |> List.map (fun f -> Path.GetFullPath (Path.Combine (f.Directory, "..", "..", "..", "store")))
                 |> List.distinct
-                |> List.filter exists
+                |> List.filter HostPath.exists
 
             // Where .NET 10.0.15 and 11.0.0 were traced to look when the variable names nothing.
             let servicing =
-                variable "CORE_SERVICING" @ ([ "/opt/coreservicing" ] |> List.filter exists)
+                variable "CORE_SERVICING"
+                @ ([ "/opt/coreservicing" ] |> List.filter HostPath.exists)
 
             {
                 UseRidGraph = isOn "System.Runtime.Loader.UseRidGraph" allProperties
@@ -290,9 +285,11 @@ module internal HostAssemblies =
             }
         )
 
-    /// The check which `HostPolicyResolution.CoreClr` asks of a caller that can see links.
+    /// The check which `HostPolicyResolution.CoreClr` asks of a caller that can see links, and that
+    /// the CoreLib is `classified`, the file whose runtime and platform the resolution assumed.
     let private checkCoreClr
         (platform : HostPolicyPlatform)
+        (classified : string)
         (resolution : HostPolicyResolution)
         : Result<TrustedPlatformAssemblies, HostAssembliesError>
         =
@@ -321,12 +318,20 @@ module internal HostAssemblies =
         | None -> failwith "logic error: HostPolicy.resolveTpa gave a TPA without a CoreLib"
         | Some (_, named) ->
 
-        match HostPath.realPath (beside loaded coreLibFileName), HostPath.realPath named with
-        | Error reason, _
-        | _, Error reason -> mismatch reason
-        | Ok loaded, Ok named when loaded = named -> Ok resolution.Tpa
-        | Ok loaded, Ok named ->
-            mismatch $"CoreCLR loads the CoreLib %s{loaded}, but the trusted platform assemblies name %s{named}"
+        match
+            HostPath.realPath (beside loaded coreLibFileName), HostPath.realPath named, HostPath.realPath classified
+        with
+        | Error reason, _, _
+        | _, Error reason, _
+        | _, _, Error reason -> mismatch reason
+        | Ok loaded, Ok named, Ok classified ->
+            if loaded <> named then
+                mismatch $"CoreCLR loads the CoreLib %s{loaded}, but the trusted platform assemblies name %s{named}"
+            elif named <> classified then
+                mismatch
+                    $"the trusted platform assemblies name the CoreLib %s{named}, not the runtime's own, %s{classified}"
+            else
+                Ok resolution.Tpa
 
     /// The trusted platform assemblies a real host would give the application at `application`, an
     /// absolute path with its links resolved, or why PawPrint cannot say.
@@ -371,7 +376,17 @@ module internal HostAssemblies =
             Error (HostAssembliesError.NoCoreLib coreLibPath)
         else
 
-        let coreLib = Assembly.readFile loggerFactory coreLibPath
+        let coreLib =
+            try
+                Ok (Assembly.readFile loggerFactory coreLibPath)
+            with
+            | :? IOException
+            | :? UnauthorizedAccessException
+            | :? BadImageFormatException as e -> Error (HostAssembliesError.Unreadable (coreLibPath, e.Message))
+
+        match coreLib with
+        | Error e -> Error e
+        | Ok coreLib ->
 
         match EmulatedRuntime.classify coreLib with
         | Error unsupported -> Error (HostAssembliesError.UnsupportedRuntime unsupported)
@@ -397,7 +412,7 @@ module internal HostAssemblies =
                         | HostPolicyPlatform.Linux -> "libcoreclr.so"
                         | HostPolicyPlatform.MacOS -> "libcoreclr.dylib"
 
-                    HostPolicyAppManifest.Listing (names, exists (Path.Combine (directory, library)))
+                    HostPolicyAppManifest.Listing (names, HostPath.exists (Path.Combine (directory, library)))
                 )
 
         match manifest with
@@ -463,4 +478,4 @@ module internal HostAssemblies =
                 Settings = settings
             }
         |> Result.mapError HostAssembliesError.Refused
-        |> Result.bind (checkCoreClr platform)
+        |> Result.bind (checkCoreClr platform coreLibPath)

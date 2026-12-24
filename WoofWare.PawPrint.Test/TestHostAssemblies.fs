@@ -38,6 +38,14 @@ module TestHostAssemblies =
         }
 
     let private withLaunch (options : string) (body : Launch -> unit) : unit =
+        for place in
+            [
+                Path.Combine (Path.GetDirectoryName RealRuntime.muxerPath, "store")
+                "/opt/coreservicing"
+            ] do
+            if Path.Exists place then
+                Assert.Inconclusive $"%s{place} exists, so the App refuses every launch on this machine."
+
         let root = Directory.CreateTempSubdirectory "pawprint-host-assemblies-"
 
         try
@@ -315,6 +323,62 @@ module TestHostAssemblies =
                         |> Map.forall (fun _ path -> Path.GetDirectoryName path = directory)
                         |> shouldEqual true
                 )
+
+    [<Test>]
+    let ``A self-contained application whose CoreLib is not an assembly is refused`` () : unit =
+        withLaunch
+            ""
+            (fun launch ->
+                let coreLib =
+                    Path.Combine (Path.GetDirectoryName launch.Application, "System.Private.CoreLib.dll")
+
+                File.WriteAllText (coreLib, "not an assembly")
+
+                File.WriteAllText (
+                    RuntimeConfig.pathForAssembly launch.Application,
+                    """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}"""
+                )
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual coreLib
+                | other -> failwith $"expected Unreadable, got %A{other}"
+            )
+
+    /// The `deps.json` puts CoreLib and the CoreCLR library, which agree with each other, somewhere
+    /// other than the runtime whose platform and version decided how to read it.
+    [<Test>]
+    let ``A CoreLib other than the runtime's own is refused`` () : unit =
+        let pack =
+            FrameworkUnderTest.requireFrameworkPackDirectory WoofWare.PosixKernel.SimulatedUnixFlavour.Linux
+
+        withLaunch
+            ""
+            (fun launch ->
+                let directory = Path.GetDirectoryName launch.Application
+                let elsewhere = Path.Combine (directory, "sub")
+                Directory.CreateDirectory elsewhere |> ignore<DirectoryInfo>
+                let coreLib = "System.Private.CoreLib.dll"
+
+                for target in [ directory ; elsewhere ] do
+                    File.Copy (Path.Combine (pack, coreLib), Path.Combine (target, coreLib))
+                    File.WriteAllBytes (Path.Combine (target, "libcoreclr.so"), [| 0uy |])
+
+                File.WriteAllText (
+                    RuntimeConfig.pathForAssembly launch.Application,
+                    """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}"""
+                )
+
+                File.WriteAllText (
+                    Path.ChangeExtension (launch.Application, ".deps.json"),
+                    """{"runtimeTarget":{"name":"T/r","signature":""},"targets":{"T/r":{"GUEST/1.0.0":{"runtime":{"GUEST.dll":{},"System.Private.CoreLib.dll":{"localPath":"sub/System.Private.CoreLib.dll"}},"native":{"libcoreclr.so":{"localPath":"sub/libcoreclr.so"}}}}},"libraries":{"GUEST/1.0.0":{"type":"project","serviceable":false,"sha512":""}}}"""
+                        .Replace ("GUEST", guestName)
+                )
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.CoreClrMismatch reason) ->
+                    reason |> shouldContainText "not the runtime's own"
+                | other -> failwith $"expected CoreClrMismatch, got %A{other}"
+            )
 
     /// CoreCLR loads the CoreLib beside the file its library's links lead to.
     [<Test>]
