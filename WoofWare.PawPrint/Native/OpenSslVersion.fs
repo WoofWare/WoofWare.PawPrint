@@ -66,6 +66,16 @@ module OpenSslVersion =
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 -> true
 
+    /// Whether signing with an elliptic curve key reports an error for a buffer that is too short, rather than
+    /// only failing.
+    let reportsShortSignatureBuffer (version : OpenSslVersion) : bool =
+        match version with
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22 -> false
+        | OpenSslVersion.V1_1_1w
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 -> true
+
     /// Whether `EVP_PKEY2PKCS8` makes something of an RSA key that has no private half, rather than fail.
     let writesPkcs8WithoutPrivateKey (version : OpenSslVersion) : bool =
         match version with

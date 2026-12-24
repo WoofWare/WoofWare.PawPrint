@@ -795,6 +795,34 @@ module NativeCryptoNative =
 
             NativeSystemNative.readBytesThrough ctx operation storage count state
 
+    /// The first bytes at the argument `arg`, as many as `most` if `count` is above that. This is for a buffer of
+    /// `count` bytes that the C reads only the start of, and it refuses one whose storage ends before `count`.
+    let private prefixArgument
+        (ctx : NativeCallContext)
+        (operation : string)
+        (argName : string)
+        (arg : CliType)
+        (countName : string)
+        (count : int)
+        (most : int)
+        (state : IlMachineState)
+        : ImmutableArray<byte>
+        =
+        if count > most then
+            let storage =
+                NativeSystemNative.bufferPointerArgument operation argName arg
+                |> NativeSystemNative.requireUnscreenedStorage operation argName
+
+            NativeSystemNative.requireBufferRoom
+                ctx
+                operation
+                NativeSystemNative.BufferTransfer.OutOf
+                storage
+                count
+                state
+
+        bytesArgument ctx operation argName arg countName (min count most) state
+
     /// The C string at the argument `arg`.
     let private stringArgument
         (ctx : NativeCallContext)
@@ -3916,6 +3944,21 @@ module NativeCryptoNative =
             giveOutEcPkey ctx operation 2 key state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint*, byte*, int*)"
 
+    /// The elliptic curve key of an `EVP_PKEY*` argument, for an entry point that CoreLib calls only with one.
+    let private ecPkeyArgument
+        (operation : string)
+        (argName : string)
+        (arg : CliType)
+        (state : IlMachineState)
+        : EcKey
+        =
+        match pkeyContent operation argName arg state with
+        | EvpPkeyContent.Ec handle -> (OpenSslObjectTable.get operation handle state.EcKeys).Key
+        | EvpPkeyContent.Empty -> refuseEmptyPkey operation argName
+        | EvpPkeyContent.Rsa _ ->
+            failwith
+                $"%s{operation}: %s{argName} is an RSA key. CoreLib calls this only for an elliptic curve key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
     let private evpPKeyGetEcKeyParameters (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -3935,21 +3978,15 @@ module NativeCryptoNative =
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "CryptoNative_EvpPKeyGetEcKeyParameters"
 
-            match pkeyContent operation "pkey" instruction.Arguments.[0] state with
-            | EvpPkeyContent.Ec handle ->
-                let key = (OpenSslObjectTable.get operation handle state.EcKeys).Key
+            let key = ecPkeyArgument operation "pkey" instruction.Arguments.[0] state
 
-                let privateNumber =
-                    if OpenSslVersion.hasProviders state.Kernel.OpenSslVersion then
-                        PrivateNumberOutput.CopyBeforePoint
-                    else
-                        PrivateNumberOutput.CopyAfterPoint
+            let privateNumber =
+                if OpenSslVersion.hasProviders state.Kernel.OpenSslVersion then
+                    PrivateNumberOutput.CopyBeforePoint
+                else
+                    PrivateNumberOutput.CopyAfterPoint
 
-                giveOutEcNumbers ctx operation key privateNumber state
-            | EvpPkeyContent.Empty -> refuseEmptyPkey operation "pkey"
-            | EvpPkeyContent.Rsa _ ->
-                failwith
-                    $"%s{operation}: pkey is an RSA key. CoreLib calls this only for an elliptic curve key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+            giveOutEcNumbers ctx operation key privateNumber state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, nint*, int*, nint*, int*, nint*, int*)"
 
     /// The curve of an `EVP_PKEY*` argument, or `None` for a null one or one that has some other key or none.
@@ -4012,6 +4049,195 @@ module NativeCryptoNative =
                 let struct (_, _, nid) = namesOfCurve curve
                 state |> writeInt32 ctx operation destination nid |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, int*)"
+
+    /// The curve of an elliptic curve key that has numbers, its public point `(x, y)`, and its private number if it
+    /// has one.
+    type private EcPkeyNumbers =
+        {
+            Curve : EcCurve
+            X : System.Numerics.BigInteger
+            Y : System.Numerics.BigInteger
+            D : System.Numerics.BigInteger option
+        }
+
+    /// As `ecPkeyArgument`, for an entry point that needs the key to have numbers.
+    let private ecPkeyNumbersArgument
+        (operation : string)
+        (argName : string)
+        (arg : CliType)
+        (state : IlMachineState)
+        : EcPkeyNumbers
+        =
+        let key = ecPkeyArgument operation argName arg state
+
+        let x, y, d =
+            match key.Numbers with
+            | EcKeyNumbers.Public (x, y) -> x, y, None
+            | EcKeyNumbers.Private (x, y, d) -> x, y, Some d
+            | EcKeyNumbers.NotSet ->
+                failwith
+                    $"%s{operation}: %s{argName} has a curve and no numbers. ImportParameters makes such a key from an ECParameters whose D has no bytes and whose Q has no coordinates, and PawPrint does not model what OpenSSL does with it. Give the key a private number or a public point."
+
+        {
+            Curve = key.Curve
+            X = x
+            Y = y
+            D = d
+        }
+
+    /// What `CryptoNative_EcDsaSignHash` and `CryptoNative_EcDsaVerifyHash` are given alike.
+    type private EcdsaCall =
+        {
+            Key : EcPkeyNumbers
+            /// Reads as much of the hash as counts.
+            Hash : unit -> ImmutableArray<byte>
+        }
+
+    /// The arguments of `int32_t operation(EVP_PKEY* pkey, void* extraHandle, const uint8_t* hash, int32_t
+    /// hashLen, <pointer>, <length>)`, less the last two. `None` if the call is declared otherwise.
+    let private tryEcdsaCall (operation : string) (ctx : NativeCallContext) : EcdsaCall option =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let args = instruction.Arguments
+            requireNoExtraHandle operation args.[1]
+
+            for index, name in [ 3, "hashLen" ; 5, "the last argument" ] do
+                let length = NativeCall.int32Argument operation args.[index]
+
+                if length < 0 then
+                    failwith
+                        $"%s{operation}: %s{name} is %d{length}, which is negative. CoreLib passes a span's length, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+            let key = ecPkeyNumbersArgument operation "pkey" args.[0] state
+
+            {
+                Key = key
+                Hash =
+                    fun () ->
+                        let hashLength = NativeCall.int32Argument operation args.[3]
+                        let most = EcdsaSignature.hashLength key.Curve
+                        prefixArgument ctx operation "hash" args.[2] "hashLen" hashLength most state
+            }
+            |> Some
+        | _ -> None
+
+    let private ecDsaSignHash (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let operation = "CryptoNative_EcDsaSignHash"
+
+        match tryEcdsaCall operation ctx with
+        | None -> NativeCall.refuseDeclaration ctx "int (nint, nint, byte*, int, byte*, int)"
+        | Some call ->
+
+        // The last two are `uint8_t* destination, int32_t destinationLen`. It answers the signature's length, or
+        // -1. The C empties the error queue first.
+        let args = ctx.Instruction.Arguments
+        let state = emptiedErrorQueue ctx state
+        let maxLength = EcdsaSignature.maxLength call.Key.Curve
+
+        match NativeSystemNative.bufferPointerArgument operation "destination" args.[4] with
+        // OpenSSL then only says how much room a signature may need, whatever else there is.
+        | BufferPointer.RawAddress 0UL -> pushInt32 maxLength ctx state
+        | destination ->
+
+        let fail (failure : EcdsaSigningFailure) : NativeHandlerResult =
+            state |> failedWith (OpenSslError.EcdsaSigning failure) ctx |> pushInt32 -1 ctx
+
+        // In OpenSSL's order.
+        if NativeCall.int32Argument operation args.[5] < maxLength then
+            if OpenSslVersion.reportsShortSignatureBuffer state.Kernel.OpenSslVersion then
+                fail EcdsaSigningFailure.BufferTooSmall
+            else
+                pushInt32 -1 ctx state
+        else
+
+        match call.Key.D with
+        | None -> fail EcdsaSigningFailure.NoPrivateKey
+        | Some d ->
+
+        let hash = call.Hash ()
+
+        let rec sign (kernel : EmulatedKernel) : EcdsaSignature * EmulatedKernel =
+            let random, kernel =
+                LinuxGetRandom.fill operation ctx.Thread EcdsaSignature.nonceRandomLength 0u kernel
+
+            let signature =
+                EcdsaSignature.tryNonce call.Key.Curve d hash random
+                |> Option.bind (fun nonce ->
+                    match EcCurve.multiply call.Key.Curve nonce (EcCurve.generator call.Key.Curve) with
+                    | EcPoint.Affine (x, _) -> EcdsaSignature.trySign call.Key.Curve d nonce x hash
+                    | EcPoint.Infinity -> failwith "logic error: a nonce is above 0 and below the curve's order"
+                )
+
+            match signature with
+            | Some signature -> signature, kernel
+            | None -> sign kernel
+
+        let signature, kernel = sign state.Kernel
+        let state = state.MapKernel (fun _ -> kernel)
+        let signature = EcdsaSignature.toDer signature
+
+        state
+        |> NativeSystemNative.writeBytesThrough
+            ctx
+            operation
+            (NativeSystemNative.requireUnscreenedStorage operation "destination" destination)
+            (ImmutableArray.CreateRange signature)
+        |> pushInt32 signature.Length ctx
+
+    let private ecDsaVerifyHash (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let operation = "CryptoNative_EcDsaVerifyHash"
+
+        match tryEcdsaCall operation ctx with
+        | None -> NativeCall.refuseDeclaration ctx "int (nint, nint, byte*, int, byte*, int)"
+        | Some call ->
+
+        // The last two are `const uint8_t* signature, int32_t signatureLen`. It answers 1, or 0 for whatever is
+        // not a signature of the hash. What the error queue then holds depends on what was wrong, and CoreLib does
+        // not look, so that is left as not modelled.
+        let args = ctx.Instruction.Arguments
+
+        let maxLength = EcdsaSignature.maxLength call.Key.Curve
+
+        // Of what is not DER, OpenSSL reads less than there is said to be, by rules that differ between versions.
+        // That shows only if there is less than there is said to be, which is refused.
+        let bytes =
+            prefixArgument
+                ctx
+                operation
+                "signature"
+                args.[4]
+                "signatureLen"
+                (NativeCall.int32Argument operation args.[5])
+                (maxLength + 1)
+                state
+
+        let signature =
+            // One that is longer cannot be a good one.
+            if bytes.Length > maxLength then
+                None
+            else
+                EcdsaSignature.ofDer (Seq.toArray bytes)
+
+        match signature with
+        // The hash is not read unless the signature could be one.
+        | Some signature when
+            EcdsaSignature.isInRange call.Key.Curve signature
+            && EcdsaSignature.verify call.Key.Curve call.Key.X call.Key.Y (call.Hash ()) signature
+            ->
+            state |> emptiedErrorQueue ctx |> pushInt32 1 ctx
+        | _ -> pushInt32 0 ctx state
 
     let private objNid2Obj (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -4453,6 +4679,10 @@ module NativeCryptoNative =
             rsaEncrypt
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_RsaDecrypt"),
             rsaDecrypt
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EcDsaSignHash"),
+            ecDsaSignHash
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EcDsaVerifyHash"),
+            ecDsaVerifyHash
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
             getRandomBytes
         ]
