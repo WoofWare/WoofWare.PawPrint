@@ -67,15 +67,15 @@ module internal HostAssemblies =
             $"the application's runtime is not laid out as PawPrint expects: %s{reason}"
 
     /// `read ()`, which reads the file or directory `path`, or the refusal that says why it could not.
+    ///
+    /// Any exception is taken for such a refusal: the filesystem, the metadata reader and
+    /// `Assembly.readFile` each refuse what they cannot read in ways of their own, and the last
+    /// throws no particular type.
     let private reading (path : string) (read : unit -> 'a) : Result<'a, HostAssembliesError> =
         try
             Ok (read ())
-        with
-        | :? IOException
-        | :? UnauthorizedAccessException
-        // The next two are what the metadata reader throws for a file that is not an assembly.
-        | :? BadImageFormatException
-        | :? InvalidOperationException as e -> Error (HostAssembliesError.Unreadable (path, e.Message))
+        with e ->
+            Error (HostAssembliesError.Unreadable (path, e.Message))
 
     /// The contents of the file `path`, or `None` if nothing is there.
     let private readIfExists (path : string) : Result<byte[] option, HostAssembliesError> =
@@ -127,37 +127,41 @@ module internal HostAssemblies =
         (application : string)
         : Result<ResolvedFramework list, HostAssembliesError>
         =
-        try
-            let frameworks =
+        let resolved =
+            try
                 DotnetRuntime.ResolveFrameworksForDll (application, Option.toObj muxer)
                 |> List.ofSeq
+                |> Ok
+            with
+            // What `ResolveFrameworksForDll` documents.
+            | :? ArgumentException
+            | :? FileNotFoundException
+            | :? DirectoryNotFoundException
+            | :? InvalidDataException
+            | :? NotSupportedException as e -> Error (HostAssembliesError.FrameworksUnresolved e.Message)
 
-            // The locator resolves nothing both for a self-contained application and for one whose
-            // `frameworks` is an empty array, which the host launches as framework-dependent.
-            let configs =
+        // The locator resolves nothing both for a self-contained application and for one whose
+        // `frameworks` is an empty array, which the host launches as framework-dependent.
+        let rec checkSelfContained (configs : string list) : Result<ResolvedFramework list, HostAssembliesError> =
+            match configs with
+            | [] -> Ok []
+            | config :: rest ->
+                match readIfExists config with
+                | Error e -> Error e
+                | Ok (Some contents) when mayName "frameworks" contents ->
+                    Error (
+                        HostAssembliesError.FrameworksUnresolved $"%s{config} has a list of frameworks which names none"
+                    )
+                | Ok _ -> checkSelfContained rest
+
+        match resolved with
+        | Ok [] ->
+            checkSelfContained
                 [
                     RuntimeConfig.pathForAssembly application
                     RuntimeConfig.devPathForAssembly application
                 ]
-
-            if
-                frameworks.IsEmpty
-                && configs
-                   |> List.exists (fun path -> File.Exists path && mayName "frameworks" (File.ReadAllBytes path))
-            then
-                Error (
-                    HostAssembliesError.FrameworksUnresolved
-                        "its runtimeconfig has a list of frameworks which names none"
-                )
-            else
-                Ok frameworks
-        with
-        // What `ResolveFrameworksForDll` documents.
-        | :? ArgumentException
-        | :? FileNotFoundException
-        | :? DirectoryNotFoundException
-        | :? InvalidDataException
-        | :? NotSupportedException as e -> Error (HostAssembliesError.FrameworksUnresolved e.Message)
+        | resolved -> resolved
 
     /// The portable runtime identifier of a host built with `native`, and the platform which names
     /// its CoreCLR library.

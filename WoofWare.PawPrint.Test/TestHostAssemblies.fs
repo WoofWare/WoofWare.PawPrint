@@ -271,6 +271,31 @@ module TestHostAssemblies =
             )
 
     [<Test>]
+    let ``A runtimeconfig that cannot be read is refused`` () : unit =
+        withLaunch
+            ""
+            (fun launch ->
+                File.WriteAllText (RuntimeConfig.pathForAssembly launch.Application, """{"runtimeOptions":{}}""")
+                let dev = RuntimeConfig.devPathForAssembly launch.Application
+                File.WriteAllText (dev, """{"runtimeOptions":{}}""")
+                File.SetUnixFileMode (dev, UnixFileMode.None)
+
+                let readable =
+                    try
+                        File.ReadAllBytes dev |> ignore<byte[]>
+                        true
+                    with :? UnauthorizedAccessException ->
+                        false
+
+                if readable then
+                    Assert.Ignore "permissions are not enforced for this user"
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual dev
+                | other -> failwith $"expected Unreadable, got %A{other}"
+            )
+
+    [<Test>]
     let ``A self-contained application without its runtime is refused`` () : unit =
         withLaunch
             ""
@@ -324,8 +349,8 @@ module TestHostAssemblies =
                         |> shouldEqual true
                 )
 
-    /// Text, an empty file, and an image that holds no metadata, each of which the metadata reader
-    /// refuses in its own way.
+    /// Text, an empty file, an image that holds no metadata, and one whose entry point is native code,
+    /// each of which is refused by a different exception as it is read.
     [<Test>]
     let ``A self-contained application whose CoreLib is not an assembly is refused`` () : unit =
         let withoutMetadata =
@@ -354,7 +379,26 @@ module TestHostAssemblies =
             Array.fill image (directories + 14 * 8) 8 0uy
             image
 
-        for contents in [ Encoding.UTF8.GetBytes "not an assembly" ; [||] ; withoutMetadata ] do
+        let withNativeEntryPoint =
+            let image = Array.copy (guestImage.Force ())
+
+            use reader =
+                new Reflection.PortableExecutable.PEReader (new MemoryStream (Array.copy image))
+
+            // `Flags` is the fifth field of the CLI header, after 16 bytes (ECMA-335 II.25.3.3).
+            let flags = reader.PEHeaders.CorHeaderStartOffset + 16
+
+            image.[flags] <- image.[flags] ||| byte Reflection.PortableExecutable.CorFlags.NativeEntryPoint
+
+            image
+
+        for contents in
+            [
+                Encoding.UTF8.GetBytes "not an assembly"
+                [||]
+                withoutMetadata
+                withNativeEntryPoint
+            ] do
             withLaunch
                 ""
                 (fun launch ->
@@ -392,28 +436,21 @@ module TestHostAssemblies =
                 | other -> failwith $"expected Unreadable, got %A{other}"
             )
 
-    /// The byte 0xFF is in no UTF-8 name. macOS refuses to make such a file.
+    /// .NET puts U+FFFD for each byte of a file's name that is not UTF-8, and cannot open what that
+    /// spells. It cannot make such a file either, so this one has U+FFFD in its name, which looks the
+    /// same from here.
     [<Test>]
-    let ``An assembly whose name is not UTF-8 is refused`` () : unit =
-        if not (OperatingSystem.IsLinux ()) then
-            Assert.Ignore "only Linux's filesystems hold a name that is not UTF-8"
-
+    let ``An assembly whose name may not be UTF-8 is refused`` () : unit =
         withLaunch
             ""
             (fun launch ->
-                let directory = Path.GetDirectoryName launch.Application
-                let shell = Diagnostics.ProcessStartInfo "/bin/sh"
-                shell.WorkingDirectory <- directory
+                let misspelt =
+                    Path.Combine (Path.GetDirectoryName launch.Application, "X\uFFFD.dll")
 
-                for argument in [ "-c" ; "printf x > \"$(printf 'X\\377.dll')\"" ] do
-                    shell.ArgumentList.Add argument
-
-                use proc = Diagnostics.Process.Start shell
-                proc.WaitForExit ()
-                proc.ExitCode |> shouldEqual 0
+                File.WriteAllBytes (misspelt, [| 0uy |])
 
                 match resolve [] launch with
-                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldContainText "X\uFFFD.dll"
+                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual misspelt
                 | other -> failwith $"expected Unreadable, got %A{other}"
             )
 
