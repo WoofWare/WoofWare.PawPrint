@@ -6335,17 +6335,18 @@ module NativeSystemNative =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
 
-    let private read (ctx : NativeCallContext) : NativeHandlerResult =
+    /// `Common_Read` (pal_io_common.h), of the descriptor, buffer and size that are `ctx`'s first
+    /// three arguments: a `read(2)` made again whenever a signal interrupts it. What the shim
+    /// function does with a failure is `failed`'s to say, given the state with errno stored.
+    let private commonRead
+        (ctx : NativeCallContext)
+        (operation : string)
+        (failed : UnixError -> IlMachineState -> NativeHandlerResult)
+        : NativeHandlerResult
+        =
         let state = ctx.State
         let instruction = ctx.Instruction
-        let signature = instruction.ExecutingMethod.Signature
 
-        match signature.ParameterTypes, signature.ReturnType with
-        // `int32_t SystemNative_Read(intptr_t fd, void* buffer, int32_t
-        // bufferSize)` (pal_io.c:1178) forwards to `Common_Read`
-        // (pal_io_common.h:36), which rejects a negative size itself and then
-        // calls `read(2)` with an EINTR retry.
-        //
         // The counts, the short read at EOF, EBADF, EISDIR, EFAULT and the
         // untouched buffer when nothing transfers were measured identically on
         // Linux and macOS. The one place the platforms part company is *when*
@@ -6370,141 +6371,152 @@ module NativeSystemNative =
         // This handler follows that factoring rather than deciding readability
         // and the file operation together, so that the screen appears exactly
         // once.
-        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
-            ConcretePointer _
-            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
-            let operation = "SystemNative_Read"
-            let fd = fdArgument operation instruction.Arguments.[0]
-            let bufferSize = NativeCall.int32Argument operation instruction.Arguments.[2]
+        let fd = fdArgument operation instruction.Arguments.[0]
+        let bufferSize = NativeCall.int32Argument operation instruction.Arguments.[2]
 
-            // The library says what it measured; PawPrint says which argument
-            // carried a buffer it cannot represent, and which managed caller
-            // could have reached the call, which is a fact about CoreLib.
-            let refusing (buffer : BufferPointer) (e : exn) : 'a =
-                let reachability =
-                    match UnixSystem.descriptorTarget state.Kernel.ProcessId fd state.Kernel.System with
-                    | Some (OpenFileTarget.Socket _) ->
-                        "Nothing in the BCL reaches this: CoreLib reads a socket through `SystemNative_Receive`, `SafeSocketHandle` not being a `SafeFileHandle`, so this is a hand-rolled P/Invoke."
-                    | Some (OpenFileTarget.Directory _) ->
-                        "CoreLib never reads a directory through `SystemNative_Read` (it enumerates with `SystemNative_OpenDir` and `SystemNative_ReadDir`, whose descriptor it never sees), so this is a hand-rolled P/Invoke reading a directory it has partly enumerated. Rewind it with `lseek(fd, 0, SEEK_SET)`, or read before enumerating."
-                    | Some (OpenFileTarget.File _)
-                    | Some (OpenFileTarget.CharacterDevice _)
-                    | Some (OpenFileTarget.Pipe _)
-                    | Some (OpenFileTarget.Fifo _)
-                    | Some (OpenFileTarget.Epoll _)
-                    | Some (OpenFileTarget.Kqueue _)
-                    | Some (OpenFileTarget.Inotify _)
-                    | None -> ""
+        // The library says what it measured; PawPrint says which argument
+        // carried a buffer it cannot represent, and which managed caller
+        // could have reached the call, which is a fact about CoreLib.
+        let refusing (buffer : BufferPointer) (e : exn) : 'a =
+            let reachability =
+                match UnixSystem.descriptorTarget state.Kernel.ProcessId fd state.Kernel.System with
+                | Some (OpenFileTarget.Socket _) ->
+                    "Nothing in the BCL reaches this: CoreLib reads a socket through `SystemNative_Receive`, `SafeSocketHandle` not being a `SafeFileHandle`, so this is a hand-rolled P/Invoke."
+                | Some (OpenFileTarget.Directory _) ->
+                    "CoreLib never reads a directory through `SystemNative_Read` (it enumerates with `SystemNative_OpenDir` and `SystemNative_ReadDir`, whose descriptor it never sees), so this is a hand-rolled P/Invoke reading a directory it has partly enumerated. Rewind it with `lseek(fd, 0, SEEK_SET)`, or read before enumerating."
+                | Some (OpenFileTarget.File _)
+                | Some (OpenFileTarget.CharacterDevice _)
+                | Some (OpenFileTarget.Pipe _)
+                | Some (OpenFileTarget.Fifo _)
+                | Some (OpenFileTarget.Epoll _)
+                | Some (OpenFileTarget.Kqueue _)
+                | Some (OpenFileTarget.Inotify _)
+                | None -> ""
 
-                KernelRefusal.failAdvising
-                    $"%s{operation}: fd %d{fd}"
-                    (KernelRefusal.advising [ BufferPointer.unmodelledHint buffer ; reachability ])
-                    e
+            KernelRefusal.failAdvising
+                $"%s{operation}: fd %d{fd}"
+                (KernelRefusal.advising [ BufferPointer.unmodelledHint buffer ; reachability ])
+                e
 
-            // Answer the call from the library's outcome, which a first entry
-            // and a re-entry after a sleep reach alike.
-            let settle
-                (buffer : BufferPointer)
-                (outcome : ReadOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-                : NativeHandlerResult
-                =
-                match outcome with
-                | ReadOutcome.WouldBlock _, system ->
-                    // Park re-entrantly, as `SystemNative_Accept` does: the frame
-                    // stays and the caller's program counter still names the call,
-                    // so a wake re-enters this handler, which finishes the read from
-                    // the task's park and writes the bytes through the caller's own
-                    // pointer. Nothing is written before the kernel returns.
-                    state.MapKernel (EmulatedKernel.withUnix system)
-                    |> Scheduler.parkInSyscall ctx.Thread
-                    |> NativeHandlerResult.blockedRetainingFrame
-                // A signal ended the sleep. `Common_Read` calls `read` again after
-                // EINTR, and a restart calls again with no EINTR.
-                | ReadOutcome.Interrupted, system -> callAgainAfterSignal ctx operation None system state
-                | ReadOutcome.Answered (ReadFailed error), system ->
-                    withErrno ctx error system state
-                    |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
-                    |> NativeHandlerResult.completed
-                | ReadOutcome.Answered (Moved bytes), system ->
+        // Answer the call from the library's outcome, which a first entry
+        // and a re-entry after a sleep reach alike.
+        let settle
+            (buffer : BufferPointer)
+            (outcome : ReadOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            : NativeHandlerResult
+            =
+            match outcome with
+            | ReadOutcome.WouldBlock _, system ->
+                // Park re-entrantly, as `SystemNative_Accept` does: the frame
+                // stays and the caller's program counter still names the call,
+                // so a wake re-enters this handler, which finishes the read from
+                // the task's park and writes the bytes through the caller's own
+                // pointer. Nothing is written before the kernel returns.
+                state.MapKernel (EmulatedKernel.withUnix system)
+                |> Scheduler.parkInSyscall ctx.Thread
+                |> NativeHandlerResult.blockedRetainingFrame
+            // A signal ended the sleep. `Common_Read` calls `read` again after
+            // EINTR, and a restart calls again with no EINTR.
+            | ReadOutcome.Interrupted, system -> callAgainAfterSignal ctx operation None system state
+            | ReadOutcome.Answered (ReadFailed error), system -> withErrno ctx error system state |> failed error
+            | ReadOutcome.Answered (Moved bytes), system ->
 
-                // Empty means the read moved nothing *and did not touch the buffer*,
-                // so the pointer must not be resolved: `read(f, NULL, 5)` at
-                // end-of-file is 0 rather than EFAULT, and resolving it here would
-                // turn that answer into a crash for a symbolic address.
-                let state =
-                    if bytes.IsEmpty then
-                        withAnswered system state
-                    else
-
-                    let destination =
-                        match BufferPointer.dereferenceable buffer with
-                        | Some destination -> destination
-                        | None ->
-                            failwith
-                                $"%s{operation}: fd %d{fd}: the kernel produced %d{bytes.Length} bytes for a buffer that names no storage. Every such buffer is answered or refused before the transfer (this is an interpreter bug)."
-
+            // Empty means the read moved nothing *and did not touch the buffer*,
+            // so the pointer must not be resolved: `read(f, NULL, 5)` at
+            // end-of-file is 0 rather than EFAULT, and resolving it here would
+            // turn that answer into a crash for a symbolic address.
+            let state =
+                if bytes.IsEmpty then
                     withAnswered system state
-                    |> writeCopiedOutThrough ctx operation destination bytes
+                else
 
-                state
-                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim bytes.Length)) ctx.Thread
-                |> NativeHandlerResult.completed
+                let destination =
+                    match BufferPointer.dereferenceable buffer with
+                    | Some destination -> destination
+                    | None ->
+                        failwith
+                            $"%s{operation}: fd %d{fd}: the kernel produced %d{bytes.Length} bytes for a buffer that names no storage. Every such buffer is answered or refused before the transfer (this is an interpreter bug)."
 
-            // A re-entry is told apart from a first entry by the record, as for
-            // `SystemNative_Accept`: the kernel finishes the read from the park,
-            // into the buffer the call was made with.
-            match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
-            | Some (ParkedSyscall.PipeRead _)
-            | Some (ParkedSyscall.ConnectionRead _)
-            | Some (ParkedSyscall.InotifyRead _) ->
-                let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
+                withAnswered system state
+                |> writeCopiedOutThrough ctx operation destination bytes
 
-                let outcome =
-                    try
-                        UnixReadWrite.finishRead (state.Kernel.Caller ctx.Thread) state.Kernel.System
-                    with :? UnmodelledException as e ->
-                        refusing buffer e
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim bytes.Length)) ctx.Thread
+            |> NativeHandlerResult.completed
 
-                settle buffer outcome
-            | Some other ->
-                // Unreachable: a task parked in another syscall is not running
-                // IL. Refused rather than treated as a first entry, which would
-                // park over the stale record and destroy the evidence.
-                failwith
-                    $"%s{operation}: thread %O{ctx.Thread} entered a read while its task is parked in %A{other}. A task blocks in one syscall at a time, so that call's completion failed to clear its record (this is an interpreter bug)."
-            | None ->
-
-            // `Common_Read`'s own guard, and hence *ahead of the descriptor*:
-            // the C returns before `ToFileDescriptor` is ever evaluated, so
-            // `Read(badfd, buf, -1)` is EINVAL rather than EBADF. That ordering
-            // is a fact about the shim rather than about any kernel, which is
-            // why it is answered here: `UnixReadWrite.read` takes the kernel's
-            // `size_t`, which no negative size ever becomes.
-            //
-            // EINVAL, not ERANGE: `Common_Write` answers ERANGE for the same
-            // mistake, and the asymmetry is upstream's rather than a typo here
-            // (pal_io_common.h:41-45 against :59-63).
-            if bufferSize < 0 then
-                withErrno ctx UnixError.EINVAL state.Kernel.System state
-                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
-                |> NativeHandlerResult.completed
-            else
-
+        // A re-entry is told apart from a first entry by the record, as for
+        // `SystemNative_Accept`: the kernel finishes the read from the park,
+        // into the buffer the call was made with.
+        match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
+        | Some (ParkedSyscall.PipeRead _)
+        | Some (ParkedSyscall.ConnectionRead _)
+        | Some (ParkedSyscall.InotifyRead _)
+        | Some (ParkedSyscall.DatagramReceive _) ->
             let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
 
             let outcome =
                 try
-                    UnixReadWrite.read
-                        (state.Kernel.Caller ctx.Thread)
-                        fd
-                        (BufferPointer.toUserBuffer buffer)
-                        (uint64 bufferSize)
-                        state.Kernel.System
+                    UnixReadWrite.finishRead (state.Kernel.Caller ctx.Thread) state.Kernel.System
                 with :? UnmodelledException as e ->
                     refusing buffer e
 
             settle buffer outcome
+        | Some other ->
+            // Unreachable: a task parked in another syscall is not running
+            // IL. Refused rather than treated as a first entry, which would
+            // park over the stale record and destroy the evidence.
+            failwith
+                $"%s{operation}: thread %O{ctx.Thread} entered a read while its task is parked in %A{other}. A task blocks in one syscall at a time, so that call's completion failed to clear its record (this is an interpreter bug)."
+        | None ->
+
+        // `Common_Read`'s own guard, and hence *ahead of the descriptor*:
+        // the C returns before `ToFileDescriptor` is ever evaluated, so
+        // `Read(badfd, buf, -1)` is EINVAL rather than EBADF. That ordering
+        // is a fact about the shim rather than about any kernel, which is
+        // why it is answered here: `UnixReadWrite.read` takes the kernel's
+        // `size_t`, which no negative size ever becomes.
+        //
+        // EINVAL, not ERANGE: `Common_Write` answers ERANGE for the same
+        // mistake, and the asymmetry is upstream's rather than a typo here
+        // (pal_io_common.h:41-45 against :59-63).
+        if bufferSize < 0 then
+            withErrno ctx UnixError.EINVAL state.Kernel.System state
+            |> failed UnixError.EINVAL
+        else
+
+        let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
+
+        let outcome =
+            try
+                UnixReadWrite.read
+                    (state.Kernel.Caller ctx.Thread)
+                    fd
+                    (BufferPointer.toUserBuffer buffer)
+                    (uint64 bufferSize)
+                    state.Kernel.System
+            with :? UnmodelledException as e ->
+                refusing buffer e
+
+        settle buffer outcome
+
+    let private read (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_Read(intptr_t fd, void* buffer, int32_t bufferSize)` (pal_io.c).
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            commonRead
+                ctx
+                "SystemNative_Read"
+                (fun _ state ->
+                    state
+                    |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+                    |> NativeHandlerResult.completed
+                )
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
 
     let private lSeek (ctx : NativeCallContext) : NativeHandlerResult =
@@ -11217,286 +11229,451 @@ module NativeSystemNative =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
-    let private write (ctx : NativeCallContext) : NativeHandlerResult =
+    /// `Common_Write` (pal_io_common.h), of the descriptor, buffer and size that are `ctx`'s first
+    /// three arguments: a `write(2)` made again whenever a signal interrupts it. What the shim
+    /// function does with a failure is `failed`'s to say, given the state with errno stored.
+    let private commonWrite
+        (ctx : NativeCallContext)
+        (operation : string)
+        (failed : UnixError -> IlMachineState -> NativeHandlerResult)
+        : NativeHandlerResult
+        =
         let state = ctx.State
         let instruction = ctx.Instruction
-        let signature = instruction.ExecutingMethod.Signature
 
-        match signature.ParameterTypes, signature.ReturnType with
-        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
-            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
-            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
-            // `int32_t SystemNative_Write(intptr_t fd, const void* buffer, int32_t bufferSize)`
-            // delegates to `Common_Write` in `pal_io_common.h`. The C path:
-            //   * negative `bufferSize`            -> errno = ERANGE, return -1
-            //   * otherwise call real `write(2)`   -> may return short, may EINTR (retried)
-            // A blocking write into a pipe, or to a connected stream socket,
-            // with no room for the rest of it sleeps, and the kernel finishes
-            // it on a later re-entry; a signal can end that sleep with EINTR,
-            // which the C retries, or with the count already written. A
-            // socket with no peer answers its own errno. A write into a pipe with no
-            // reader, into a Linux stream socket with no peer, or into a
-            // connection that was reset, answers EPIPE and raises SIGPIPE, which PawPrint's
-            // startup ignores, as CoreCLR's does, so the guest sees the EPIPE
-            // alone unless it has given the signal a disposition of its own.
-            let operation = "SystemNative_Write"
-            let fd = fdArgument operation instruction.Arguments.[0]
-            let bufferSize = NativeCall.int32Argument operation instruction.Arguments.[2]
+        // The C path:
+        //   * negative `bufferSize`            -> errno = ERANGE, return -1
+        //   * otherwise call real `write(2)`   -> may return short, may EINTR (retried)
+        // A blocking write into a pipe, or to a connected stream socket,
+        // with no room for the rest of it sleeps, and the kernel finishes
+        // it on a later re-entry; a signal can end that sleep with EINTR,
+        // which the C retries, or with the count already written. A
+        // socket with no peer answers its own errno. A write into a pipe with no
+        // reader, into a Linux stream socket with no peer, or into a
+        // connection that was reset, answers EPIPE and raises SIGPIPE, which PawPrint's
+        // startup ignores, as CoreCLR's does, so the guest sees the EPIPE
+        // alone unless it has given the signal a disposition of its own.
+        let fd = fdArgument operation instruction.Arguments.[0]
+        let bufferSize = NativeCall.int32Argument operation instruction.Arguments.[2]
 
-            // The library says why no answer exists; PawPrint says which managed
-            // caller could have reached it, as it can tell from what `fd` names.
-            let refusing (buffer : BufferPointer) (e : exn) : 'a =
-                let reachability =
-                    match UnixSystem.descriptorTarget state.Kernel.ProcessId fd state.Kernel.System with
-                    | Some (OpenFileTarget.Socket _) ->
-                        "Nothing in the BCL reaches this: CoreLib writes to a socket through `SystemNative_Send`, `SafeSocketHandle` not being a `SafeFileHandle`, so this is a hand-rolled P/Invoke."
-                    | Some (OpenFileTarget.File _) ->
-                        KernelRefusal.advising
-                            [
-                                "If the kernel says the file would be longer than it can represent: write less, or raise the model's file-length limit (issue #956)."
-                                darwinRowAdvice state.Kernel.UnixPlatform
-                            ]
-                    | Some (OpenFileTarget.CharacterDevice _) ->
-                        "Reachable from the BCL: a FileStream write of more than a page to /dev/urandom while a signal is pending for the writing thread."
-                    | Some _
-                    | None -> ""
-
-                KernelRefusal.failAdvising
-                    $"%s{operation}: fd %d{fd}"
-                    (KernelRefusal.advising
+        // The library says why no answer exists; PawPrint says which managed
+        // caller could have reached it, as it can tell from what `fd` names.
+        let refusing (buffer : BufferPointer) (e : exn) : 'a =
+            let reachability =
+                match UnixSystem.descriptorTarget state.Kernel.ProcessId fd state.Kernel.System with
+                | Some (OpenFileTarget.Socket _) ->
+                    "Nothing in the BCL reaches this: CoreLib writes to a socket through `SystemNative_Send`, `SafeSocketHandle` not being a `SafeFileHandle`, so this is a hand-rolled P/Invoke."
+                | Some (OpenFileTarget.File _) ->
+                    KernelRefusal.advising
                         [
-                            BufferPointer.unmodelledHint buffer
-                            reachability
-                            if ProcessId.toInt32 state.Kernel.ProcessId = 1 then
-                                "If the kernel names the init process: configure a process ID other than 1 (KernelConfig.ProcessId)."
-                            else
-                                ""
-                            "If the kernel says which task would take SIGPIPE is not modelled: PawPrint delivers a process's signals to its main thread only (SignalDispatch), so a guest that catches SIGPIPE must not block it on its main thread while another thread does not."
-                        ])
-                    e
+                            "If the kernel says the file would be longer than it can represent: write less, or raise the model's file-length limit (issue #956)."
+                            darwinRowAdvice state.Kernel.UnixPlatform
+                        ]
+                | Some (OpenFileTarget.CharacterDevice _) ->
+                    "Reachable from the BCL: a FileStream write of more than a page to /dev/urandom while a signal is pending for the writing thread."
+                | Some _
+                | None -> ""
 
-            let answered
+            KernelRefusal.failAdvising
+                $"%s{operation}: fd %d{fd}"
+                (KernelRefusal.advising
+                    [
+                        BufferPointer.unmodelledHint buffer
+                        reachability
+                        if ProcessId.toInt32 state.Kernel.ProcessId = 1 then
+                            "If the kernel names the init process: configure a process ID other than 1 (KernelConfig.ProcessId)."
+                        else
+                            ""
+                        "If the kernel says which task would take SIGPIPE is not modelled: PawPrint delivers a process's signals to its main thread only (SignalDispatch), so a guest that catches SIGPIPE must not block it on its main thread while another thread does not."
+                    ])
+                e
+
+        // A signal the write raised is delivered as `kill`'s are, through
+        // `SignalDispatch`, which delivers only to the main thread.
+        let screenRaised
+            (raised : PendingSignal<ThreadId>)
+            (after : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            : unit
+            =
+            match
+                NativeLibc.screenRaisedSignal
+                    state.Kernel.UnixPlatform
+                    (state.Kernel.Caller ctx.Thread)
+                    state.Kernel.Leader
+                    state.Kernel.PosixSignalShim
+                    state.Kernel.System
+                    raised
+                    after
+            with
+            | Some refusal ->
+                failwith
+                    $"%s{operation}: fd %d{fd}: the write raised %O{raised.Signal}, which is not modelled: %s{UnmodelledSelfSignal.describe refusal}"
+            | None -> ()
+
+        let returning (result : int) (effect : StepEffect) (state : IlMachineState) =
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim result)) ctx.Thread
+            |> NativeHandlerResult.completedWith effect
+
+        /// What `fate` leaves the guest with: the call's result and its
+        /// effect; the thread asleep, or making the call again after a
+        /// signal; or the process killed by the signal the write raised,
+        /// from which the call never returns. `delivered` is what the
+        /// write delivered out of the machine, to a pipe PawPrint drains.
+        let finish
+            (
+                fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>,
+                delivered : Delivery option
+            )
+            : NativeHandlerResult
+            =
+            // The host's own view of what the guest printed, which is
+            // PawPrint's business rather than the kernel's: the kernel
+            // answers what reached the pipes PawPrint drains, and this is
+            // what makes it appear on a console.
+            let delivering (state : IlMachineState) : StepEffect * IlMachineState =
+                match delivered with
+                | None -> StepEffect.NoEffect, state
+                | Some delivery ->
+                    let entry, kernel = EmulatedKernel.recordDelivery delivery state.Kernel
+                    StepEffect.WroteToFd (entry.Role, entry.Bytes), state.WithKernel kernel
+
+            // Only a write that returns has an effect to carry the output
+            // to the host.
+            let undelivered (outcome : string) : unit =
+                match delivered with
+                | None -> ()
+                | Some delivery ->
+                    failwith
+                        $"%s{operation}: fd %d{fd}: a write that %s{outcome} delivered %d{delivery.Bytes.Length} bytes out of the machine through %O{delivery.Endpoint}; a pipe PawPrint drains takes every byte at once (this is a bug in the kernel library)."
+
+            let returned
                 (answer : WriteAnswer)
                 (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-                (state : IlMachineState)
-                =
-                match answer with
-                | WriteAnswer.Failed error -> -1, withErrno ctx error system state
-                | WriteAnswer.Completed written ->
-                    shimTransferCount operation bufferSize written, withAnswered system state
-
-            // A signal the write raised is delivered as `kill`'s are, through
-            // `SignalDispatch`, which delivers only to the main thread.
-            let screenRaised
-                (raised : PendingSignal<ThreadId>)
-                (after : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-                : unit
-                =
-                match
-                    NativeLibc.screenRaisedSignal
-                        state.Kernel.UnixPlatform
-                        (state.Kernel.Caller ctx.Thread)
-                        state.Kernel.Leader
-                        state.Kernel.PosixSignalShim
-                        state.Kernel.System
-                        raised
-                        after
-                with
-                | Some refusal ->
-                    failwith
-                        $"%s{operation}: fd %d{fd}: the write raised %O{raised.Signal}, which is not modelled: %s{UnmodelledSelfSignal.describe refusal}"
-                | None -> ()
-
-            let returning (result : int) (effect : StepEffect) (state : IlMachineState) =
-                state
-                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim result)) ctx.Thread
-                |> NativeHandlerResult.completedWith effect
-
-            /// What `fate` leaves the guest with: the call's result and its
-            /// effect; the thread asleep, or making the call again after a
-            /// signal; or the process killed by the signal the write raised,
-            /// from which the call never returns. `delivered` is what the
-            /// write delivered out of the machine, to a pipe PawPrint drains.
-            let finish
-                (
-                    fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>,
-                    delivered : Delivery option
-                )
                 : NativeHandlerResult
                 =
-                // The host's own view of what the guest printed, which is
-                // PawPrint's business rather than the kernel's: the kernel
-                // answers what reached the pipes PawPrint drains, and this is
-                // what makes it appear on a console.
-                let delivering (state : IlMachineState) : StepEffect * IlMachineState =
-                    match delivered with
-                    | None -> StepEffect.NoEffect, state
-                    | Some delivery ->
-                        let entry, kernel = EmulatedKernel.recordDelivery delivery state.Kernel
-                        StepEffect.WroteToFd (entry.Role, entry.Bytes), state.WithKernel kernel
+                match answer with
+                | WriteAnswer.Failed error ->
+                    undelivered "failed"
+                    withErrno ctx error system state |> failed error
+                | WriteAnswer.Completed written ->
+                    let effect, state = withAnswered system state |> delivering
+                    returning (shimTransferCount operation bufferSize written) effect state
 
-                // Only a write that returns has an effect to carry the output
-                // to the host.
-                let undelivered (outcome : string) : unit =
-                    match delivered with
-                    | None -> ()
-                    | Some delivery ->
-                        failwith
-                            $"%s{operation}: fd %d{fd}: a write that %s{outcome} delivered %d{delivery.Bytes.Length} bytes out of the machine through %O{delivery.Endpoint}; a pipe PawPrint drains takes every byte at once (this is a bug in the kernel library)."
+            match fate with
+            // A signal ended the sleep with nothing written. `Common_Write`
+            // calls `write` again after EINTR, and a restart calls again
+            // with no EINTR.
+            | ProcessFate.Continues (WriteOutcome.Interrupted, system) ->
+                undelivered "a signal interrupted"
+                callAgainAfterSignal ctx operation None system state
+            | ProcessFate.Continues (WriteOutcome.WouldBlock _, system) ->
+                undelivered "sleeps"
 
-                match fate with
-                // A signal ended the sleep with nothing written. `Common_Write`
-                // calls `write` again after EINTR, and a restart calls again
-                // with no EINTR.
-                | ProcessFate.Continues (WriteOutcome.Interrupted, system) ->
-                    undelivered "a signal interrupted"
-                    callAgainAfterSignal ctx operation None system state
-                | ProcessFate.Continues (WriteOutcome.WouldBlock _, system) ->
-                    undelivered "sleeps"
+                // Park re-entrantly, as `SystemNative_Read` does: a wake
+                // re-enters this handler, which finishes the write from the
+                // task's park, reading the rest of the caller's buffer as the
+                // pipe takes it.
+                state.MapKernel (EmulatedKernel.withUnix system)
+                |> Scheduler.parkInSyscall ctx.Thread
+                |> NativeHandlerResult.blockedRetainingFrame
+            | ProcessFate.Continues (WriteOutcome.Returns answer, system) -> returned answer system
+            | ProcessFate.Continues (WriteOutcome.ReturnsRaising (answer, raised), system) ->
+                screenRaised raised system
+                returned answer system
+            | ProcessFate.ProcessEnded (ended, remaining) ->
+                undelivered "ended the process"
 
-                    // Park re-entrantly, as `SystemNative_Read` does: a wake
-                    // re-enters this handler, which finishes the write from the
-                    // task's park, reading the rest of the caller's buffer as the
-                    // pipe takes it.
-                    state.MapKernel (EmulatedKernel.withUnix system)
-                    |> Scheduler.parkInSyscall ctx.Thread
-                    |> NativeHandlerResult.blockedRetainingFrame
-                | ProcessFate.Continues (WriteOutcome.Returns answer, system) ->
-                    let result, state = answered answer system state
-                    let effect, state = delivering state
-                    returning result effect state
-                | ProcessFate.Continues (WriteOutcome.ReturnsRaising (answer, raised), system) ->
-                    screenRaised raised system
-                    let result, state = answered answer system state
-                    let effect, state = delivering state
-                    returning result effect state
-                | ProcessFate.ProcessEnded (ended, remaining) ->
-                    undelivered "ended the process"
+                match EndedProcess.termination ended with
+                | ProcessTermination.Signaled _ ->
+                    ExecutionResult.SignalTerminated (
+                        state,
+                        {
+                            Ended = ended
+                            Remaining = remaining
+                        }
+                    )
+                    |> NativeHandlerResult.ofExecutionResult
+                | ProcessTermination.Exited _ ->
+                    failwith
+                        $"%s{operation}: fd %d{fd}: a write ended the process with an exit status (%O{EndedProcess.termination ended}), which only an exit can"
 
-                    match EndedProcess.termination ended with
-                    | ProcessTermination.Signaled _ ->
-                        ExecutionResult.SignalTerminated (
-                            state,
-                            {
-                                Ended = ended
-                                Remaining = remaining
-                            }
-                        )
-                        |> NativeHandlerResult.ofExecutionResult
-                    | ProcessTermination.Exited _ ->
-                        failwith
-                            $"%s{operation}: fd %d{fd}: a write ended the process with an exit status (%O{EndedProcess.termination ended}), which only an exit can"
+        // The bytes of the caller's buffer from `offset` on, `count` of them,
+        // which the kernel has said it will read. Classification is total;
+        // it is the *extraction* that waits for the kernel to ask.
+        let extract (buffer : BufferPointer) (offset : int) (count : int) : ImmutableArray<byte> =
+            let source =
+                match BufferPointer.dereferenceable buffer with
+                | Some source -> source
+                | None ->
+                    failwith
+                        $"%s{operation}: fd %d{fd}: the kernel asked for %d{count} bytes from a buffer that names no storage. Every such buffer is answered or refused before the transfer (this is an interpreter bug)."
 
-            // The bytes of the caller's buffer from `offset` on, `count` of them,
-            // which the kernel has said it will read. Classification is total;
-            // it is the *extraction* that waits for the kernel to ask.
-            let extract (buffer : BufferPointer) (offset : int) (count : int) : ImmutableArray<byte> =
-                let source =
-                    match BufferPointer.dereferenceable buffer with
-                    | Some source -> source
-                    | None ->
-                        failwith
-                            $"%s{operation}: fd %d{fd}: the kernel asked for %d{count} bytes from a buffer that names no storage. Every such buffer is answered or refused before the transfer (this is an interpreter bug)."
+            readBytesThrough ctx operation (bufferFieldAt ctx operation source offset state) count state
 
-                readBytesThrough ctx operation (bufferFieldAt ctx operation source offset state) count state
-
-            // A re-entry is told apart from a first entry by the record, as for
-            // `SystemNative_Read`. The kernel says how much more of the buffer
-            // it takes now, and the rest is read from the guest only then, as a
-            // real write copies it only as room appears.
-            match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
-            | Some (ParkedSyscall.PipeWrite _)
-            | Some (ParkedSyscall.ConnectionWrite _) ->
-                let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
-
-                let progress =
-                    try
-                        UnixReadWrite.finishWrite (state.Kernel.Caller ctx.Thread) state.Kernel.System
-                    with :? UnmodelledException as e ->
-                        refusing buffer e
-
-                match progress with
-                | CallProgress.Answered fate -> finish (fate, None)
-                | CallProgress.NeedsCopyIn paused ->
-                    // From the storage the call slept holding, which the kernel
-                    // names.
-                    let bytes =
-                        readAtKernelAddress
-                            ctx
-                            operation
-                            (PausedWrite.buffer paused)
-                            (PausedWrite.copyRange paused)
-                            state
-
-                    let written =
-                        try
-                            UnixReadWrite.writeWithBytes bytes paused
-                        with :? UnmodelledException as e ->
-                            refusing buffer e
-
-                    finish written
-            | Some other ->
-                // Unreachable: a task parked in another syscall is not running
-                // IL. Refused rather than treated as a first entry, which would
-                // park over the stale record and destroy the evidence.
-                failwith
-                    $"%s{operation}: thread %O{ctx.Thread} entered a write while its task is parked in %A{other}. A task blocks in one syscall at a time, so that call's completion failed to clear its record (this is an interpreter bug)."
-            | None ->
-
-            if bufferSize < 0 then
-                // `Common_Write`'s own guard, which refuses before any
-                // dereference of `buffer`. ERANGE, where `Common_Read`
-                // answers EINVAL for the same mistake: the asymmetry is
-                // upstream's rather than a typo here (pal_io_common.h:41-45
-                // against :59-63). CoreLib's own callers never pass a
-                // negative size, so this is a guest-misuse path; surfaced
-                // through errno rather than a crash so the guest's own error
-                // reporting runs.
-                let result, state =
-                    answered (WriteAnswer.Failed UnixError.ERANGE) state.Kernel.System state
-
-                returning result StepEffect.NoEffect state
-            else
-
-            // Decoding the buffer pointer is deferred until the kernel says
-            // it would be read: `Common_Write` performs no dereference for a
-            // zero size, so `SystemNative_Write((IntPtr)1, (byte*)123, 0)`
-            // must succeed here as it does on the real CLR. Classification
-            // itself is total, so it is the *extraction* below that waits.
+        // A re-entry is told apart from a first entry by the record, as for
+        // `SystemNative_Read`. The kernel says how much more of the buffer
+        // it takes now, and the rest is read from the guest only then, as a
+        // real write copies it only as room appears.
+        match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
+        | Some (ParkedSyscall.PipeWrite _)
+        | Some (ParkedSyscall.ConnectionWrite _) ->
             let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
 
             let progress =
                 try
-                    UnixReadWrite.write
-                        (state.Kernel.Caller ctx.Thread)
-                        fd
-                        (BufferPointer.toUserBuffer buffer)
-                        (uint64 bufferSize)
-                        state.Kernel.System
+                    UnixReadWrite.finishWrite (state.Kernel.Caller ctx.Thread) state.Kernel.System
                 with :? UnmodelledException as e ->
                     refusing buffer e
 
             match progress with
-            | CallProgress.Answered (ProcessFate.Continues (WriteOutcome.Interrupted, _) as fate) ->
-                failwith
-                    $"%s{operation}: fd %d{fd}: a write that never slept answered %A{fate}; only a finishing call is interrupted (this is a bug in the kernel library)."
             | CallProgress.Answered fate -> finish (fate, None)
-            // The bytes the object takes now are read now; a blocking write into
-            // a pipe with room for only part of them sleeps, and the rest is
-            // read only as the pipe takes it.
             | CallProgress.NeedsCopyIn paused ->
+                // From the storage the call slept holding, which the kernel
+                // names.
+                let bytes =
+                    readAtKernelAddress ctx operation (PausedWrite.buffer paused) (PausedWrite.copyRange paused) state
 
-            let range = PausedWrite.copyRange paused
-            let bytes = extract buffer range.FirstByte range.ByteCount
+                let written =
+                    try
+                        UnixReadWrite.writeWithBytes bytes paused
+                    with :? UnmodelledException as e ->
+                        refusing buffer e
 
-            let written =
-                try
-                    UnixReadWrite.writeWithBytes bytes paused
-                with :? UnmodelledException as e ->
-                    refusing buffer e
+                finish written
+        | Some other ->
+            // Unreachable: a task parked in another syscall is not running
+            // IL. Refused rather than treated as a first entry, which would
+            // park over the stale record and destroy the evidence.
+            failwith
+                $"%s{operation}: thread %O{ctx.Thread} entered a write while its task is parked in %A{other}. A task blocks in one syscall at a time, so that call's completion failed to clear its record (this is an interpreter bug)."
+        | None ->
 
-            finish written
+        if bufferSize < 0 then
+            // `Common_Write`'s own guard, which refuses before any
+            // dereference of `buffer`. ERANGE, where `Common_Read`
+            // answers EINVAL for the same mistake: the asymmetry is
+            // upstream's rather than a typo here (pal_io_common.h:41-45
+            // against :59-63). CoreLib's own callers never pass a
+            // negative size, so this is a guest-misuse path; surfaced
+            // through errno rather than a crash so the guest's own error
+            // reporting runs.
+            withErrnoOnly ctx UnixError.ERANGE state |> failed UnixError.ERANGE
+        else
+
+        // Decoding the buffer pointer is deferred until the kernel says
+        // it would be read: `Common_Write` performs no dereference for a
+        // zero size, so `SystemNative_Write((IntPtr)1, (byte*)123, 0)`
+        // must succeed here as it does on the real CLR. Classification
+        // itself is total, so it is the *extraction* below that waits.
+        let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
+
+        let progress =
+            try
+                UnixReadWrite.write
+                    (state.Kernel.Caller ctx.Thread)
+                    fd
+                    (BufferPointer.toUserBuffer buffer)
+                    (uint64 bufferSize)
+                    state.Kernel.System
+            with :? UnmodelledException as e ->
+                refusing buffer e
+
+        match progress with
+        | CallProgress.Answered (ProcessFate.Continues (WriteOutcome.Interrupted, _) as fate) ->
+            failwith
+                $"%s{operation}: fd %d{fd}: a write that never slept answered %A{fate}; only a finishing call is interrupted (this is a bug in the kernel library)."
+        | CallProgress.Answered fate -> finish (fate, None)
+        // The bytes the object takes now are read now; a blocking write into
+        // a pipe with room for only part of them sleeps, and the rest is
+        // read only as the pipe takes it.
+        | CallProgress.NeedsCopyIn paused ->
+
+        let range = PausedWrite.copyRange paused
+        let bytes = extract buffer range.FirstByte range.ByteCount
+
+        let written =
+            try
+                UnixReadWrite.writeWithBytes bytes paused
+            with :? UnmodelledException as e ->
+                refusing buffer e
+
+        finish written
+
+    let private write (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_Write(intptr_t fd, const void* buffer, int32_t bufferSize)` (pal_io.c).
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            commonWrite
+                ctx
+                "SystemNative_Write"
+                (fun _ state ->
+                    state
+                    |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+                    |> NativeHandlerResult.completed
+                )
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
+
+    /// `SystemNative_ReadFromNonblocking` and `SystemNative_WriteToNonblocking` (.NET 11's
+    /// pal_io.c), whose loop is `transfer`, and if that fails with `EAGAIN` a `poll(2)` of the
+    /// descriptor for `palEvents` without a timeout, and then `transfer` again. A poll that reports a
+    /// hang-up or an error and none of `palEvents` ends the call as `closed` says.
+    let private transferOnceReady
+        (ctx : NativeCallContext)
+        (operation : string)
+        (palEvents : int16)
+        (closed : IlMachineState -> NativeHandlerResult)
+        (transfer :
+            NativeCallContext -> string -> (UnixError -> IlMachineState -> NativeHandlerResult) -> NativeHandlerResult)
+        : NativeHandlerResult
+        =
+        requireNet11Export ctx operation
+
+        let fd = fdArgument operation ctx.Instruction.Arguments.[0]
+        let palHangUp = 0x0010s
+        let palError = 0x0008s
+
+        // The shim makes a `PollEvent` of its own, whose address no guest sees.
+        let entries = PollEventsPal.convert [ fd, palEvents ]
+
+        let polled
+            (call :
+                UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+                    -> PollOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            (state : IlMachineState)
+            : PollOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+            =
+            try
+                call state.Kernel.System
+            with :? UnmodelledException as e ->
+                KernelRefusal.fail $"%s{operation}: fd %d{fd}: waiting for it to be ready" e
+
+        let poll (state : IlMachineState) : PollOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress> =
+            polled
+                (PollEventsPal.pollConverted
+                    (state.Kernel.Caller ctx.Thread)
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    entries
+                    -1)
+                state
+
+        let settle
+            (ready : IlMachineState -> NativeHandlerResult)
+            (state : IlMachineState)
+            (outcome : PollOutcome, system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            : NativeHandlerResult
+            =
+            match outcome with
+            | PollOutcome.Answered ([ reported ], _) ->
+                let state = withAnswered system state
+
+                if reported &&& (palHangUp ||| palError) <> 0s && reported &&& palEvents = 0s then
+                    closed state
+                else
+                    ready state
+            | PollOutcome.Answered (reported, _) ->
+                failwith
+                    $"%s{operation}: fd %d{fd}: a poll of one descriptor answered %A{reported} (this is a bug in the kernel library)."
+            | PollOutcome.WouldBlock _ ->
+                // Park re-entrantly, as `SystemNative_Poll` does: a wake re-enters this handler,
+                // which finishes the poll from the task's park.
+                withAnswered system state
+                |> Scheduler.parkInSyscall ctx.Thread
+                |> NativeHandlerResult.blockedRetainingFrame
+            // `Common_Poll` polls again after EINTR, before any other transfer.
+            | PollOutcome.Interrupted ->
+                callAgainAfterSignal ctx operation (Some (NativeLocals.PollEntries entries)) system state
+            | PollOutcome.Failed error ->
+                failwith
+                    $"%s{operation}: fd %d{fd}: a poll of one descriptor failed with %O{error}, which none does (this is a bug in the kernel library)."
+
+        // The shim tries again at once, and will find what it just did until another thread changes
+        // that: a Linux UDP socket with no port, for one, is ready to write to, though a write is
+        // EAGAIN while every port it could be given is taken.
+        let spin (state : IlMachineState) : NativeHandlerResult =
+            state
+            |> IlMachineState.mapFrame
+                ctx.Thread
+                state.ThreadState.[ctx.Thread].ActiveMethodState
+                (MethodState.withNativeLocals None)
+            |> NativeHandlerResult.yieldedRetainingFrame
+
+        let attempt (state : IlMachineState) : NativeHandlerResult =
+            transfer
+                { ctx with
+                    State = state
+                }
+                operation
+                (fun error state ->
+                    match error with
+                    | UnixError.EAGAIN -> settle spin state (poll state)
+                    | _ ->
+                        state
+                        |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+                        |> NativeHandlerResult.completed
+                )
+
+        let state = ctx.State
+
+        match
+            UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks), ctx.Instruction.NativeLocals
+        with
+        | Some (ParkedSyscall.Poll _), _
+        | Some (ParkedSyscall.KqueuePoll _), _ ->
+            settle attempt state (polled (PollEventsPal.finish (state.Kernel.Caller ctx.Thread)) state)
+        | None, Some (NativeLocals.PollEntries _) -> settle attempt state (poll state)
+        // A first call, or one asleep in the transfer itself, or interrupted there: the
+        // descriptor is a blocking one.
+        | _ -> attempt state
+
+    let private readFromNonblocking (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_ReadFromNonblocking(intptr_t fd, void* buffer, int32_t bufferSize)`
+        // (.NET 11's pal_io.c). `RandomAccess` calls it for a handle opened for asynchronous reads,
+        // from a thread pool thread.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // Every writer has closed, with nothing left to read: the end of the file.
+            let closed (state : IlMachineState) : NativeHandlerResult =
+                state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            let palReadable = 0x0001s
+            transferOnceReady ctx "SystemNative_ReadFromNonblocking" palReadable closed commonRead
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
+
+    let private writeToNonblocking (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_WriteToNonblocking(intptr_t fd, const void* buffer, int32_t
+        // bufferSize)` (.NET 11's pal_io.c). `RandomAccess` calls it for a handle opened for
+        // asynchronous writes, from a thread pool thread.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // The last reader has closed. No write says so, so no SIGPIPE is raised.
+            let closed (state : IlMachineState) : NativeHandlerResult =
+                withErrnoOnly ctx UnixError.EPIPE state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            let palWritable = 0x0004s
+            transferOnceReady ctx "SystemNative_WriteToNonblocking" palWritable closed commonWrite
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
 
     let private getNonCryptographicallySecureRandomBytes (ctx : NativeCallContext) : NativeHandlerResult =
@@ -12088,6 +12265,8 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Poll"), poll
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_IsATty"), isATty
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Write"), write
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReadFromNonblocking"), readFromNonblocking
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_WriteToNonblocking"), writeToNonblocking
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetNonCryptographicallySecureRandomBytes"),
             getNonCryptographicallySecureRandomBytes
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetCryptographicallySecureRandomBytes"),
