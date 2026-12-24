@@ -120,7 +120,7 @@ One PR each.
    Over OpenSSL 3, .NET 11.0.0 does not check a private number against its public point, or its range, and .NET 11.0.1
    does (dotnet/runtime commit d1271ee33). PawPrint refuses by name what only the first would take. When the pin moves,
    measure what the check reports and model that instead.
-7. **ECDSA**, then **ECDH**.
+7. **ECDSA** (done), then **ECDH**.
 
 Not planned: explicitly parameterised curves, keys held by an OpenSSL engine or provider, DSA, the post-quantum
 algorithms, KMAC, and X.509 certificates, which need all of this and a good deal more. Each stays refused by name.
