@@ -8,7 +8,6 @@ open System.Text
 open System.Text.Json.Nodes
 open FsUnitTyped
 open Microsoft.CodeAnalysis
-open Microsoft.Extensions.Logging.Abstractions
 open NUnit.Framework
 open WoofWare.PawPrint
 
@@ -417,15 +416,6 @@ public static class Program
         let application = Path.Combine (appDir, guestName + ".dll")
         File.WriteAllText (RuntimeConfig.pathForAssembly application, runtimeConfig)
 
-        // The App must be given these as this process has them.
-        let rollForwardVariables =
-            HostAssemblies.variablesChoosingFrameworks
-            |> List.choose (fun name ->
-                Environment.GetEnvironmentVariable name
-                |> Option.ofObj
-                |> Option.map (fun value -> $"%s{name}=%s{value}")
-            )
-
         // The two may spell a framework's directory by different links.
         let normalise (tpa : TrustedPlatformAssemblies) : Map<string, string> =
             TrustedPlatformAssemblies.toMap tpa
@@ -435,9 +425,8 @@ public static class Program
 
         let actual =
             HostAssemblies.resolve
-                NullLoggerFactory.Instance
                 (Some RealRuntime.muxerPath)
-                rollForwardVariables
+                InheritedFrameworkChoice.environment
                 (HostRuntimeConfig.forAssembly [] application)
                 application
 
@@ -445,6 +434,8 @@ public static class Program
 
         match HostPolicy.resolveTpa input, actual with
         | _, Error (HostAssembliesError.NoDepsJson _) when not hasDepsJson -> ()
+        | _, Error (HostAssembliesError.FrameworksUnresolved _) when not InheritedFrameworkChoice.unfollowed.IsEmpty ->
+            ()
         | Ok expected, Ok actual ->
             if normalise actual <> normalise expected.Tpa then
                 Assert.Fail

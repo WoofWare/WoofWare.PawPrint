@@ -2,11 +2,11 @@ namespace WoofWare.PawPrint
 
 open System
 open System.IO
+open System.Reflection
 open System.Reflection.Metadata
 open System.Reflection.PortableExecutable
 open System.Text
 open System.Text.RegularExpressions
-open Microsoft.Extensions.Logging
 open WoofWare.DotnetRuntimeLocator
 
 /// Why the App cannot say which trusted platform assemblies a real host would give a guest.
@@ -78,24 +78,28 @@ module internal HostAssemblies =
 
     /// `read ()`, which reads the file `path`, or the refusal that says why it could not.
     ///
-    /// Any exception is taken for such a refusal: the filesystem, the metadata reader and
-    /// `Assembly.readFile` each refuse what they cannot read in ways of their own, and the last
-    /// throws no particular type.
+    /// Any exception is taken for such a refusal: the filesystem, the metadata reader and `read` itself
+    /// each refuse what they cannot read in ways of their own.
     let private reading (path : string) (read : unit -> 'a) : Result<'a, HostAssembliesError> =
         // Asked of the path before anything opens it: opening a pipe waits for a writer, and a device
         // may have no end. Each says it holds nothing, as an empty file does, and no file read here
-        // can be empty.
-        let holdsNothing =
-            match HostPath.realPath path with
-            | Ok target -> File.Exists target && FileInfo(target).Length = 0L
-            | Error _ -> false
+        // can be empty. A file whose target has no name to ask by is not opened either. Where there is
+        // no file, `read` decides what that means.
+        let target =
+            if HostPath.exists path then
+                HostPath.realPath path |> Result.map Some
+            else
+                Ok None
 
-        if holdsNothing then
-            Error (HostAssembliesError.Unreadable (path, "it is empty, or is not a regular file"))
-        else
+        match target with
+        | Error reason -> Error (HostAssembliesError.Unreadable (path, reason))
+        | Ok target ->
 
         try
-            Ok (read ())
+            match target with
+            | Some target when File.Exists target && FileInfo(target).Length = 0L ->
+                Error (HostAssembliesError.Unreadable (path, "it is empty, or is not a regular file"))
+            | _ -> Ok (read ())
         with e ->
             Error (HostAssembliesError.Unreadable (path, e.Message))
 
@@ -105,6 +109,18 @@ module internal HostAssemblies =
             reading path (fun () -> Some (File.ReadAllBytes path))
         else
             Ok None
+
+    /// The name and headers of the CoreLib at `path`. Nothing else is read: not the rest of the image,
+    /// and not the symbols that may be beside it.
+    let private coreLibOf (path : string) : Result<AssemblyName * PEImageHeaders, HostAssembliesError> =
+        reading
+            path
+            (fun () ->
+                use stream = File.OpenRead path
+                use pe = new PEReader (stream)
+                let name = pe.GetMetadataReader().GetAssemblyDefinition().GetAssemblyName ()
+                name, PEImageHeaders.ofReader name.FullName pe
+            )
 
     /// The simple name and culture (`None` if neutral) of the assembly at `path`, from its metadata.
     let private entryOf (path : string) : Result<string * string option, HostAssembliesError> =
@@ -359,7 +375,6 @@ module internal HostAssemblies =
     ///
     /// Settings that may make a host look for assemblies elsewhere are refused, not followed.
     let resolve
-        (loggerFactory : ILoggerFactory)
         (muxer : string option)
         (environment : string list)
         (properties : AppContextProperties)
@@ -402,21 +417,28 @@ module internal HostAssemblies =
             Error (HostAssembliesError.NoCoreLib coreLibPath)
         else
 
-        let coreLib =
-            reading coreLibPath (fun () -> Assembly.readFile loggerFactory coreLibPath)
-
-        match coreLib with
+        match coreLibOf coreLibPath with
         | Error e -> Error e
-        | Ok coreLib ->
+        | Ok (coreLib, headers) ->
 
-        match EmulatedRuntime.classify coreLib with
-        | Error unsupported -> Error (HostAssembliesError.UnsupportedRuntime unsupported)
-        | Ok runtime ->
+        let major = (nonNull coreLib.Version).Major
+
+        match EmulatedRuntime.ofCoreLibMajor major with
+        | None ->
+            Error (
+                HostAssembliesError.UnsupportedRuntime
+                    {
+                        CoreLib = coreLib.FullName
+                        CoreLibPath = Some coreLibPath
+                        FoundMajor = major
+                    }
+            )
+        | Some runtime ->
 
         let native =
-            match coreLib.PEImageHeaders.ReadyToRunHeader with
+            match headers.ReadyToRunHeader with
             | None -> None
-            | Some _ -> NativeRuntimeMachine.ofCoreLibMachine coreLib.PEImageHeaders.Machine
+            | Some _ -> NativeRuntimeMachine.ofCoreLibMachine headers.Machine
 
         match native with
         | None ->

@@ -105,6 +105,8 @@
     <Compile Include="HostPolicyModel.fs" />
     <Compile Include="TestTrustedPlatformAssemblies.fs" />
     <Compile Include="TestHostPolicy.fs" />
+    <Compile Include="InheritedFrameworkChoice.fs" />
+    <Compile Include="UnopenedFifo.fs" />
     <Compile Include="TestHostPolicyRealHost.fs" />
     <Compile Include="ParamTableReplay.fs" />
     <Compile Include="EmitScopeGen.fs" />
