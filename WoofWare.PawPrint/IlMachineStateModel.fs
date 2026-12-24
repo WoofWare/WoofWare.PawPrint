@@ -119,6 +119,10 @@ type RuntimeHandles =
         EvpKdfReferences : Map<EvpKdfAlgorithm, int>
         /// Every live `EVP_PKEY` the OpenSSL natives have handed out to the guest.
         EvpPkeys : EvpPkeyRegistry
+        /// Every live `EC_KEY` the OpenSSL natives have made.
+        EcKeys : EcKeyRegistry
+        /// Every live `BIGNUM` the OpenSSL natives have handed out to the guest for it to free.
+        BigNums : BigNumRegistry
         FieldHandles : FieldHandleRegistry
         MethodHandles : MethodHandleRegistry
         /// Cache of RuntimeAssembly heap objects keyed by assembly full name, so that
@@ -347,6 +351,8 @@ type IlMachineState =
         this.Handles.EvpKdfReferences
 
     member this.EvpPkeys : EvpPkeyRegistry = this.Handles.EvpPkeys
+    member this.EcKeys : EcKeyRegistry = this.Handles.EcKeys
+    member this.BigNums : BigNumRegistry = this.Handles.BigNums
 
     member this.FieldHandles : FieldHandleRegistry = this.Handles.FieldHandles
     member this.MethodHandles : MethodHandleRegistry = this.Handles.MethodHandles

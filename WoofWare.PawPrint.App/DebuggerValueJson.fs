@@ -516,6 +516,15 @@ module internal DebuggerValueJson =
             writer.WriteString ("algorithm", string<EvpKdfAlgorithm> algorithm)
         | NativeIntSource.OpenSslPtr (OpenSslPointer.EvpPkey (EvpPkeyHandle.EvpPkeyHandle id)) ->
             writeIdSource writer "evpPkey" id
+        | NativeIntSource.OpenSslPtr (OpenSslPointer.EcKey (EcKeyHandle.EcKeyHandle id)) ->
+            writeIdSource writer "ecKey" id
+        | NativeIntSource.OpenSslPtr (OpenSslPointer.BigNum (BigNumHandle.BigNumHandle id)) ->
+            writeIdSource writer "bigNum" id
+        | NativeIntSource.OpenSslPtr (OpenSslPointer.EcKeyPrivateNumber (EcKeyHandle.EcKeyHandle id)) ->
+            writeIdSource writer "ecKeyPrivateNumber" id
+        | NativeIntSource.OpenSslPtr (OpenSslPointer.Asn1ObjectOfCurve curve) ->
+            writer.WriteString ("kind", "asn1Object")
+            writer.WriteString ("curve", string<EcCurve> curve)
         | NativeIntSource.AssemblyBinderPtr binder ->
             writer.WriteString ("kind", "assemblyBinder")
 
