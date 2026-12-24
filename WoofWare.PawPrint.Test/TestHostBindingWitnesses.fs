@@ -215,6 +215,51 @@ public static class Program
             (depsJson entry [ frameworkAssembly, "99.0.0", frameworkAssembly + ".dll", "99.0.0.0" ])
             2
 
+    /// The application and the framework both have `System.Web.HttpUtility`, and the host takes the one
+    /// whose `deps.json` states the higher assembly version: the application's at 99.0.0.0, and the
+    /// framework's over the application's at 1.0.0.0. The guest exits with the major version it bound.
+    [<TestCase 99>]
+    [<TestCase 1>]
+    let ``Of two copies of a name, the one whose deps.json states the higher version binds``
+        (applicationMajor : int)
+        : unit
+        =
+        let entry = "BindingWitness.HigherVersion"
+        let version = $"%d{applicationMajor}.0.0.0"
+
+        let frameworkMajor =
+            let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
+            Int32.Parse (version.Substring (0, version.IndexOf '.'))
+
+        let guest =
+            $$"""
+using System.Reflection;
+
+public static class Program
+{
+    public static int Main() => Assembly.Load("{{frameworkAssembly}}").GetName().Version.Major;
+}
+"""
+
+        let applicationCopy =
+            $$"""
+[assembly: System.Reflection.AssemblyVersion("{{version}}")]
+
+namespace System.Web
+{
+    public sealed class HttpUtility
+    {
+    }
+}
+"""
+
+        runWithDepsJson
+            entry
+            guest
+            [ CrossAssemblySpec.library frameworkAssembly [] [ applicationCopy ] ]
+            (depsJson entry [ frameworkAssembly, version, frameworkAssembly + ".dll", version ])
+            (max applicationMajor frameworkMajor)
+
     /// The directory holds an assembly its `deps.json` does not list. The TPA holds only what the
     /// `deps.json` lists, and `APP_PATHS` is unset, so the host does not bind it.
     [<Test>]
