@@ -82,3 +82,6 @@ module OpenSslObjectTable =
     /// Whether `handle` names an object that has been allocated and not yet freed.
     let isLive (handle : 'handle) (table : OpenSslObjectTable<'handle, 'object>) : bool =
         table.Objects |> Map.containsKey handle
+
+    /// How many objects have been allocated and not yet freed.
+    let count (table : OpenSslObjectTable<'handle, 'object>) : int = table.Objects.Count
