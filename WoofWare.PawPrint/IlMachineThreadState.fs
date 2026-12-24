@@ -440,6 +440,7 @@ module IlMachineThreadState =
                         ZLibStreams = ZLibStreamRegistry.empty
                         BrotliDecoders = ImmutableDictionary.Empty
                         ZstandardDecoders = ImmutableDictionary.Empty
+                        ZstandardDictionaries = ImmutableDictionary.Empty
                         GcHandles = GcHandleRegistry.empty ()
                         EvpDigests = EvpDigestRegistry.empty ()
                         Hmacs = OpenSslObjectTable.empty ()

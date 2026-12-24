@@ -55,6 +55,7 @@
     <Compile Include="BrotliTables.fs" />
     <Compile Include="BrotliDecoder.fs" />
     <Compile Include="ZstandardEntropy.fs" />
+    <Compile Include="ZstandardDictionary.fs" />
     <Compile Include="ZstandardDecoder.fs" />
     <Compile Include="GcHandleRegistry.fs" />
     <Compile Include="MerkleDamgard.fs" />

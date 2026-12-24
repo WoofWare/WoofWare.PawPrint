@@ -66,6 +66,31 @@ type RuntimeSetup =
         CheckFrameStackShapes : bool
     }
 
+/// Memory of the guest's that Zstandard refers to, and reads when a frame needs what is there.
+type ZstandardReference =
+    {
+        /// Where the content is, or none if there is no content.
+        Content : ManagedPointerSource option
+        /// The `ZSTD_DDict` that refers to it, unless it is a prefix, for which the guest holds none.
+        Owner : NativeMemoryBlockId option
+    }
+
+/// A `ZSTD_DCtx`.
+type ZstandardContext =
+    {
+        Decoder : ZstandardDecoderState
+        /// What the decoder last came to refer to, if anything, whether or not it still does.
+        Reference : ZstandardReference option
+    }
+
+/// A dictionary that the compression natives have handed out to the guest.
+[<RequireQualifiedAccess>]
+type ZstandardGuestDictionary =
+    /// A `ZSTD_CDict`, which only the encoder uses.
+    | Compression
+    /// A `ZSTD_DDict`.
+    | Decompression of ZstandardDictionary * ZstandardReference
+
 /// The runtime's tables behind what it hands the guest by handle or by identity: the type,
 /// field, method, GC and digest handles, the synthesised pointer hash bits, the reflection
 /// objects reused for one assembly or module, and the frames behind a thrown exception's
@@ -79,7 +104,9 @@ type RuntimeHandles =
         /// block whose address the guest holds.
         BrotliDecoders : ImmutableDictionary<NativeMemoryBlockId, BrotliDecoderState>
         /// Every live `ZSTD_DCtx`, likewise.
-        ZstandardDecoders : ImmutableDictionary<NativeMemoryBlockId, ZstandardDecoderState>
+        ZstandardDecoders : ImmutableDictionary<NativeMemoryBlockId, ZstandardContext>
+        /// Every live `ZSTD_CDict` and `ZSTD_DDict`, likewise.
+        ZstandardDictionaries : ImmutableDictionary<NativeMemoryBlockId, ZstandardGuestDictionary>
         GcHandles : GcHandleRegistry
         /// Every live `EVP_MD_CTX` the OpenSSL digest natives have handed out to the guest.
         EvpDigests : EvpDigestRegistry
@@ -305,8 +332,11 @@ type IlMachineState =
     member this.BrotliDecoders : ImmutableDictionary<NativeMemoryBlockId, BrotliDecoderState> =
         this.Handles.BrotliDecoders
 
-    member this.ZstandardDecoders : ImmutableDictionary<NativeMemoryBlockId, ZstandardDecoderState> =
+    member this.ZstandardDecoders : ImmutableDictionary<NativeMemoryBlockId, ZstandardContext> =
         this.Handles.ZstandardDecoders
+
+    member this.ZstandardDictionaries : ImmutableDictionary<NativeMemoryBlockId, ZstandardGuestDictionary> =
+        this.Handles.ZstandardDictionaries
 
     member this.GcHandles : GcHandleRegistry = this.Handles.GcHandles
     member this.EvpDigests : EvpDigestRegistry = this.Handles.EvpDigests
