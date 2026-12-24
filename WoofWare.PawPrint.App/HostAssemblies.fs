@@ -14,6 +14,9 @@ open WoofWare.DotnetRuntimeLocator
 type internal HostAssembliesError =
     /// A file or directory the host reads could not be read.
     | Unreadable of path : string * reason : string
+    /// The application has no `deps.json`, which would be at `path`. A real host then trusts every
+    /// assembly in the application's directory, by a listing which PawPrint does not reproduce.
+    | NoDepsJson of path : string
     /// The frameworks the application runs on could not be resolved.
     | FrameworksUnresolved of reason : string
     /// The directory that should hold the application's runtime holds no CoreLib.
@@ -26,6 +29,9 @@ type internal HostAssembliesError =
     /// portable runtime identifier `expected`, so its host may choose assets by other runtime
     /// identifiers.
     | NotPortable of found : string * expected : string
+    /// These variables, by which a host chooses frameworks, are not in the launch's environment as
+    /// they are in this process's, which is the one the frameworks are resolved in.
+    | VariablesDiffer of names : string list
     /// `DOTNET_RUNTIME_ID` is set, so the host chooses assets for that runtime identifier.
     | RuntimeIdSet of value : string
     /// `HostPolicy.resolveTpa` refused the launch.
@@ -46,6 +52,10 @@ module internal HostAssemblies =
     let describe (error : HostAssembliesError) : string =
         match error with
         | HostAssembliesError.Unreadable (path, reason) -> $"%s{path} could not be read: %s{reason}"
+        | HostAssembliesError.NoDepsJson path ->
+            $"there is no %s{path}, which says which assemblies the application has. `dotnet build` and `dotnet publish` write it beside the application, unless GenerateDependencyFile is false."
+        | HostAssembliesError.VariablesDiffer names ->
+            $"the variables %A{names} choose the frameworks an application runs on, and PawPrint can only follow them as its own environment has them"
         | HostAssembliesError.FrameworksUnresolved reason ->
             $"the frameworks the application runs on could not be resolved: %s{reason}"
         | HostAssembliesError.NoCoreLib path -> $"there is no CoreLib at %s{path}"
@@ -77,12 +87,18 @@ module internal HostAssemblies =
         with e ->
             Error (HostAssembliesError.Unreadable (path, e.Message))
 
-    /// The contents of the file `path`, or `None` if nothing is there.
+    /// The contents of the file `path`, or `None` if nothing is there. An empty file is refused, as the
+    /// host refuses one; a device or a pipe, which never says how much it holds, looks like one.
     let private readIfExists (path : string) : Result<byte[] option, HostAssembliesError> =
         reading
             path
             (fun () ->
                 try
+                    use file = File.OpenHandle path
+
+                    if RandomAccess.GetLength file = 0L then
+                        raise (InvalidDataException "it is empty, or is not a regular file")
+
                     Some (File.ReadAllBytes path)
                 with
                 | :? FileNotFoundException
@@ -190,53 +206,6 @@ module internal HostAssemblies =
         match identifier.Split '-' with
         | [| os ; architecture |] -> [ identifier ; os ; $"unix-%s{architecture}" ; "unix" ; "any" ]
         | _ -> failwith $"logic error: %s{identifier} is not an OS and an architecture"
-
-    /// The names in `directory` as the host's `pal::readdir` lists them, which it does when the
-    /// application has no `deps.json`: those of regular files and directories, links followed.
-    ///
-    /// No managed API tells a device, pipe or socket from an empty regular file, so an entry named as
-    /// an assembly which is one or the other is refused. Any other entry's kind does not matter,
-    /// since the host reads only assemblies from the listing.
-    let private listing (directory : string) : Result<string list, HostAssembliesError> =
-        let isAssembly (path : string) : bool =
-            path.EndsWith (".dll", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith (".exe", StringComparison.OrdinalIgnoreCase)
-
-        // .NET decodes the bytes of a name that are not UTF-8 as this, and then cannot open it.
-        let isMisspelt (path : string) : bool =
-            isAssembly path && path.Contains '\uFFFD'
-
-        let isEmptyAssembly (path : string) : bool =
-            isAssembly path
-            && (
-                match HostPath.realPath path with
-                // A target whose name .NET cannot spell, so nothing can say what it is.
-                | Error _ -> true
-                | Ok target -> not (Directory.Exists target) && FileInfo(target).Length = 0L
-            )
-
-        reading directory (fun () -> Directory.EnumerateFileSystemEntries directory |> List.ofSeq)
-        |> Result.bind (fun all ->
-            match all |> List.tryFind isMisspelt with
-            | Some misspelt ->
-                Error (HostAssembliesError.Unreadable (misspelt, "its name is not UTF-8, so .NET cannot name it"))
-            | None ->
-
-            let entries = all |> List.filter HostPath.exists
-
-            reading directory (fun () -> entries |> List.tryFind isEmptyAssembly)
-            |> Result.bind (fun empty ->
-                match empty with
-                | Some empty ->
-                    Error (
-                        HostAssembliesError.Unreadable (
-                            empty,
-                            "it is empty, or not a regular file, and PawPrint cannot tell which, as the host does. Remove it."
-                        )
-                    )
-                | None -> entries |> List.map (Path.GetFileName >> nonNull) |> List.sort |> Ok
-            )
-        )
 
     /// Whether `properties` set the host's switch `name`, in any case, to anything but `false`. The
     /// host takes only `true` as on, and one of the two switches only in its exact case.
@@ -378,7 +347,7 @@ module internal HostAssemblies =
     /// `HostRuntimeConfig.forAssembly environment application` gave.
     /// `muxer` is the `dotnet` that launches a framework-dependent application, or `None` for the
     /// one `DotnetRuntime.ResolveFrameworksForDll` finds. That function reads this process's own
-    /// `DOTNET_ROLL_FORWARD` variables, not `environment`'s.
+    /// `DOTNET_ROLL_FORWARD` variables, so `environment` must agree with it on them.
     ///
     /// Settings that may make a host look for assemblies elsewhere are refused, not followed.
     let resolve
@@ -394,6 +363,17 @@ module internal HostAssemblies =
         match HostRuntimeConfig.environmentVariable "DOTNET_RUNTIME_ID" environment with
         | Some value when value <> "" -> Error (HostAssembliesError.RuntimeIdSet value)
         | _ ->
+
+        let differing =
+            [ "DOTNET_ROLL_FORWARD" ; "DOTNET_ROLL_FORWARD_TO_PRERELEASE" ]
+            |> List.filter (fun name ->
+                HostRuntimeConfig.environmentVariable name environment
+                <> Option.ofObj (Environment.GetEnvironmentVariable name)
+            )
+
+        if not differing.IsEmpty then
+            Error (HostAssembliesError.VariablesDiffer differing)
+        else
 
         match entryOf application with
         | Error e -> Error e
@@ -448,29 +428,17 @@ module internal HostAssemblies =
         | Error e -> Error e
         | Ok settings ->
 
-        let manifest =
-            match readIfExists (Path.ChangeExtension (application, ".deps.json")) with
-            | Error e -> Error e
-            | Ok (Some contents) -> Ok (HostPolicyAppManifest.DepsJson contents)
-            | Ok None ->
-                listing directory
-                |> Result.map (fun names ->
-                    let library =
-                        match platform with
-                        | HostPolicyPlatform.Linux -> "libcoreclr.so"
-                        | HostPolicyPlatform.MacOS -> "libcoreclr.dylib"
+        let depsJson = Path.ChangeExtension (application, ".deps.json")
 
-                    HostPolicyAppManifest.Listing (names, HostPath.exists (Path.Combine (directory, library)))
-                )
-
-        match manifest with
+        match readIfExists depsJson with
         | Error e -> Error e
-        | Ok manifest ->
+        | Ok None -> Error (HostAssembliesError.NoDepsJson depsJson)
+        | Ok (Some contents) ->
 
         let appDirectory : HostPolicyAppDirectory =
             {
                 Directory = directory
-                Manifest = manifest
+                Manifest = HostPolicyAppManifest.DepsJson contents
                 EntryFileName = nonNull (Path.GetFileName application)
             }
 

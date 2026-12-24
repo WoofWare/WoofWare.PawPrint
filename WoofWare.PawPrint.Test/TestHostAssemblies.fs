@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint.Test
 open System
 open System.IO
 open System.Text
+open System.Text.Json.Nodes
 open FsUnitTyped
 open Microsoft.CodeAnalysis
 open Microsoft.Extensions.Logging.Abstractions
@@ -30,7 +31,45 @@ module TestHostAssemblies =
 
         $"""{{"runtimeOptions":{{"tfm":"%s{tfm}","rollForward":"Disable","framework":{{"name":"Microsoft.NETCore.App","version":"%s{version}"}}%s{options}}}}}"""
 
-    /// An application with no `deps.json`, and a directory for what a test puts elsewhere.
+    /// The `deps.json` of a guest whose directory holds the assemblies `files` too, and the native
+    /// library `native`, if any.
+    let private depsJson (files : string list) (native : string option) : string =
+        let object (members : (string * JsonNode) list) : JsonNode =
+            let o = JsonObject ()
+
+            for name, value in members do
+                o.Add (name, value)
+
+            o :> JsonNode
+
+        let value (v : 'a) : JsonNode = JsonValue.Create<'a> v :> JsonNode
+
+        let assets (names : string list) : JsonNode =
+            names |> List.map (fun name -> name, object []) |> object
+
+        let library = guestName + "/1.0.0"
+
+        let target =
+            [
+                "runtime", assets (guestName + ".dll" :: files)
+                match native with
+                | Some native -> "native", assets [ native ]
+                | None -> ()
+            ]
+
+        object
+            [
+                "runtimeTarget", object [ "name", value "T/r" ; "signature", value "" ]
+                "targets", object [ "T/r", object [ library, object target ] ]
+                "libraries",
+                object
+                    [
+                        library, object [ "type", value "project" ; "serviceable", value false ; "sha512", value "" ]
+                    ]
+            ]
+        |> _.ToJsonString()
+
+    /// An application, and a directory for what a test puts elsewhere.
     type private Launch =
         {
             Application : string
@@ -59,6 +98,7 @@ module TestHostAssemblies =
 
             File.WriteAllBytes (application, guestImage.Force ())
             File.WriteAllText (RuntimeConfig.pathForAssembly application, runtimeConfig options)
+            File.WriteAllText (Path.ChangeExtension (application, ".deps.json"), depsJson [] None)
 
             body
                 {
@@ -83,6 +123,25 @@ module TestHostAssemblies =
 
     let private resolve : string list -> Launch -> Result<TrustedPlatformAssemblies, HostAssembliesError> =
         resolveThrough RealRuntime.muxerPath
+
+    /// Make `launch` a self-contained application on the runtime pack in `pack`, whose CoreCLR
+    /// library, named `library`, the caller supplies.
+    let private containPack (pack : string) (library : string) (launch : Launch) : unit =
+        let directory = Path.GetDirectoryName launch.Application
+        let files = Directory.GetFiles (pack, "*.dll") |> List.ofArray
+
+        for file in files do
+            File.Copy (file, Path.Combine (directory, Path.GetFileName file))
+
+        File.WriteAllText (
+            Path.ChangeExtension (launch.Application, ".deps.json"),
+            depsJson (files |> List.map Path.GetFileName) (Some library)
+        )
+
+        File.WriteAllText (
+            RuntimeConfig.pathForAssembly launch.Application,
+            """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}"""
+        )
 
     let private refusedSettings
         (result : Result<TrustedPlatformAssemblies, HostAssembliesError>)
@@ -127,49 +186,6 @@ module TestHostAssemblies =
                 match resolve [ "DOTNET_RUNTIME_ID=alpine-x64" ] launch with
                 | Error (HostAssembliesError.RuntimeIdSet "alpine-x64") -> ()
                 | other -> failwith $"expected RuntimeIdSet, got %A{other}"
-            )
-
-    /// What the host's directory listing leaves out: a link that leads nowhere, by either way it is
-    /// looked for.
-    [<Test>]
-    let ``Links that lead nowhere are not the application's files`` () : unit =
-        withLaunch
-            ""
-            (fun launch ->
-                let directory = Path.GetDirectoryName launch.Application
-
-                let library =
-                    if OperatingSystem.IsMacOS () then
-                        "libcoreclr.dylib"
-                    else
-                        "libcoreclr.so"
-
-                for name in [ "Dangling.dll" ; library ] do
-                    File.CreateSymbolicLink (Path.Combine (directory, name), Path.Combine (directory, "nowhere"))
-                    |> ignore<FileSystemInfo>
-
-                File.WriteAllBytes (Path.Combine (directory, "Real.dll"), [| 0uy |])
-
-                match resolve [] launch with
-                | Error e -> failwith (HostAssemblies.describe e)
-                | Ok tpa ->
-                    let paths = TrustedPlatformAssemblies.toMap tpa
-                    paths |> Map.containsKey "Dangling" |> shouldEqual false
-                    paths |> Map.containsKey "Real" |> shouldEqual true
-            )
-
-    /// The host lists an empty file and not a device, and PawPrint cannot tell them apart.
-    [<Test>]
-    let ``An assembly's name on a device is refused`` () : unit =
-        withLaunch
-            ""
-            (fun launch ->
-                let device = Path.Combine (Path.GetDirectoryName launch.Application, "Device.dll")
-                File.CreateSymbolicLink (device, "/dev/null") |> ignore<FileSystemInfo>
-
-                match resolve [] launch with
-                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual device
-                | other -> failwith $"expected Unreadable, got %A{other}"
             )
 
     /// The host launches this as framework-dependent, on no framework, and fails.
@@ -259,6 +275,49 @@ module TestHostAssemblies =
         withSwitch "Microsoft.NETCore.DotNetHostPolicy.SetAppPaths" "false" accepted
 
     [<Test>]
+    let ``An application with no deps.json, or an empty one, is refused`` () : unit =
+        withLaunch
+            ""
+            (fun launch ->
+                let deps = Path.ChangeExtension (launch.Application, ".deps.json")
+                File.Delete deps
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.NoDepsJson path) -> path |> shouldEqual deps
+                | other -> failwith $"expected NoDepsJson, got %A{other}"
+
+                // A link to nothing is nothing; a link to a device is not read to its end.
+                File.CreateSymbolicLink (deps, deps + ".nowhere") |> ignore<FileSystemInfo>
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.NoDepsJson path) -> path |> shouldEqual deps
+                | other -> failwith $"expected NoDepsJson, got %A{other}"
+
+                File.Delete deps
+                File.CreateSymbolicLink (deps, "/dev/zero") |> ignore<FileSystemInfo>
+
+                match resolve [] launch with
+                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual deps
+                | other -> failwith $"expected Unreadable, got %A{other}"
+            )
+
+    /// The frameworks are resolved in this process's environment, which sets neither variable to this.
+    [<Test>]
+    let ``Variables that choose frameworks must be as this process has them`` () : unit =
+        withLaunch
+            ""
+            (fun launch ->
+                for name, value in
+                    [
+                        "DOTNET_ROLL_FORWARD", "LatestMajor"
+                        "DOTNET_ROLL_FORWARD_TO_PRERELEASE", "17"
+                    ] do
+                    match resolve [ $"%s{name}=%s{value}" ] launch with
+                    | Error (HostAssembliesError.VariablesDiffer names) -> names |> shouldContain name
+                    | other -> failwith $"expected VariablesDiffer, got %A{other}"
+            )
+
+    [<Test>]
     let ``An application with no runtimeconfig is refused`` () : unit =
         withLaunch
             ""
@@ -331,15 +390,8 @@ module TestHostAssemblies =
                 (fun launch ->
                     let directory = Path.GetDirectoryName launch.Application
 
-                    for file in Directory.GetFiles (pack, "*.dll") do
-                        File.Copy (file, Path.Combine (directory, Path.GetFileName file))
-
+                    containPack pack library launch
                     File.WriteAllBytes (Path.Combine (directory, library), [||])
-
-                    File.WriteAllText (
-                        RuntimeConfig.pathForAssembly launch.Application,
-                        """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}"""
-                    )
 
                     match resolve [] launch with
                     | Error e -> failwith $"%A{flavour}: %s{HostAssemblies.describe e}"
@@ -436,24 +488,6 @@ module TestHostAssemblies =
                 | other -> failwith $"expected Unreadable, got %A{other}"
             )
 
-    /// .NET puts U+FFFD for each byte of a file's name that is not UTF-8, and cannot open what that
-    /// spells. It cannot make such a file either, so this one has U+FFFD in its name, which looks the
-    /// same from here.
-    [<Test>]
-    let ``An assembly whose name may not be UTF-8 is refused`` () : unit =
-        withLaunch
-            ""
-            (fun launch ->
-                let misspelt =
-                    Path.Combine (Path.GetDirectoryName launch.Application, "X\uFFFD.dll")
-
-                File.WriteAllBytes (misspelt, [| 0uy |])
-
-                match resolve [] launch with
-                | Error (HostAssembliesError.Unreadable (path, _)) -> path |> shouldEqual misspelt
-                | other -> failwith $"expected Unreadable, got %A{other}"
-            )
-
     /// The `deps.json` puts CoreLib and the CoreCLR library, which agree with each other, somewhere
     /// other than the runtime whose platform and version decided how to read it.
     [<Test>]
@@ -501,9 +535,7 @@ module TestHostAssemblies =
             (fun launch ->
                 let directory = Path.GetDirectoryName launch.Application
 
-                for file in Directory.GetFiles (pack, "*.dll") do
-                    File.Copy (file, Path.Combine (directory, Path.GetFileName file))
-
+                containPack pack "libcoreclr.so" launch
                 let coreLib = "System.Private.CoreLib.dll"
                 File.WriteAllBytes (Path.Combine (launch.Elsewhere, "libcoreclr.so"), [||])
                 File.Copy (Path.Combine (pack, coreLib), Path.Combine (launch.Elsewhere, coreLib))
@@ -513,11 +545,6 @@ module TestHostAssemblies =
                     Path.Combine (launch.Elsewhere, "libcoreclr.so")
                 )
                 |> ignore<FileSystemInfo>
-
-                File.WriteAllText (
-                    RuntimeConfig.pathForAssembly launch.Application,
-                    """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}"""
-                )
 
                 match resolve [] launch with
                 | Error (HostAssembliesError.CoreClrMismatch _) -> ()

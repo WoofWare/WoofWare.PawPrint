@@ -405,7 +405,8 @@ public static class Program
 
     /// Require `HostAssemblies.resolve`, which finds the input for itself, to give for the
     /// application in `appDir` what `HostPolicy.resolveTpa` gives for `input`, which the host's
-    /// trace gave. The application gets `runtimeConfig` beside it, where the App reads it.
+    /// trace gave; or, for an application with no `deps.json`, to refuse it. The application gets
+    /// `runtimeConfig` beside it, where the App reads it.
     let private checkAppAgrees
         (description : string)
         (appDir : string)
@@ -415,6 +416,15 @@ public static class Program
         =
         let application = Path.Combine (appDir, guestName + ".dll")
         File.WriteAllText (RuntimeConfig.pathForAssembly application, runtimeConfig)
+
+        // The App must be given these as this process has them.
+        let rollForwardVariables =
+            [ "DOTNET_ROLL_FORWARD" ; "DOTNET_ROLL_FORWARD_TO_PRERELEASE" ]
+            |> List.choose (fun name ->
+                Environment.GetEnvironmentVariable name
+                |> Option.ofObj
+                |> Option.map (fun value -> $"%s{name}=%s{value}")
+            )
 
         // The two may spell a framework's directory by different links.
         let normalise (tpa : TrustedPlatformAssemblies) : Map<string, string> =
@@ -427,11 +437,14 @@ public static class Program
             HostAssemblies.resolve
                 NullLoggerFactory.Instance
                 (Some RealRuntime.muxerPath)
-                []
+                rollForwardVariables
                 (HostRuntimeConfig.forAssembly [] application)
                 application
 
+        let hasDepsJson = File.Exists (Path.Combine (appDir, guestName + ".deps.json"))
+
         match HostPolicy.resolveTpa input, actual with
+        | _, Error (HostAssembliesError.NoDepsJson _) when not hasDepsJson -> ()
         | Ok expected, Ok actual ->
             if normalise actual <> normalise expected.Tpa then
                 Assert.Fail

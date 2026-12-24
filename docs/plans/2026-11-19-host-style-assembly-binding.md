@@ -2019,6 +2019,11 @@ The App's gathering of inputs, landed before the switch, as "Staging" allows. `H
   Chose to refuse: no installation the App is used with sets one, each has rules of its own in the host, and a refusal
   names what to remove. A variable counts whatever it names, a `store` directory beside `dotnet` counts whatever it
   holds, and `additionalProbingPaths` counts wherever a runtimeconfig mentions it.
+* **An application with no `deps.json` is refused.** The host then trusts every assembly in the application's
+  directory. The options were to reproduce its listing, or to refuse. The listing follows links, leaves out devices and
+  links to nothing, and takes names and paths that .NET cannot spell, so reproducing it is most of the work of reading
+  an application, for one which `dotnet build` and `dotnet publish` never make unless told to. `HostPolicy.resolveTpa`
+  still takes a listing, which the test harness gives for directories it makes itself.
 * **The runtime says which host it is.** The host that computes the TPA ships with the runtime, so its version, its
   platform and its RID list come from the runtime's CoreLib. The alternative, this process's own platform, is wrong
   for a self-contained publish for another platform, which the App runs on that platform's emulated kernel. An
@@ -2031,5 +2036,6 @@ The App's gathering of inputs, landed before the switch, as "Staging" allows. `H
 ### Tests
 
 `TestHostPolicyRealHost` requires `HostAssemblies.resolve` to agree, on each of its generated applications and on its
-self-contained one, with `HostPolicy.resolveTpa` given the inputs which the real host's trace shows.
+self-contained one, with `HostPolicy.resolveTpa` given the inputs which the real host's trace shows, or to refuse the
+application for having no `deps.json`.
 `TestHostAssemblies` holds the refusals, and a self-contained layout of each pinned pack.

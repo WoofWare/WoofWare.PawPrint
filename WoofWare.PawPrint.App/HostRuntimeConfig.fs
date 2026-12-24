@@ -20,12 +20,16 @@ module HostRuntimeConfig =
     /// not a readable file — a directory of that name, most obviously — is one a real host
     /// resolves, fails to read, and refuses to launch on. `File.Exists` would call it a missing
     /// file.
-    let private readMain (path : string) : byte[] option =
+    ///
+    /// `Error`, saying why, for a file that is there and cannot be read.
+    let private readMain (path : string) : Result<byte[] option, string> =
         try
-            Some (File.ReadAllBytes path)
+            Ok (Some (File.ReadAllBytes path))
         with
         | :? FileNotFoundException
-        | :? DirectoryNotFoundException -> None
+        | :? DirectoryNotFoundException -> Ok None
+        | :? IOException
+        | :? UnauthorizedAccessException as e -> Error $"%s{path} cannot be read: %s{e.Message}"
 
     /// The contents of `path`, or `None` if they cannot be had for any reason. The host ignores
     /// a `runtimeconfig.dev.json` it cannot read just as it ignores a missing one.
@@ -57,9 +61,13 @@ module HostRuntimeConfig =
     /// bare dll. This is a deliberate divergence, recorded in docs/divergences.md: a real host
     /// takes such an app for a self-contained one, and dies looking for `hostpolicy` beside it.
     let tryForAssembly (environment : string list) (dllPath : string) : Result<AppContextProperties, string> =
+        match readMain (RuntimeConfig.pathForAssembly dllPath) with
+        | Error reason -> Error reason
+        | Ok main ->
+
         let sources : RuntimeConfigSources =
             {
-                Main = readMain (RuntimeConfig.pathForAssembly dllPath)
+                Main = main
                 Dev = readDev (RuntimeConfig.devPathForAssembly dllPath)
                 RollForwardVariable = environmentVariable "DOTNET_ROLL_FORWARD" environment
             }
