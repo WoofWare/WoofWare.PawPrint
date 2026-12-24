@@ -20,11 +20,21 @@ module TestEcKeyNatives =
             OpenSslVersion.V3_6_5
         ]
 
-    /// .NET 11's CoreLib makes and exports these keys through natives of their own.
-    let private requireNet10 () : unit =
-        ParkedOn.check
-            [ EmulatedRuntime.Net11 ]
-            "PawPrint does not model the natives that .NET 11 has for elliptic curve keys, such as CryptoNative_EvpPKeyCreateByEcParameters"
+    /// Skips a test that calls natives which only `runtime`'s shim has, on any other.
+    let private onlyOn (runtime : EmulatedRuntime) : unit =
+        if FrameworkUnderTest.runtime () <> runtime then
+            Assert.Ignore $"The entry points that this test calls are those of %O{runtime}'s shim."
+
+    /// Whether the shim checks that a private number is that of the public point, and is in range. .NET 11.0.0's
+    /// does not over OpenSSL 3, where a later .NET 11's does, and PawPrint refuses what they disagree on.
+    let private checksPrivateNumbers (version : OpenSslVersion) : bool =
+        match FrameworkUnderTest.runtime (), version with
+        | EmulatedRuntime.Net10, _
+        | EmulatedRuntime.Net11, OpenSslVersion.V1_1_1w -> true
+        | EmulatedRuntime.Net11, OpenSslVersion.V3_0_2
+        | EmulatedRuntime.Net11, OpenSslVersion.V3_0_22
+        | EmulatedRuntime.Net11, OpenSslVersion.V3_5_10
+        | EmulatedRuntime.Net11, OpenSslVersion.V3_6_5 -> false
 
     let private run (version : OpenSslVersion) (name : string) (source : string) : IlMachineState =
         LinuxCoreLibFlavour.runOnLinuxFrameworkWith
@@ -37,6 +47,7 @@ module TestEcKeyNatives =
             (FrameworkUnderTest.requireLinuxFrameworkDirectory ())
             source
 
+    /// `CHECKS` is whether to import private numbers that are not those of the public point.
     let private source =
         """
 using System;
@@ -66,13 +77,28 @@ public class Program
         return changed;
     }
 
+    // The sum of two big-endian numbers, in one byte more than the longer.
+    static byte[] Sum(byte[] a, byte[] b)
+    {
+        byte[] sum = new byte[a.Length + 1];
+        int carry = 0;
+        for (int i = 1; i <= sum.Length; i++)
+        {
+            if (i <= a.Length) carry += a[^i];
+            if (i <= b.Length) carry += b[^i];
+            sum[^i] = (byte)carry;
+            carry >>= 8;
+        }
+        return sum;
+    }
+
     static void Import(ECCurve curve, byte[] x, byte[] y, byte[] d)
     {
         using ECDsa ec = ECDsa.Create();
         ec.ImportParameters(new ECParameters { Curve = curve, Q = new ECPoint { X = x, Y = y }, D = d });
     }
 
-    static int Check(ECCurve curve, string oid, int bits)
+    static int Check(ECCurve curve, string oid, int bits, string prime)
     {
         int bytes = (bits + 7) / 8;
         using ECDsa first = ECDsa.Create(curve);
@@ -107,33 +133,42 @@ public class Program
         }
 
         string name = bits.ToString();
-        // No bytes are no private number, which leaves a key that is nothing but a curve.
-        using ECDsa empty = ECDsa.Create();
-        empty.ImportParameters(new ECParameters { Curve = curve, D = new byte[0] });
-        if (empty.KeySize != bits) return 8;
-        Show(name + " public half of an empty key", () => empty.ExportParameters(false));
-        Show(name + " private half of an empty key", () => empty.ExportParameters(true));
         byte[] ones = new byte[bytes];
         Array.Fill(ones, (byte)255);
         byte[] zeros = new byte[bytes];
         Show(name + " private half of a public key", () => pub.ExportParameters(true));
         Show(name + " off the curve", () => Import(curve, whole.Q.X, Changed(whole.Q.Y), null));
         Show(name + " off the curve, and d too large", () => Import(curve, whole.Q.X, Changed(whole.Q.Y), ones));
+        byte[] longX = Sum(whole.Q.X, Convert.FromHexString(prime));
+        byte[] longY = Sum(whole.Q.Y, new byte[0]);
+        Show(name + " unreduced", () =>
+        {
+            using ECDsa ec = ECDsa.Create();
+            ec.ImportParameters(new ECParameters { Curve = curve, Q = new ECPoint { X = longX, Y = longY } });
+            if (!Same(ec.ExportParameters(false).Q.X, whole.Q.X)) Console.WriteLine("not reduced");
+        });
+        if (!CHECKS) return 0;
         Show(name + " another d", () => Import(curve, whole.Q.X, whole.Q.Y, Changed(whole.D)));
         Show(name + " d of 0", () => Import(curve, whole.Q.X, whole.Q.Y, zeros));
         Show(name + " d too large", () => Import(curve, whole.Q.X, whole.Q.Y, ones));
         Show(name + " d of 0 alone", () => Import(curve, null, null, zeros));
         Show(name + " d too large alone", () => Import(curve, null, null, ones));
+        // No bytes are no private number, which leaves a key that is nothing but a curve.
+        using ECDsa empty = ECDsa.Create();
+        empty.ImportParameters(new ECParameters { Curve = curve, D = new byte[0] });
+        if (empty.KeySize != bits) return 8;
+        Show(name + " public half of an empty key", () => empty.ExportParameters(false));
+        Show(name + " private half of an empty key", () => empty.ExportParameters(true));
         return 0;
     }
 
     public static int Main(string[] args)
     {
-        int result = Check(ECCurve.NamedCurves.nistP256, "1.2.840.10045.3.1.7", 256);
+        int result = Check(ECCurve.NamedCurves.nistP256, "1.2.840.10045.3.1.7", 256, "FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF");
         if (result != 0) return result;
-        result = Check(ECCurve.NamedCurves.nistP384, "1.3.132.0.34", 384);
+        result = Check(ECCurve.NamedCurves.nistP384, "1.3.132.0.34", 384, "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFF");
         if (result != 0) return 10 + result;
-        result = Check(ECCurve.NamedCurves.nistP521, "1.3.132.0.35", 521);
+        result = Check(ECCurve.NamedCurves.nistP521, "1.3.132.0.35", 521, "01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF");
         return result == 0 ? 0 : 20 + result;
     }
 }
@@ -141,14 +176,19 @@ public class Program
 
     [<TestCaseSource(nameof everyVersion)>]
     let ``keys go in and out, and a bad one throws what real .NET throws`` (version : OpenSslVersion) : unit =
-        requireNet10 ()
-        let terminalState = run version $"EcKey%O{version}.cs" source
+        let checks = checksPrivateNumbers version
+
+        let terminalState =
+            source.Replace ("CHECKS", (if checks then "true" else "false"))
+            |> run version $"EcKey%O{version}.cs"
+
         terminalState.LatchedExitCode |> shouldEqual 0
 
-        let offCurve, tooLarge, notOfPoint, infinity =
+        let offCurve, notReduced, tooLarge, notOfPoint, infinity =
             match version with
             | OpenSslVersion.V1_1_1w ->
                 ("1012606B", "EC_POINT_set_affine_coordinates:point is not on curve"),
+                ("100E5092", "EC_KEY_set_public_key_affine_coordinates:coordinates out of range"),
                 ("10102082", "ec_key_simple_check_key:wrong order"),
                 ("1010207B", "ec_key_simple_check_key:invalid private key"),
                 ("1010206A", "ec_key_simple_check_key:point at infinity")
@@ -157,29 +197,33 @@ public class Program
             | OpenSslVersion.V3_5_10
             | OpenSslVersion.V3_6_5 ->
                 ("0800006B", ":point is not on curve"),
+                ("08000092", ":coordinates out of range"),
                 ("0800007B", ":invalid private key"),
                 ("0800007B", ":invalid private key"),
                 ("0800006A", ":point at infinity")
 
+        let error (bits : int) (name : string) (code : string, text : string) : string =
+            $"%d{bits} %s{name}: %s{code} error:%s{code}:elliptic curve routines:%s{text}"
+
         let expected =
             [
                 for bits in [ 256 ; 384 ; 521 ] do
-                    // `CryptographicException`'s own message, because OpenSSL reports no error.
-                    $"%d{bits} public half of an empty key: 80131501 Error occurred during a cryptographic operation."
-                    $"%d{bits} private half of an empty key: 80131501 Error occurred during a cryptographic operation."
                     $"%d{bits} private half of a public key: 80131501 Object contains only the public half of a key pair. A private key must also be provided."
+                    error bits "off the curve" offCurve
+                    error bits "off the curve, and d too large" offCurve
 
-                    for name, (code, text) in
-                        [
-                            "off the curve", offCurve
-                            "off the curve, and d too large", offCurve
-                            "another d", notOfPoint
-                            "d of 0", notOfPoint
-                            "d too large", tooLarge
-                            "d of 0 alone", infinity
-                            "d too large alone", tooLarge
-                        ] do
-                        $"%d{bits} %s{name}: %s{code} error:%s{code}:elliptic curve routines:%s{text}"
+                    if checks then
+                        error bits "unreduced" notReduced
+                        error bits "another d" notOfPoint
+                        error bits "d of 0" notOfPoint
+                        error bits "d too large" tooLarge
+                        error bits "d of 0 alone" infinity
+                        error bits "d too large alone" tooLarge
+                        // `CryptographicException`'s own message, because OpenSSL reports no error.
+                        $"%d{bits} public half of an empty key: 80131501 Error occurred during a cryptographic operation."
+                        $"%d{bits} private half of an empty key: 80131501 Error occurred during a cryptographic operation."
+                    else
+                        $"%d{bits} unreduced: none"
             ]
 
         (OutputLogEntry.bytesFor FileDescriptorRole.StandardOutput terminalState.Kernel.OutputLog
@@ -269,8 +313,11 @@ public unsafe class Program
             .Replace ("BODY", body)
 
     [<TestCaseSource(nameof everyVersion)>]
-    let ``the entry points answer a hand-rolled P/Invoke as real OpenSSL does`` (version : OpenSslVersion) : unit =
-        requireNet10 ()
+    let ``the entry points of .NET 10 answer a hand-rolled P/Invoke as real OpenSSL does``
+        (version : OpenSslVersion)
+        : unit
+        =
+        onlyOn EmulatedRuntime.Net10
 
         let notReduced, offCurve =
             match version with
@@ -467,7 +514,7 @@ public unsafe class Program
         terminalState.BigNums |> OpenSslObjectTable.count |> shouldEqual 0
         terminalState.EvpPkeys |> OpenSslObjectTable.count |> shouldEqual 0
 
-    let private refused : TestCaseData list =
+    let private refusedOnNet10 : TestCaseData list =
         [
             "another curve", "CreateByOid(junk);", [ "CryptoNative_EcKeyCreateByOid" ; "junk" ]
             "another curve for an import",
@@ -504,9 +551,9 @@ public unsafe class Program
         ]
         |> List.map (fun (name, call, expected) -> TestCaseData(call, expected).SetArgDisplayNames name)
 
-    [<TestCaseSource(nameof refused)>]
-    let ``what is not modelled is refused by name`` (call : string, expected : string list) : unit =
-        requireNet10 ()
+    [<TestCaseSource(nameof refusedOnNet10)>]
+    let ``what is not modelled on .NET 10 is refused by name`` (call : string, expected : string list) : unit =
+        onlyOn EmulatedRuntime.Net10
         // Asked for here first because inside `Assert.Catch` the skip it gives, where there is no such
         // framework, would be caught as if the call had been refused.
         FrameworkUnderTest.requireLinuxFrameworkDirectory () |> ignore<string>
@@ -515,6 +562,258 @@ public unsafe class Program
             Assert.Catch (fun () ->
                 handRolled call
                 |> run OpenSslVersion.V3_5_10 "EcKeyRefused.cs"
+                |> ignore<IlMachineState>
+            )
+
+        for expected in expected do
+            exn.Message |> shouldContainText expected
+
+    /// `BODY` runs with `p` 200 bytes, and in it `Off` leaves an error in the queue.
+    let private handRolledOnNet11 (body : string) : string =
+        """
+using System;
+using System.Runtime.InteropServices;
+
+public unsafe class Program
+{
+    const string Lib = "libSystem.Security.Cryptography.Native.OpenSsl";
+
+    [DllImport(Lib, EntryPoint = "CryptoNative_EnsureOpenSslInitialized")] static extern int EnsureOpenSslInitialized();
+    [DllImport(Lib, EntryPoint = "CryptoNative_ErrGetExceptionError")] static extern ulong GetError(int* isAllocFailure);
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpPKeyCreateByEcParameters")] static extern int Create(IntPtr* pkey, byte* oid, byte* qx, int qxLength, byte* qy, int qyLength, byte* d, int dLength, int* keySize);
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpPKeyGenerateByEcCurveOid")] static extern int Generate(IntPtr* pkey, byte* oid, int* keySize);
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpPKeyGetEcKeySize")] static extern int GetSize(IntPtr pkey);
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpPKeyGetEcGroupNid")] static extern int GetName(IntPtr pkey, int* nid);
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpPKeyEcHasExplicitEncoding")] static extern int IsExplicit(IntPtr pkey);
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpPKeyGetEcKeyParameters")] static extern int GetParameters(IntPtr pkey, int includePrivate, IntPtr* x, int* xLength, IntPtr* y, int* yLength, IntPtr* d, int* dLength);
+    [DllImport(Lib, EntryPoint = "CryptoNative_BigNumDestroy")] static extern void DestroyNumber(IntPtr number);
+    [DllImport(Lib, EntryPoint = "CryptoNative_BigNumToBinary")] static extern int ToBinary(IntPtr number, byte* to);
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpPkeyCreate")] static extern IntPtr CreatePkey();
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpPkeyDestroy")] static extern void Destroy(IntPtr pkey);
+    [DllImport(Lib, EntryPoint = "CryptoNative_UpRefEvpPkey")] static extern int UpRef(IntPtr pkey);
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpPKeyBits")] static extern int Bits(IntPtr pkey);
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpPKeyType")] static extern int Type(IntPtr pkey);
+    [DllImport(Lib, EntryPoint = "CryptoNative_RsaGenerateKey")] static extern IntPtr GenerateRsa(int bits);
+
+    static void Off()
+    {
+        byte one = 1;
+        IntPtr pkey;
+        fixed (byte* p256 = "prime256v1\0"u8) Create(&pkey, p256, &one, 1, &one, 1, null, 0, null);
+    }
+
+    public static int Main(string[] args)
+    {
+        if (EnsureOpenSslInitialized() != 0) return 250;
+        byte* p = stackalloc byte[200];
+        for (int i = 0; i < 200; i++) p[i] = 0xAA;
+        // Reading here would end the process.
+        byte* unreadable = (byte*)16;
+        byte one = 1;
+        byte zero = 0;
+        IntPtr key = IntPtr.Zero, x, y, d;
+        int size = -1, xLength = -1, yLength = -1, dLength = -1;
+        fixed (byte* p256 = "1.2.840.10045.3.1.7\0"u8)
+        fixed (byte* p384 = "secp384r1\0"u8)
+        fixed (byte* p521 = "1.3.132.0.35\0"u8)
+        fixed (byte* junk = "junk\0"u8)
+        {
+            BODY
+        }
+        return 0;
+    }
+}
+"""
+            .Replace ("BODY", body)
+
+    [<TestCaseSource(nameof everyVersion)>]
+    let ``the entry points of .NET 11 answer a hand-rolled P/Invoke as real OpenSSL does``
+        (version : OpenSslVersion)
+        : unit
+        =
+        onlyOn EmulatedRuntime.Net11
+
+        let offCurve, ofLegacy =
+            match version with
+            | OpenSslVersion.V1_1_1w -> "0x1012606B", "true"
+            | OpenSslVersion.V3_0_2
+            | OpenSslVersion.V3_0_22
+            | OpenSslVersion.V3_5_10
+            | OpenSslVersion.V3_6_5 -> "0x0800006B", "false"
+
+        let body =
+            """
+            Off();
+            if (Generate(&key, p521, &size) != 1 || size != 521 || GetError(null) != 0) return 1;
+            if (GetSize(key) != 521 || GetName(key, &size) != 1 || size != 716 || IsExplicit(key) != 0) return 2;
+            if (Bits(key) != 521 || Type(key) != 408) return 3;
+            // The numbers that it gives out are the guest's, and outlive the key.
+            Off();
+            if (GetParameters(key, 1, &x, &xLength, &y, &yLength, &d, &dLength) != 1 || GetError(null) != 0) return 4;
+            if (UpRef(key) != 1) return 5;
+            Destroy(key);
+            if (GetSize(key) != 521) return 6;
+            Destroy(key);
+            if (ToBinary(d, p) != dLength || xLength > 66 || yLength > 66 || dLength > 66) return 7;
+            DestroyNumber(x);
+            DestroyNumber(y);
+            DestroyNumber(d);
+            if (Generate(&key, p384, null) != 1 || GetSize(key) != 384 || GetName(key, &size) != 1 || size != 715) return 8;
+            Destroy(key);
+
+            // What the C screens. None of these touches the error that is there already.
+            key = (IntPtr)7;
+            size = 9;
+            Off();
+            if (Generate(null, p256, &size) != 0 || Generate(&key, null, &size) != 0) return 9;
+            if (Create(null, p256, null, 0, null, 0, &one, 1, &size) != 0 || Create(&key, null, null, 0, null, 0, &one, 1, &size) != 0) return 10;
+            if (key != (IntPtr)7 || size != 9 || GetError(null) != OFFCURVE) return 11;
+            Off();
+            if (GetSize(IntPtr.Zero) != 0 || GetName(IntPtr.Zero, null) != 0 || IsExplicit(IntPtr.Zero) != -1) return 12;
+            if (GetName(IntPtr.Zero, &size) != 0 || size != 0) return 13;
+            size = 9;
+            IntPtr empty = CreatePkey();
+            Off();
+            if (GetSize(empty) != 0 || GetName(empty, &size) != 0 || size != 0 || IsExplicit(empty) != -1) return 14;
+            if (GetError(null) != OFFCURVE) return 15;
+            Destroy(empty);
+            IntPtr rsa = GenerateRsa(512);
+            size = 9;
+            Off();
+            if (GetSize(rsa) != 0 || GetName(rsa, &size) != 0 || size != 0 || IsExplicit(rsa) != -1) return 16;
+            if (GetError(null) != OFFCURVE) return 17;
+            Destroy(rsa);
+
+            // The private number 1, whose public point is the generator.
+            Off();
+            if (Create(&key, p256, null, 0, null, 0, &one, 1, null) != 1 || GetError(null) != 0) return 18;
+            Off();
+            if (GetSize(key) != 256 || IsExplicit(key) != 0 || GetName(key, &size) != 1 || GetName(key, null) != 0) return 19;
+            if (GetError(null) != OFFCURVE) return 34;
+            if (GetParameters(key, 1, &x, &xLength, &y, &yLength, &d, &dLength) != 1 || xLength != 32 || yLength != 32 || dLength != 1) return 20;
+            if (ToBinary(x, p + 1) != 32 || p[1] != 0x6B || ToBinary(y, p + 33) != 32 || p[64] != 0xF5 || ToBinary(d, p + 65) != 1 || p[65] != 1) return 21;
+            DestroyNumber(x);
+            DestroyNumber(y);
+            DestroyNumber(d);
+            if (GetParameters(key, 0, &x, &xLength, &y, &yLength, &d, &dLength) != 1 || d != IntPtr.Zero || dLength != 0) return 22;
+            DestroyNumber(x);
+            DestroyNumber(y);
+            Destroy(key);
+
+            // The public half alone, with zeros before a coordinate, and no bytes for the private number.
+            p[0] = 0;
+            if (Create(&key, p256, p, 33, p + 33, 32, unreadable, 0, &size) != 1 || size != 256) return 23;
+            x = y = d = (IntPtr)7;
+            Off();
+            if (GetParameters(key, 1, &x, &xLength, &y, &yLength, &d, &dLength) != -1 || GetError(null) != 0) return 24;
+            if (x != IntPtr.Zero || y != IntPtr.Zero || d != IntPtr.Zero || xLength != 0 || yLength != 0 || dLength != 0) return 25;
+            Destroy(key);
+            key = (IntPtr)7;
+            size = 9;
+            if (Create(&key, p256, &zero, 1, p + 33, 32, &one, 1, &size) != 0 || key != IntPtr.Zero || size != 0 || GetError(null) != OFFCURVE) return 26;
+
+            // One coordinate is as good as none, but over OpenSSL 1.1.1 the private number then goes unread too.
+            for (int i = 0; i < 4; i++)
+            {
+                int made = i switch
+                {
+                    0 => Create(&key, p256, unreadable, 32, null, 0, &one, 1, &size),
+                    1 => Create(&key, p256, null, 0, unreadable, 32, &one, 1, &size),
+                    2 => Create(&key, p256, null, 5, null, 0, &one, 1, &size),
+                    _ => Create(&key, p256, null, 0, null, 5, &one, 1, &size),
+                };
+                int got = GetParameters(key, 1, &x, &xLength, &y, &yLength, &d, &dLength);
+                if (made != 1 || size != 256 || got != (LEGACY ? 0 : 1) || GetError(null) != 0) return 27;
+                DestroyNumber(x);
+                DestroyNumber(y);
+                DestroyNumber(d);
+                Destroy(key);
+            }
+
+            // The key is cleared before anything is read. Its first byte is the X of a good point otherwise.
+            fixed (byte* smallY = Convert.FromHexString("459243B9AA581806FE913BCE99817ADE11CA503C64D9A3C533415C083248FBCC"))
+            {
+                IntPtr both = (IntPtr)5;
+                if (Create(&key, p256, (byte*)&both, 1, smallY, 32, null, 0, &size) != 1) return 28;
+                Destroy(key);
+                if (Create(&both, p256, (byte*)&both, 1, smallY, 32, null, 0, &size) != 0 || GetError(null) != OFFCURVE) return 33;
+            }
+            // Before OpenSSL 3 the pointer is written over the size.
+            if (LEGACY)
+            {
+                if (Generate(&key, p256, (int*)&key) != 1 || GetSize(key) != 256) return 35;
+                Destroy(key);
+                if (Create(&key, p256, null, 0, null, 0, &one, 1, (int*)&key) != 1 || GetSize(key) != 256) return 36;
+                Destroy(key);
+            }
+            // A bad point is enough without the private number, but OpenSSL 3 is given that first.
+            if (LEGACY && (Create(&key, p256, &zero, 1, &zero, 1, unreadable, 32, &size) != 0 || GetError(null) != OFFCURVE)) return 29;
+            // The last length to be written is that of the private number, or over OpenSSL 3 that of Y.
+            if (Create(&key, p256, null, 0, null, 0, &one, 1, null) != 1) return 30;
+            if (GetParameters(key, 1, &x, &size, &y, &size, &d, &size) != 1 || size != (LEGACY ? 1 : 32)) return 31;
+            DestroyNumber(x);
+            DestroyNumber(y);
+            DestroyNumber(d);
+            if (GetParameters(key, 0, &x, &size, &y, &size, &d, &size) != 1 || size != (LEGACY ? 0 : 32)) return 32;
+            DestroyNumber(x);
+            DestroyNumber(y);
+            Destroy(key);
+"""
+                .Replace("OFFCURVE", offCurve)
+                .Replace ("LEGACY", ofLegacy)
+
+        let terminalState =
+            run version $"EcKeyHandRolledOnNet11%O{version}.cs" (handRolledOnNet11 body)
+
+        terminalState.LatchedExitCode |> shouldEqual 0
+        terminalState.EcKeys |> OpenSslObjectTable.count |> shouldEqual 0
+        terminalState.BigNums |> OpenSslObjectTable.count |> shouldEqual 0
+        terminalState.EvpPkeys |> OpenSslObjectTable.count |> shouldEqual 0
+
+    let private refusedOnNet11 : TestCaseData list =
+        let create = "CryptoNative_EvpPKeyCreateByEcParameters"
+        let unchecked = [ create ; ".NET 11.0.0 makes a key" ]
+
+        let generator =
+            """byte[] g = Convert.FromHexString("6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C2964FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5"); for (int i = 0; i < 64; i++) p[i] = g[i]; """
+
+        [
+            "another curve", "Generate(&key, junk, &size);", [ "CryptoNative_EvpPKeyGenerateByEcCurveOid" ; "junk" ]
+            "another curve for an import", "Create(&key, junk, p, 32, p, 32, null, 0, &size);", [ create ; "junk" ]
+            "a negative length", "Create(&key, p256, p, 32, p, -1, null, 0, &size);", [ create ; "qyLength is -1" ]
+            "another private number",
+            generator
+            + "byte two = 2; Create(&key, p256, p, 32, p + 32, 32, &two, 1, &size);",
+            unchecked @ [ "PrivateNumberNotOfPoint" ]
+            "a private number that is too large",
+            generator + "Create(&key, p256, p, 32, p + 32, 32, p + 32, 33, &size);",
+            unchecked @ [ "PrivateNumberTooLarge" ]
+            "a private number of 0",
+            "Create(&key, p256, null, 0, null, 0, &zero, 1, &size);",
+            unchecked @ [ "PointAtInfinity" ]
+            "no numbers", "Create(&key, p256, null, 0, null, 0, null, 0, &size);", unchecked @ [ "no numbers" ]
+            "the numbers of an RSA key",
+            "GetParameters(GenerateRsa(512), 0, &x, &xLength, &y, &yLength, &d, &dLength);",
+            [ "CryptoNative_EvpPKeyGetEcKeyParameters" ; "RSA key" ]
+            "the numbers of an empty EVP_PKEY",
+            "GetParameters(CreatePkey(), 0, &x, &xLength, &y, &yLength, &d, &dLength);",
+            [ "CryptoNative_EvpPKeyGetEcKeyParameters" ; "not been given a key" ]
+            "a key that has been freed",
+            "Generate(&key, p256, null); Destroy(key); GetSize(key);",
+            [ "CryptoNative_EvpPKeyGetEcKeySize" ; "EVP_PKEY #1" ; "not live" ]
+        ]
+        |> List.map (fun (name, call, expected) -> TestCaseData(call, expected).SetArgDisplayNames name)
+
+    [<TestCaseSource(nameof refusedOnNet11)>]
+    let ``what is not modelled on .NET 11 is refused by name`` (call : string, expected : string list) : unit =
+        onlyOn EmulatedRuntime.Net11
+        // As in the test for .NET 10.
+        FrameworkUnderTest.requireLinuxFrameworkDirectory () |> ignore<string>
+
+        let exn =
+            Assert.Catch (fun () ->
+                handRolledOnNet11 call
+                |> run OpenSslVersion.V3_5_10 "EcKeyRefusedOnNet11.cs"
                 |> ignore<IlMachineState>
             )
 
