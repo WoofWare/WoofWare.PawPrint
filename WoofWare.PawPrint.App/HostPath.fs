@@ -27,6 +27,13 @@ module internal HostPath =
     [<DllImport("libSystem.Native", EntryPoint = "SystemNative_RealPath", SetLastError = true)>]
     extern nativeint private systemNativeRealPath([<MarshalAs(UnmanagedType.LPUTF8Str)>] string path)
 
+    [<DllImport("libSystem.Native", EntryPoint = "SystemNative_Access", SetLastError = true)>]
+    extern int private systemNativeAccess([<MarshalAs(UnmanagedType.LPUTF8Str)>] string path, int mode)
+
+    /// Whether `path` names something, once its links are followed, as `access(path, F_OK)` says and
+    /// so as the host's `file_exists` does. `Path.Exists` says yes to a link that leads nowhere.
+    let exists (path : string) : bool = systemNativeAccess (path, 0) = 0
+
     /// `bytes`, a path the host's kernel returned, as a string the App can open again: `Error`,
     /// naming the bytes, unless they are valid UTF-8. .NET opens a file by the UTF-8 encoding of
     /// its name, so a name that is not UTF-8 has no string that names it, and a lossy decoding
