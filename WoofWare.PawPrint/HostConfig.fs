@@ -27,6 +27,9 @@ type GuestConfig =
         /// is not the entry image or cannot be opened to check, since CoreCLR would run that file. So
         /// a caller that passes a publish's image as a stream on its file opens it with
         /// `FileShare.Read`.
+        ///
+        /// Each file is read to its end when it is needed. That each is a regular file is the
+        /// caller's to ensure: reading a named pipe or a device can wait for ever.
         Assemblies : TrustedPlatformAssemblies
         /// The simulated process's kernel-visible state: environment, processor
         /// count, virtual clock, platform identity.

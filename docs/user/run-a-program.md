@@ -127,9 +127,15 @@ let runGuest
     ending runEnd, (RunEnd.state runEnd).Kernel.OutputLog
 ```
 
-`findAssemblies` is exact for a self-contained program.
-For any other, it can differ from `dotnet` when your program ships an assembly that the runtime has too: `findAssemblies` prefers your program's, where `dotnet` compares the versions that their `deps.json` files give.
-`HostPolicy.resolveTpa` makes that comparison, and [HostAssemblies.fs](../../WoofWare.PawPrint.App/HostAssemblies.fs) shows how to call it.
+`findAssemblies` goes by which files are there, where `dotnet` goes by the `deps.json` files of your program and of the runtime.
+The two agree on a program which `dotnet publish --self-contained` wrote to an empty directory, if every DLL there is one that its `deps.json` lists.
+Otherwise they can differ:
+
+* `findAssemblies` finds a DLL that no `deps.json` lists, such as one copied there by hand or left by an earlier build. `dotnet` does not.
+* `findAssemblies` misses a DLL that your program's `deps.json` lists in a subdirectory, such as `runtimes/linux-x64/lib`, where a publish for no particular platform puts them.
+* Where your program and the runtime both have an assembly, `findAssemblies` takes your program's. `dotnet` compares the versions that the `deps.json` files give.
+
+`HostPolicy.resolveTpa` decides as `dotnet` does, and [HostAssemblies.fs](../../WoofWare.PawPrint.App/HostAssemblies.fs) shows how to call it.
 An assembly that `assemblies` does not name cannot be loaded, even if it is beside your DLL.
 
 The example leaves two fields of `GuestConfig` at their defaults, where `dotnet MyCoolDll.dll` would fill them in:
