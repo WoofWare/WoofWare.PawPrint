@@ -5,7 +5,8 @@ open System.Reflection.Metadata
 
 /// Why a loader declined to bind an AssemblyReference.
 type AssemblyLoadFailure =
-    /// Nowhere the loader is willing to look supplies this assembly.
+    /// Nowhere the loader is willing to look supplies this assembly, or what is there is older than
+    /// the reference asks for.
     | NoSuchAssembly of WoofWare.PawPrint.AssemblyReference
 
     /// The reference is not in the load context, and this loader is not permitted to read files
@@ -16,7 +17,7 @@ type AssemblyLoadFailure =
     override this.ToString () : string =
         match this with
         | AssemblyLoadFailure.NoSuchAssembly reference ->
-            $"Could not find a readable DLL in any runtime dir with name %s{reference.Name.Name}.dll"
+            $"Could not find a readable DLL named %s{reference.Name.Name}.dll, no older than the reference to it asks for, in any runtime dir: %s{reference.FullName}"
         | AssemblyLoadFailure.LoadingNotPermitted reference ->
             let referencedIn = snd reference.Handle
 

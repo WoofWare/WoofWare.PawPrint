@@ -729,13 +729,25 @@ module TestAssemblyBinding =
         |> shouldEqual (requested 10us unspecified unspecified unspecified)
 
     [<Test>]
-    let ``mayFoldToSameName flags a non-ASCII name of the request's length`` () : unit =
+    let ``mayFoldToSameName flags names which differ only where one is not ASCII, or by ASCII case`` () : unit =
         AssemblyBinding.mayFoldToSameName "B\u0131ndProbe" "BindProbe"
         |> shouldEqual true
 
         AssemblyBinding.mayFoldToSameName "B\u0131ndProbe" "Bind" |> shouldEqual false
         AssemblyBinding.mayFoldToSameName "BindProbe" "BINDPROBE" |> shouldEqual false
         AssemblyBinding.mayFoldToSameName "OtherName" "BindProbe" |> shouldEqual false
+
+        AssemblyBinding.mayFoldToSameName "BINDProbe" "b\u0131ndProbe"
+        |> shouldEqual true
+
+        AssemblyBinding.mayFoldToSameName "B\u0131ndProbe" "B\u0131ndProbe"
+        |> shouldEqual false
+
+        AssemblyBinding.mayFoldToSameName "B\u0131ndProbe" "b\u0131ndprobe"
+        |> shouldEqual false
+
+        AssemblyBinding.mayFoldToSameName "B\u0131ndOther" "BindProbe"
+        |> shouldEqual false
 
     /// CoreCLR refuses any manifest that sets a content-type bit, the reserved values as well as
     /// WindowsRuntime; `AssemblyName.ContentType` folds the reserved ones back to `Default`, so

@@ -101,8 +101,9 @@ module RequestedArchitecture =
         else RequestedArchitecture.Unspecified
 
 /// <summary>
-/// What of a guest's `Assembly.Load` (or assembly-qualified `Type.GetType`) request decides the
-/// binding, once the request has been admitted.
+/// What of a request to bind an assembly decides the binding, once the request has been admitted: a
+/// guest's `Assembly.Load` or assembly-qualified `Type.GetType`, or a reference in an assembly's
+/// metadata.
 /// </summary>
 /// <remarks>
 /// The rest of the request reaches only the display name a failure reports. Its public key token
@@ -130,14 +131,9 @@ type AssemblyBindResult =
     | NotFound
 
 /// <summary>
-/// Binding an assembly by display name, as CoreCLR's default load context does it.
+/// Binding an assembly by name, as CoreCLR's default load context does it, whether a guest built the
+/// name at run time or an assembly's metadata holds it.
 /// </summary>
-/// <remarks>
-/// A reference from one assembly's metadata to another is bound by <c>TypeResolution</c>; this
-/// module answers the other way an assembly gets named, by a string a guest built at run time.
-/// The two share one disk probe, <see cref="AssemblyProbe"/>, so that a name reaches the same
-/// file whichever way it arrived.
-/// </remarks>
 [<RequireQualifiedAccess>]
 module AssemblyBinding =
 
@@ -204,16 +200,25 @@ module AssemblyBinding =
 
     /// <summary>
     /// Might CoreCLR's case-insensitive comparison of simple names, which folds character by
-    /// character by rules of its own, equate <paramref name="candidate"/> with the ASCII
-    /// <paramref name="request"/> where an ordinal comparison ignoring case does not?
+    /// character by rules of its own, disagree with an ordinal comparison ignoring case about
+    /// whether <paramref name="candidate"/> and <paramref name="request"/> are the same name?
     /// </summary>
     /// <remarks>
-    /// Only if the candidate is not ASCII (between two ASCII names the rules agree) and has the
-    /// request's length (the folding is per character). Conservative: it says yes to pairs the
-    /// rules may still tell apart, so that a caller refusing on it refuses every pair they don't.
+    /// Only if they have the same length (the folding is per character) and differ where one of them
+    /// is not ASCII (between two ASCII characters the rules agree), and nowhere that the rules agree
+    /// they differ. Conservative: it says yes to pairs the rules may still tell apart, so that a caller
+    /// refusing on it refuses every pair they don't.
     /// </remarks>
     let mayFoldToSameName (candidate : string) (request : string) : bool =
-        not (isAscii candidate) && candidate.Length = request.Length
+        let undecided (a : char) (b : char) : bool =
+            a <> b && (a > '\u007F' || b > '\u007F')
+
+        let mayFold (a : char) (b : char) : bool =
+            undecided a b || Char.ToUpperInvariant a = Char.ToUpperInvariant b
+
+        candidate.Length = request.Length
+        && Seq.forall2 mayFold candidate request
+        && Seq.exists2 undecided candidate request
 
     /// <summary>
     /// <c>BINDER_SPACE::AssemblyName::IsNeutralCulture</c>: a culture never set, the empty
@@ -279,8 +284,8 @@ module AssemblyBinding =
     /// otherwise), and failing that the runtime directories are probed.
     /// </summary>
     /// <remarks>
-    /// The caller must admit an ASCII simple name, a neutral culture, and flags accepted by
-    /// <see cref="unsupportedFlags"/>, and handle CoreLib and its satellite before calling here.
+    /// The caller must admit a neutral culture and no content type, and handle CoreLib and its
+    /// satellite before calling here.
     ///
     /// CoreCLR remembers both the requests that bound and those that failed, and consults both
     /// before binding again. Neither is modelled, because neither is observable for the requests
@@ -288,7 +293,7 @@ module AssemblyBinding =
     /// never unloaded, so binding afresh gives the answer the cache would, except after a miss
     /// whose cause the failure cache's key leaves out. That key is the name, version, culture and
     /// token, so there are two such causes. On .NET 10 one is a content type, which
-    /// <see cref="unsupportedFlags"/> refuses. The other is a processor architecture, which this
+    /// the caller does not admit. The other is a processor architecture, which this
     /// function refuses when an assembly answers to the rest of the request and the architecture
     /// might exclude it. When nothing answers to the rest of the request, the architecture is not
     /// the cause: the request without it misses too.
@@ -451,3 +456,74 @@ module AssemblyBinding =
 
             let assemblies = assemblies.WithLoadedAssembly read
             AssemblyBindResult.Bound (assemblies, assemblies.ByDefinitionName read.DefinitionFullName)
+
+    /// <summary>
+    /// Bind <paramref name="reference"/>, a row of <paramref name="referencedIn"/>'s
+    /// <c>AssemblyRef</c> table which the load context does not resolve
+    /// (<c>LoadedAssemblies.TryResolveReference</c>), and record what it bound, so that the load
+    /// context resolves it from then on.
+    /// </summary>
+    /// <remarks>
+    /// CoreCLR binds such a reference as it does a guest's request for the same name
+    /// (<see cref="tryBind"/>): the assembly may be newer than the reference asks for, but not older,
+    /// and its public key token does not matter. So the .NET Framework compatibility facades, which
+    /// ask for <c>Version=0.0.0.0</c>, bind whatever is there. A reference to CoreLib binds it
+    /// whatever version it asks for.
+    ///
+    /// Fails on a reference which names a culture or sets a content type, neither of which a compiler
+    /// emits for code.
+    /// </remarks>
+    let tryBindReference
+        (loggerFactory : ILoggerFactory)
+        (dotnetRuntimeDirs : AssemblySource)
+        (referencedIn : DumpedAssembly)
+        (reference : WoofWare.PawPrint.AssemblyReference)
+        (assemblies : LoadedAssemblies)
+        : AssemblyBindResult
+        =
+        let simpleName = reference.Name.Name
+
+        let bound =
+            if isCoreLibName simpleName then
+                match
+                    AssemblyProbe.tryReadFromRuntimeDirs
+                        loggerFactory
+                        assemblies.NativeRuntime
+                        dotnetRuntimeDirs
+                        simpleName
+                with
+                | None -> AssemblyBindResult.NotFound
+                | Some coreLib -> AssemblyBindResult.Bound (assemblies, coreLib)
+            else
+
+            let culture = referencedIn.Strings reference.Culture
+
+            if not (isNeutralCulture (Some culture)) then
+                failwith
+                    $"TODO: %s{referencedIn.DefinitionFullName} references %s{reference.FullName}, which names the culture '%s{culture}'; satellite binding is not modelled"
+
+            let contentType = reference.Flags &&& AssemblyFlags.ContentTypeMask
+
+            if contentType <> enum<AssemblyFlags> 0 then
+                failwith
+                    $"TODO: %s{referencedIn.DefinitionFullName} references %s{reference.FullName} with the content type %O{contentType}, which .NET versions bind differently"
+
+            let request : AssemblyLoadRequest =
+                {
+                    SimpleName = simpleName
+                    Version =
+                        {
+                            Major = uint16 reference.Version.Major
+                            Minor = uint16 reference.Version.Minor
+                            Build = uint16 reference.Version.Build
+                            Revision = uint16 reference.Version.Revision
+                        }
+                    Architecture = RequestedArchitecture.ofFlags (int reference.Flags)
+                }
+
+            tryBind loggerFactory dotnetRuntimeDirs request assemblies
+
+        match bound with
+        | AssemblyBindResult.NotFound -> AssemblyBindResult.NotFound
+        | AssemblyBindResult.Bound (assemblies, bound) ->
+            assemblies.WithBoundReference reference bound |> AssemblyBindResult.Bound

@@ -1415,6 +1415,44 @@ public class Outer<T>
             |> Option.map (fun found -> found.DefinitionFullName)
             |> shouldEqual (Some target.DefinitionFullName)
 
+    [<TestCase("AssemblyCulture(\"fr\")", "names the culture 'fr'")>]
+    [<TestCase("AssemblyFlags((System.Reflection.AssemblyNameFlags)0x200)", "with the content type")>]
+    let ``tryLoadAssembly refuses a reference that names a culture or sets a content type``
+        (attribute : string, reason : string)
+        : unit
+        =
+        let target =
+            compileLibrary
+                "Unmodelled.Target"
+                []
+                [
+                    $"[assembly: System.Reflection.%s{attribute}] namespace N; public class T {{ }}"
+                ]
+
+        let referencing =
+            compileLibrary
+                "Unmodelled.Referencing"
+                [ metadataReferenceFromImage target ]
+                [ "namespace N; public class C { public static T M() => new T(); }" ]
+            |> dumpedAssembly (Some "Unmodelled.Referencing.dll")
+
+        let handle =
+            referencing.AssemblyReferences
+            |> Seq.filter (fun (KeyValue (_, assemblyRef)) -> assemblyRef.Name.Name = "Unmodelled.Target")
+            |> Seq.map (fun (KeyValue (handle, _)) -> handle)
+            |> Seq.exactlyOne
+
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        let ex =
+            Assert.Throws<System.Exception> (fun () ->
+                TypeResolution.tryLoadAssembly loggerFactory [] referencing handle (loadedAssemblies [])
+                |> ignore
+            )
+
+        Assert.That (ex.Message, Does.Contain reason)
+
     /// One argument per position, all distinct, so that a substitution which permutes or repeats
     /// its inputs is visible in the result.
     let private distinctPrimitiveArgs (count : int) : ImmutableArray<TypeDefn> =

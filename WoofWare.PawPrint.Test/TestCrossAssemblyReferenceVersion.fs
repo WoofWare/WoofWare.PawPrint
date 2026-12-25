@@ -80,6 +80,26 @@ public static class Program
             [ build present 7 ]
             (compiledAgainst asked 32)
 
+    [<Test>]
+    let ``A reference binds an assembly whose name is not ASCII`` () : unit =
+        let library = "ReferenceVersion.Bibliothèque"
+
+        CrossAssemblyHarness.runTest
+            {
+                Assemblies =
+                    [
+                        CrossAssemblySpec.library
+                            library
+                            []
+                            [ "public static class Lib { public static int Answer() => 7; }" ]
+                        { entry with
+                            References = [ library ]
+                        }
+                    ]
+                EntryAssemblyName = entry.Name
+                ExpectedReturnCode = 7
+            }
+
     let private middle = "ReferenceVersion.Middle"
 
     /// A library that passes on what `ReferenceVersion.Lib` returns.
