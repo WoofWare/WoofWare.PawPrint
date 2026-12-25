@@ -375,6 +375,11 @@ namespace System.Web
     /// `WoofWare.PawPrint.App`, as a user runs it, on the test host's own runtime.
     [<Test>]
     let ``WoofWare.PawPrint.App binds a self-contained application's own assemblies`` () : unit =
+        let servicing = "/opt/coreservicing"
+
+        if Path.Exists servicing then
+            Assert.Inconclusive $"%s{servicing} exists, so the App refuses every launch on this machine."
+
         let root =
             FrameworkUnderTest.resolveLinks (Directory.CreateTempSubdirectory "pawprint-self-contained-").FullName
 
