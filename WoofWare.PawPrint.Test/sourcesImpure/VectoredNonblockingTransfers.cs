@@ -232,12 +232,16 @@ unsafe class Program
     // the second iovec's bytes changing before the reader makes room for them.
     static int WritesInParts()
     {
-        const int half = 70_000;
-        (IntPtr reader, IntPtr writer) = MakePipe(0);
-        byte* bytes = (byte*)NativeMemory.AllocZeroed(2 * half);
+        // Each iovec is as long as another pipe is deep, so the last byte always waits.
+        (IntPtr reader, IntPtr writer) = MakePipe(NonBlockWrite);
+        int half = Fill(writer);
+        if (half <= 0) return 4;
+        if (SystemNative_Close(reader) != 0 || SystemNative_Close(writer) != 0) return 5;
+        (reader, writer) = MakePipe(0);
+        byte* bytes = (byte*)NativeMemory.AllocZeroed((nuint)(2 * half));
         IOVector* vectors = stackalloc IOVector[2];
-        vectors[0] = new IOVector { Base = bytes, Count = half };
-        vectors[1] = new IOVector { Base = bytes + half, Count = half };
+        vectors[0] = new IOVector { Base = bytes, Count = (UIntPtr)half };
+        vectors[1] = new IOVector { Base = bytes + half, Count = (UIntPtr)half };
         byte[] came = new byte[2 * half];
         Thread other = Later(500, () =>
         {
