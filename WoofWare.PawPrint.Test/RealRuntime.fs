@@ -903,14 +903,22 @@ module RealRuntime =
                     | None -> ()
 
                     // These land beside the guest, where the host reads them to decide which
-                    // assemblies the guest can bind. PawPrint's guest is an image with no directory.
+                    // assemblies the guest can bind and which CoreCLR runs it, and where CoreCLR looks
+                    // for native libraries. PawPrint's guest is an image with no directory.
                     let readByHost =
-                        [ ".dll" ; ".exe" ; ".deps.json" ; ".runtimeconfig.dev.json" ]
+                        [
+                            ".dll"
+                            ".exe"
+                            ".so"
+                            ".dylib"
+                            ".deps.json"
+                            ".runtimeconfig.dev.json"
+                        ]
                         |> List.exists (fun suffix -> name.EndsWith (suffix, StringComparison.OrdinalIgnoreCase))
 
                     if readByHost then
                         failwith
-                            $"The filesystem seed declares \"%s{name}\" at its root, which this oracle would write beside the guest, where .NET's host may take it for part of the guest and bind assemblies by it. PawPrint would not. Put it in a subdirectory."
+                            $"The filesystem seed declares \"%s{name}\" at its root, which this oracle would write beside the guest, where .NET may take it for part of the guest, and bind or load by it. PawPrint would not. Put it in a subdirectory."
 
                 // The oracle writes every entry as whoever is running the tests,
                 // and cannot give one to anyone else without privileges it does
