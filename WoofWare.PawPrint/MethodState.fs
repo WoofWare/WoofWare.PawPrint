@@ -426,8 +426,6 @@ type NativeLocals =
     /// `MessageHeader` before its `sendmsg` loop. The kernel reads the iovec array and
     /// the name it points to again on each call; the shim does not.
     | SendMessageHeader of WoofWare.PosixKernel.MessageHeader<KernelAddress>
-    /// `SystemNative_SendFile` is inside its Darwin build's loop.
-    | SendFileLoop of loop : SendFileLoop
     /// `SystemNative_WaitForSocketEvents` is inside `WaitForSocketEventsInner`'s loop,
     /// past the wrapper's screens, which a call made again does not run: `*count` is
     /// read again, by the syscall alone.
@@ -444,6 +442,8 @@ type NativeLocals =
     /// sleep on an object's monitor, and carries on from `sleep` when the thread next runs
     /// (`SyncBlockMonitor.resume`).
     | MonitorSleep of sleep : MonitorSleep
+    /// `SystemNative_SendFile` is inside its Darwin build's loop.
+    | SendFileLoop of loop : SendFileLoop
 
 /// What happens when a frame with runtime async's calling convention leaves by suspension, which
 /// whatever made the call decided when it made it (decision 18 of

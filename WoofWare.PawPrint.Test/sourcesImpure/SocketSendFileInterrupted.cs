@@ -51,6 +51,9 @@ unsafe class Program
 
     static int Handled;
     static bool Returned;
+
+    // Whether the call had returned before the peer read anything.
+    static bool ReturnedUnread;
     static long Received;
     static int Failed;
 
@@ -80,6 +83,7 @@ unsafe class Program
         for (int i = 0; i < 100 && Volatile.Read(ref Handled) == 0; i++) Thread.Sleep(20);
         if (Volatile.Read(ref Handled) != 1) Failed = 2;
 
+        ReturnedUnread = Volatile.Read(ref Returned);
         int total = 0;
         while (total < Bytes.Length)
         {
@@ -143,11 +147,11 @@ unsafe class Program
         else client.Dispose();
         reader.Join();
 
-        if (answer == PalEPERM || sent == Large) return Incomparable;
+        if (answer == PalEPERM || (sent == Large && ReturnedUnread)) return Incomparable;
         if (Failed != 0) return Failed;
         if (answer != 0) return 3;
         if (error != 0) return 4;
-        if (sent <= 0 || sent > Large) return 5;
+        if (sent <= 0 || sent >= Large) return 5;
         if (!IsStart(0, Math.Min(sent, Received))) return 6;
         if (!OperatingSystem.IsMacOS()) return Received == Math.Min(sent, Bytes.Length) ? 0 : 9;
         if (Received == sent) return 10;
