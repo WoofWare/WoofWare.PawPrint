@@ -760,16 +760,12 @@ module internal DepsJson =
             )
         )
 
-    /// Read a `deps.json` as `runtime`'s hostpolicy does (`deps_json_t::load`).
-    ///
-    /// Refuses a document which the host would refuse, or on which its behaviour is undefined
-    /// (a member it reads without checking is absent or of another kind), or which rapidjson
-    /// and System.Text.Json might read differently.
-    let parse
-        (runtime : EmulatedRuntime)
-        (mode : DepsJsonMode)
+    /// `read` of the root object of the document `contents`, or why the host refuses the document or
+    /// might read it differently.
+    let private withRoot
+        (read : JsonElement -> Result<'a, DepsJsonError>)
         (contents : byte[])
-        : Result<DepsManifest, DepsJsonError>
+        : Result<'a, DepsJsonError>
         =
         // `json_parser_t::parse_file` skips one UTF-8 byte order mark.
         let body =
@@ -810,4 +806,22 @@ module internal DepsJson =
 
         checkReadersAgree [] root
         |> Result.bind (fun () -> requireObject [] root)
-        |> Result.bind (load runtime mode)
+        |> Result.bind read
+
+    /// Read a `deps.json` as `runtime`'s hostpolicy does (`deps_json_t::load`).
+    ///
+    /// Refuses a document which the host would refuse, or on which its behaviour is undefined
+    /// (a member it reads without checking is absent or of another kind), or which rapidjson
+    /// and System.Text.Json might read differently.
+    let parse
+        (runtime : EmulatedRuntime)
+        (mode : DepsJsonMode)
+        (contents : byte[])
+        : Result<DepsManifest, DepsJsonError>
+        =
+        withRoot (load runtime mode) contents
+
+    /// The name of the target whose assets a host reads from a `deps.json`: for a framework, its
+    /// target framework, a `/`, and the runtime identifier it was built for. Refuses what `parse`
+    /// would refuse before it came to the target.
+    let runtimeTarget (contents : byte[]) : Result<string, DepsJsonError> = withRoot runtimeTargetName contents

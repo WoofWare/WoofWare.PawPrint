@@ -20,12 +20,16 @@ module HostRuntimeConfig =
     /// not a readable file — a directory of that name, most obviously — is one a real host
     /// resolves, fails to read, and refuses to launch on. `File.Exists` would call it a missing
     /// file.
-    let private readMain (path : string) : byte[] option =
+    ///
+    /// `Error`, saying why, for a file that is there and cannot be read.
+    let private readMain (path : string) : Result<byte[] option, string> =
         try
-            Some (File.ReadAllBytes path)
+            Ok (Some (File.ReadAllBytes path))
         with
         | :? FileNotFoundException
-        | :? DirectoryNotFoundException -> None
+        | :? DirectoryNotFoundException -> Ok None
+        | :? IOException
+        | :? UnauthorizedAccessException as e -> Error $"%s{path} cannot be read: %s{e.Message}"
 
     /// The contents of `path`, or `None` if they cannot be had for any reason. The host ignores
     /// a `runtimeconfig.dev.json` it cannot read just as it ignores a missing one.
@@ -37,7 +41,7 @@ module HostRuntimeConfig =
 
     /// The value of the variable `name` in an environment block of `NAME=value` entries: the
     /// first one's, as `getenv` gives.
-    let private environmentVariable (name : string) (environment : string list) : string option =
+    let internal environmentVariable (name : string) (environment : string list) : string option =
         let prefix = name + "="
 
         environment
@@ -50,27 +54,35 @@ module HostRuntimeConfig =
 
     /// The AppContext properties for a guest assembly launched in `environment` (as `NAME=value`
     /// entries), from the `runtimeconfig.json` and `runtimeconfig.dev.json` beside it, read as a
-    /// real host reads them.
-    ///
-    /// Throws if a real host would refuse to launch the guest with those files, or if PawPrint
-    /// cannot say what properties it would launch it with.
+    /// real host reads them; or, saying why, `Error` if a real host would refuse to launch the guest
+    /// with those files, or if PawPrint cannot say what properties it would launch it with.
     ///
     /// With neither file there are no properties, because PawPrint is routinely pointed at a
     /// bare dll. This is a deliberate divergence, recorded in docs/divergences.md: a real host
     /// takes such an app for a self-contained one, and dies looking for `hostpolicy` beside it.
-    let forAssembly (environment : string list) (dllPath : string) : AppContextProperties =
+    let tryForAssembly (environment : string list) (dllPath : string) : Result<AppContextProperties, string> =
+        match readMain (RuntimeConfig.pathForAssembly dllPath) with
+        | Error reason -> Error reason
+        | Ok main ->
+
         let sources : RuntimeConfigSources =
             {
-                Main = readMain (RuntimeConfig.pathForAssembly dllPath)
+                Main = main
                 Dev = readDev (RuntimeConfig.devPathForAssembly dllPath)
                 RollForwardVariable = environmentVariable "DOTNET_ROLL_FORWARD" environment
             }
 
         match RuntimeConfig.parse sources with
-        | Ok properties -> properties
+        | Ok properties -> Ok properties
         | Error (RuntimeConfigError.HostWouldReject message) ->
-            failwith
+            Error
                 $"A real .NET host would refuse to launch %s{dllPath} with the runtimeconfig files beside it: %s{message}"
         | Error (RuntimeConfigError.NotReproducible message) ->
-            failwith
+            Error
                 $"PawPrint cannot reproduce how a real .NET host would launch %s{dllPath} with the runtimeconfig files beside it: %s{message}"
+
+    /// `tryForAssembly`, failing where it gives an error.
+    let forAssembly (environment : string list) (dllPath : string) : AppContextProperties =
+        match tryForAssembly environment dllPath with
+        | Ok properties -> properties
+        | Error reason -> failwith reason

@@ -170,6 +170,7 @@ public static class Program
                 "CORE_SERVICING"
                 "DOTNET_SHARED_STORE"
                 "DOTNET_ADDITIONAL_DEPS"
+                "DOTNET_RUNTIME_ID"
                 "DOTNET_STARTUP_HOOKS"
             ] do
             psi.Environment.Remove name |> ignore<bool>
@@ -408,6 +409,65 @@ public static class Program
                     $"The real host's TPA differs from HostPolicy.resolveTpa's.\nOnly the function's: %A{missing}\nOnly the host's: %A{extra}\n%s{context ()}"
 
             Compared.SameTpa
+
+    /// Require `HostAssemblies.resolve`, which finds the input for itself, to give for the
+    /// application in `appDir` what `HostPolicy.resolveTpa` gives for `input`, which the host's
+    /// trace gave; or, for an application with no `deps.json`, to refuse it. The application gets
+    /// `runtimeConfig` beside it, where the App reads it.
+    ///
+    /// Requires nothing if this process inherited a choice of frameworks: `launch` overrides it for the
+    /// host, and nothing can for the App.
+    let private checkAppAgrees
+        (description : string)
+        (appDir : string)
+        (runtimeConfig : string)
+        (input : HostPolicyInput)
+        : unit
+        =
+        if not InheritedFrameworkChoice.set.IsEmpty then
+            TestContext.Out.WriteLine
+                $"%A{InheritedFrameworkChoice.set} are set, so HostAssemblies.resolve is not compared: %s{description}"
+        else
+
+        let application = Path.Combine (appDir, guestName + ".dll")
+        File.WriteAllText (RuntimeConfig.pathForAssembly application, runtimeConfig)
+
+        // The two may spell a framework's directory by different links.
+        let normalise (tpa : TrustedPlatformAssemblies) : Map<string, string> =
+            TrustedPlatformAssemblies.toMap tpa
+            |> Map.map (fun _ path ->
+                Path.Combine (FrameworkUnderTest.resolveLinks (Path.GetDirectoryName path), Path.GetFileName path)
+            )
+
+        let actual =
+            HostAssemblies.resolve
+                (Some RealRuntime.muxerPath)
+                InheritedFrameworkChoice.environment
+                (HostRuntimeConfig.forAssembly [] application)
+                application
+
+        let hasDepsJson = File.Exists (Path.Combine (appDir, guestName + ".deps.json"))
+
+        // The App refuses an installation with any store, though the host may look at none of it.
+        let hasStore =
+            Path.Exists (Path.Combine (Path.GetDirectoryName RealRuntime.muxerPath, "store"))
+
+        match HostPolicy.resolveTpa input, actual with
+        | _, Error (HostAssembliesError.NoDepsJson _) when not hasDepsJson -> ()
+        | _,
+          Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible (HostPolicyUnreproducible.UnmodelledSettings settings))) when
+            hasStore && settings |> List.forall _.IsSharedStore
+            ->
+            ()
+        | Ok expected, Ok actual ->
+            if normalise actual <> normalise expected.Tpa then
+                Assert.Fail
+                    $"HostAssemblies.resolve gave\n%A{normalise actual}\nbut the host's own inputs give\n%A{normalise expected.Tpa}\n%s{description}"
+        | Error expected, Error (HostAssembliesError.Refused actual) when sprintf "%A" expected = sprintf "%A" actual ->
+            ()
+        | expected, actual ->
+            Assert.Fail
+                $"HostAssemblies.resolve gave\n%A{actual}\nbut the host's own inputs give\n%A{expected}\n%s{description}"
 
     /// The host switches `gatherSettings` reports as off, set off in the application's
     /// runtimeconfig, whose properties the host prefers to its frameworks'.
@@ -796,7 +856,10 @@ public static class Program
                                 Settings = gatherSettings ()
                             }
 
-                        yield compare $"case %d{case}, seed %d{seed}: %s{description}" input run
+                        let description = $"case %d{case}, seed %d{seed}: %s{description}"
+                        let outcome = compare description input run
+                        checkAppAgrees description appDir (frameworkDependentConfig configured) input
+                        yield outcome
                     finally
                         deleteTree root
             ]
@@ -881,7 +944,7 @@ public static class Program
                 }
 
             match compare "self-contained" input run with
-            | Compared.SameTpa -> ()
+            | Compared.SameTpa -> checkAppAgrees "self-contained" appDir config input
             | other -> Assert.Fail $"Expected a TPA to compare, got %A{other}"
         finally
             deleteTree root

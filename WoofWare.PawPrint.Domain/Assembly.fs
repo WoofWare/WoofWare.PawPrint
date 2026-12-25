@@ -101,6 +101,107 @@ type PEImageHeaders =
         ReadyToRunHeader : ReadyToRunHeader option
     }
 
+[<RequireQualifiedAccess>]
+module PEImageHeaders =
+
+    /// The headers of the managed image `peReader` reads. Fails, naming the image by `description`, if
+    /// it is not managed.
+    let ofReader (description : string) (peReader : PEReader) : PEImageHeaders =
+        // The first three fields come straight off System.Reflection.Metadata's parsed
+        // headers. The ReadyToRun header does not: nothing in that library exposes it, so it
+        // is located and parsed here by the same rule PEDecoder::FindReadyToRunHeader uses —
+        // the COR header's ManagedNativeHeader directory, if it declares at least a whole
+        // READYTORUN_HEADER, lies within the image, and starts with the RTR\0 signature.
+        // There is no version check: CoreCLR does not gate this recognition on the R2R format
+        // version, and neither can anything reproducing it.
+        let headers = peReader.PEHeaders
+
+        // A COR header is reached through the optional header's data directories, so this
+        // succeeding is also what makes `headers.PEHeader` below non-null.
+        let corHeader =
+            match headers.CorHeader with
+            | null ->
+                failwith
+                    $"assembly %s{description} has no COR header, so it is not a managed image; it should never have parsed as an assembly"
+            | corHeader -> corHeader
+
+        // `sizeof(READYTORUN_HEADER)`: Signature, MajorVersion, MinorVersion, and the core
+        // header's Flags and NumberOfSections.
+        let readyToRunHeaderSize = 16
+
+        let readyToRun =
+            let directory = corHeader.ManagedNativeHeaderDirectory
+
+            if directory.RelativeVirtualAddress = 0 || directory.Size < readyToRunHeaderSize then
+                None
+            else
+
+            // CoreCLR's `CheckDirectory` bounds the *whole declared range*, not just the part
+            // it goes on to read: `CheckRva` locates the containing section and requires
+            // `[rva, rva + size)` to fit inside both its `VirtualSize` and — for an image
+            // read from a file rather than mapped, which is all of PawPrint's — its
+            // `SizeOfRawData`. A directory declaring more than the section holds is a
+            // malformed image, and CoreCLR treats it as having no ReadyToRun header at all
+            // rather than reading the prefix that happens to be there.
+            //
+            // Arithmetic in `int64` because both fields are attacker-controlled `int32`s
+            // straight out of the file, so the sum can overflow; `CheckRva`'s caller guards
+            // that with `CheckOverflow`.
+            //
+            // Sections are located by unrounded `VirtualSize` where CoreCLR's `RvaToSection`
+            // rounds up to `SectionAlignment`. That cannot change the answer here: an RVA in
+            // the rounded-up padding is past `VirtualSize`, so CoreCLR finds the section and
+            // then fails the bound, while this finds no section — both "no ReadyToRun
+            // header". (The two would part company only for a zero-sized range, which the
+            // `Size < readyToRunHeaderSize` test above has already excluded.)
+            let rva = int64 directory.RelativeVirtualAddress
+            let declaredEnd = rva + int64 directory.Size
+
+            let withinSection =
+                headers.SectionHeaders
+                |> Seq.exists (fun section ->
+                    let start = int64 section.VirtualAddress
+
+                    rva >= start
+                    && rva < start + int64 section.VirtualSize
+                    && declaredEnd <= start + int64 section.VirtualSize
+                    && declaredEnd <= start + int64 section.SizeOfRawData
+                )
+
+            if not withinSection then
+                None
+            else
+
+            let block = peReader.GetSectionData directory.RelativeVirtualAddress
+
+            if block.Length < readyToRunHeaderSize then
+                None
+            else
+
+            let mutable reader = block.GetReader (0, readyToRunHeaderSize)
+
+            // READYTORUN_SIGNATURE, which spells "RTR\0".
+            if reader.ReadUInt32 () <> 0x00525452u then
+                None
+            else
+
+            let major = int (reader.ReadUInt16 ())
+            let minor = int (reader.ReadUInt16 ())
+
+            Some
+                {
+                    MajorVersion = major
+                    MinorVersion = minor
+                    Flags = reader.ReadUInt32 ()
+                }
+
+        {
+            Machine = headers.CoffHeader.Machine
+            IsPE32Plus = headers.PEHeader.Magic = PEMagic.PE32Plus
+            CorFlags = corHeader.Flags
+            ReadyToRunHeader = readyToRun
+        }
+
 /// <summary>
 /// Why a case-insensitive type-name lookup could not give a definite answer.
 /// </summary>
@@ -723,100 +824,7 @@ type DumpedAssembly =
     /// architecture, for corelib among others.
     /// </remarks>
     member this.PEImageHeaders : PEImageHeaders =
-        // The first three fields come straight off System.Reflection.Metadata's parsed
-        // headers. The ReadyToRun header does not: nothing in that library exposes it, so it
-        // is located and parsed here by the same rule PEDecoder::FindReadyToRunHeader uses —
-        // the COR header's ManagedNativeHeader directory, if it declares at least a whole
-        // READYTORUN_HEADER, lies within the image, and starts with the RTR\0 signature.
-        // There is no version check: CoreCLR does not gate this recognition on the R2R format
-        // version, and neither can anything reproducing it.
-        let headers = this.PeReader.PEHeaders
-
-        // A COR header is reached through the optional header's data directories, so this
-        // succeeding is also what makes `headers.PEHeader` below non-null.
-        let corHeader =
-            match headers.CorHeader with
-            | null ->
-                failwith
-                    $"assembly %s{this.DefinitionFullName} has no COR header, so it is not a managed image; it should never have parsed as an assembly"
-            | corHeader -> corHeader
-
-        // `sizeof(READYTORUN_HEADER)`: Signature, MajorVersion, MinorVersion, and the core
-        // header's Flags and NumberOfSections.
-        let readyToRunHeaderSize = 16
-
-        let readyToRun =
-            let directory = corHeader.ManagedNativeHeaderDirectory
-
-            if directory.RelativeVirtualAddress = 0 || directory.Size < readyToRunHeaderSize then
-                None
-            else
-
-            // CoreCLR's `CheckDirectory` bounds the *whole declared range*, not just the part
-            // it goes on to read: `CheckRva` locates the containing section and requires
-            // `[rva, rva + size)` to fit inside both its `VirtualSize` and — for an image
-            // read from a file rather than mapped, which is all of PawPrint's — its
-            // `SizeOfRawData`. A directory declaring more than the section holds is a
-            // malformed image, and CoreCLR treats it as having no ReadyToRun header at all
-            // rather than reading the prefix that happens to be there.
-            //
-            // Arithmetic in `int64` because both fields are attacker-controlled `int32`s
-            // straight out of the file, so the sum can overflow; `CheckRva`'s caller guards
-            // that with `CheckOverflow`.
-            //
-            // Sections are located by unrounded `VirtualSize` where CoreCLR's `RvaToSection`
-            // rounds up to `SectionAlignment`. That cannot change the answer here: an RVA in
-            // the rounded-up padding is past `VirtualSize`, so CoreCLR finds the section and
-            // then fails the bound, while this finds no section — both "no ReadyToRun
-            // header". (The two would part company only for a zero-sized range, which the
-            // `Size < readyToRunHeaderSize` test above has already excluded.)
-            let rva = int64 directory.RelativeVirtualAddress
-            let declaredEnd = rva + int64 directory.Size
-
-            let withinSection =
-                headers.SectionHeaders
-                |> Seq.exists (fun section ->
-                    let start = int64 section.VirtualAddress
-
-                    rva >= start
-                    && rva < start + int64 section.VirtualSize
-                    && declaredEnd <= start + int64 section.VirtualSize
-                    && declaredEnd <= start + int64 section.SizeOfRawData
-                )
-
-            if not withinSection then
-                None
-            else
-
-            let block = this.PeReader.GetSectionData directory.RelativeVirtualAddress
-
-            if block.Length < readyToRunHeaderSize then
-                None
-            else
-
-            let mutable reader = block.GetReader (0, readyToRunHeaderSize)
-
-            // READYTORUN_SIGNATURE, which spells "RTR\0".
-            if reader.ReadUInt32 () <> 0x00525452u then
-                None
-            else
-
-            let major = int (reader.ReadUInt16 ())
-            let minor = int (reader.ReadUInt16 ())
-
-            Some
-                {
-                    MajorVersion = major
-                    MinorVersion = minor
-                    Flags = reader.ReadUInt32 ()
-                }
-
-        {
-            Machine = headers.CoffHeader.Machine
-            IsPE32Plus = headers.PEHeader.Magic = PEMagic.PE32Plus
-            CorFlags = corHeader.Flags
-            ReadyToRunHeader = readyToRun
-        }
+        PEImageHeaders.ofReader this.DefinitionFullName this.PeReader
 
     /// <summary>
     /// Whether this and <paramref name="other"/> are byte-identical PE images, i.e. the same
