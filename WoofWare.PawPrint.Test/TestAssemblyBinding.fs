@@ -1109,6 +1109,20 @@ module TestAssemblyBinding =
         let _, again = bindReference [] reference loaded
         Object.ReferenceEquals (again, coreLib) |> shouldEqual true
 
+    /// The rest of the name rules CoreLib out, however CoreCLR folds the start of it.
+    [<Test>]
+    let ``a reference which only starts like CoreLib is looked for`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        AssemblyBinding.tryBindReference
+            loggerFactory
+            []
+            (reference "System.Pr\u0131vate.CoreLib.Helpers" noFlags "")
+            (LoadedAssemblies.empty HostImage.nativeRuntime)
+        |> function
+            | AssemblyBindResult.NotFound -> ()
+            | AssemblyBindResult.Bound (_, bound) -> failwith $"bound %s{bound.DefinitionFullName}"
+
     /// An assembly may be registered without a probe, so nothing may have asked whether CoreCLR would
     /// load its image.
     [<Test>]

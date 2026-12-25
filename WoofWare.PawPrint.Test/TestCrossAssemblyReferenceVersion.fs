@@ -157,3 +157,60 @@ public static class Program
                 EntryAssemblyName = entry.Name
                 ExpectedReturnCode = 32
             }
+
+    /// CoreCLR offers a reference that binds nothing to the guest's `AssemblyResolve` handlers, which
+    /// PawPrint does not call. So it refuses once there is one, even where the guest would otherwise be
+    /// told only that there is no such type.
+    [<TestCase true>]
+    [<TestCase false>]
+    let ``A failed reference is not answered over an AssemblyResolve handler`` (olderPresent : bool) : unit =
+        let entry =
+            CrossAssemblySpec.entryPoint
+                "ReferenceVersion.Entry"
+                [ library ]
+                [
+                    """
+using System;
+using System.Reflection;
+
+public class Derived : Lib { }
+
+public static class Program
+{
+    public static int Main()
+    {
+        bool resolving = false;
+
+        AppDomain.CurrentDomain.AssemblyResolve += (_, _) =>
+        {
+            // The load below comes back here if it finds nothing.
+            if (resolving) return null;
+            resolving = true;
+
+            try { return Assembly.Load("ReferenceVersion.Lib"); }
+            catch (System.IO.FileNotFoundException) { return null; }
+        };
+
+        return Assembly.GetExecutingAssembly().GetType("Derived", false) == null ? 8 : 7;
+    }
+}
+"""
+                ]
+
+        let openLibrary (version : string) : CrossAssemblySpec =
+            CrossAssemblySpec.library
+                library
+                []
+                [
+                    $"[assembly: System.Reflection.AssemblyVersion(\"%s{version}\")] public class Lib {{ }}"
+                ]
+
+        CrossAssemblyHarness.runTestExpectingRefusal
+            [ "AssemblyLoadContext.AssemblyResolve" ]
+            (if olderPresent then [] else [ library ])
+            [ openLibrary "1.0.0.0" ]
+            {
+                Assemblies = [ openLibrary "2.0.0.0" ; entry ]
+                EntryAssemblyName = entry.Name
+                ExpectedReturnCode = if olderPresent then 7 else 8
+            }

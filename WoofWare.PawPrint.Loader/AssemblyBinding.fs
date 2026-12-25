@@ -484,11 +484,13 @@ module AssemblyBinding =
         let simpleName = reference.Name.Name
         let coreLib = "System.Private.CoreLib"
 
-        // `isCoreLibName` and `isCoreLibSatelliteName` compare ASCII names as CoreCLR does; each name
-        // they take starts with CoreLib's own.
+        // `isCoreLibName` and `isCoreLibSatelliteName` compare ASCII names as CoreCLR does. Whatever
+        // follows a comma does not matter to them.
+        let upToComma = simpleName.Split(',').[0]
+
         if
-            simpleName.Length >= coreLib.Length
-            && mayFoldToSameName (simpleName.Substring (0, coreLib.Length)) coreLib
+            [ coreLib ; coreLib + ".dll" ; coreLib + ".resources" ]
+            |> List.exists (mayFoldToSameName upToComma)
         then
             failwith
                 $"TODO: %s{reference.ReferencingAssemblyFullName} references %s{reference.FullName}, whose simple name is not ASCII and which CoreCLR's case folding may take for CoreLib; that folding is not modelled"

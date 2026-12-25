@@ -582,6 +582,26 @@ module NativeRuntimeAssembly =
             failwith
                 $"defaultContextHasResolvingSubscriber: AssemblyLoadContext._resolving holds %O{other}, not an object reference"
 
+    /// Fail if the guest has a handler that CoreCLR would offer a request in the default context which
+    /// bound nothing: `AssemblyLoadContext.Default.Resolving`'s, then `AppDomain.AssemblyResolve`'s
+    /// (`AssemblyLoadContext.ResolveUsingEvent`, `OnAssemblyResolve`). PawPrint calls neither, which is
+    /// unobservable exactly while nobody listens. `request` describes the request, for the message.
+    let private refuseIfResolverSubscribed
+        (ctx : NativeCallContext)
+        (state : IlMachineState)
+        (request : string)
+        : unit
+        =
+        let refuse (eventName : string) : unit =
+            failwith
+                $"TODO: %s{request} found nothing, and the guest subscribed to AssemblyLoadContext.%s{eventName}, which CoreCLR raises from the binder at this point; PawPrint does not call back into managed code there"
+
+        if defaultContextHasResolvingSubscriber ctx state then
+            refuse "Default.Resolving"
+
+        if hasAssemblyLoadContextStaticEventSubscriber ctx state "AssemblyResolve" then
+            refuse "AssemblyResolve"
+
     /// <summary>
     /// The body shared by <c>AssemblyNative_GetTypeCore</c> and
     /// <c>AssemblyNative_GetTypeCoreIgnoreCase</c>, which are the same walk over
@@ -1009,6 +1029,11 @@ module NativeRuntimeAssembly =
                 // leaving retType untouched preserves that.
                 NativeHandlerResult.completed state
             | ForwarderMiss.AssemblyUnavailable reference ->
+                refuseIfResolverSubscribed
+                    ctx
+                    state
+                    $"%s{operation} of %s{ns}.%s{simple}, following a reference to '%s{reference.FullName}',"
+
                 // `FileName` stays null where the real runtime names the assembly: the display
                 // name the binder reports for a forwarder's target has not been measured, and
                 // `reference.Name.FullName` is the BCL's formatting rather than the binder's.
@@ -2847,17 +2872,6 @@ module NativeRuntimeAssembly =
                     Architecture = RequestedArchitecture.ofFlags flags
                 }
 
-            // CoreCLR calls back into managed code from the binder: `AppDomain.AssemblyLoad` for
-            // an assembly it has just loaded, and for a request it could not bind the default
-            // context's `Resolving` event and then `AppDomain.AssemblyResolve`
-            // (`AssemblyLoadContext.OnAssemblyLoad`, `ResolveUsingEvent`, `OnAssemblyResolve`).
-            // This handler makes none of those calls, which is unobservable exactly while nobody
-            // listens.
-            let refuseIfSubscribed (eventName : string) (situation : string) : unit =
-                if hasAssemblyLoadContextStaticEventSubscriber ctx state eventName then
-                    failwith
-                        $"TODO: %s{operation} of '%s{simpleName}' %s{situation}, and the guest subscribed to AssemblyLoadContext.%s{eventName}, which CoreCLR raises from the binder at this point; this handler does not call back into managed code"
-
             match
                 AssemblyBinding.tryBind
                     ctx.LoggerFactory
@@ -2866,16 +2880,19 @@ module NativeRuntimeAssembly =
                     state.TypeSystem._LoadedAssemblies
             with
             | AssemblyBindResult.Bound (_, bound) ->
-                if not (state.TypeSystem._LoadedAssemblies.ContainsDefinition bound.Name) then
-                    refuseIfSubscribed "AssemblyLoad" $"loaded %s{bound.DefinitionFullName}"
+                // CoreCLR calls back into managed code from the binder for an assembly it has just
+                // loaded (`AssemblyLoadContext.OnAssemblyLoad`). This handler does not, which is
+                // unobservable exactly while nobody listens.
+                if
+                    not (state.TypeSystem._LoadedAssemblies.ContainsDefinition bound.Name)
+                    && hasAssemblyLoadContextStaticEventSubscriber ctx state "AssemblyLoad"
+                then
+                    failwith
+                        $"TODO: %s{operation} of '%s{simpleName}' loaded %s{bound.DefinitionFullName}, and the guest subscribed to AssemblyLoadContext.AssemblyLoad, which CoreCLR raises from the binder at this point; this handler does not call back into managed code"
 
                 answer bound.DefinitionFullName (state.WithLoadedAssembly bound)
             | AssemblyBindResult.NotFound ->
-                if defaultContextHasResolvingSubscriber ctx state then
-                    failwith
-                        $"TODO: %s{operation} of '%s{simpleName}' found nothing, and the guest subscribed to AssemblyLoadContext.Default.Resolving, which CoreCLR raises from the binder at this point; this handler does not call back into managed code"
-
-                refuseIfSubscribed "AssemblyResolve" "found nothing"
+                refuseIfResolverSubscribed ctx state $"%s{operation} of '%s{simpleName}'"
 
                 if not throwOnFileNotFound then
                     // The caller's local was preinitialised to null (`RuntimeAssembly? retAssembly
