@@ -1365,6 +1365,56 @@ public class Outer<T>
         finally
             Directory.Delete (root, true)
 
+    /// An entry assembly is loaded without being found by name, so no file need hold it. A library
+    /// compiled against an older build of it still binds the loaded one, but one compiled against a
+    /// newer build does not.
+    [<TestCase("1.0.0.0", true)>]
+    [<TestCase("2.0.0.0", true)>]
+    [<TestCase("3.0.0.0", false)>]
+    let ``tryLoadAssembly binds a compatible loaded assembly which no file holds``
+        (asked : string, binds : bool)
+        : unit
+        =
+        let build (version : string) : byte[] =
+            compileLibrary
+                "Loaded.Target"
+                []
+                [
+                    $"[assembly: System.Reflection.AssemblyVersion(\"%s{version}\")] namespace N; public class T {{ }}"
+                ]
+
+        let referencing =
+            compileLibrary
+                "Loaded.Referencing"
+                [ metadataReferenceFromImage (build asked) ]
+                [ "namespace N; public class C { public static T M() => new T(); }" ]
+            |> dumpedAssembly (Some "Loaded.Referencing.dll")
+
+        let target = dumpedAssembly (Some "Loaded.Target.dll") (build "2.0.0.0")
+
+        let handle =
+            referencing.AssemblyReferences
+            |> Seq.filter (fun (KeyValue (_, assemblyRef)) -> assemblyRef.Name.Name = "Loaded.Target")
+            |> Seq.map (fun (KeyValue (handle, _)) -> handle)
+            |> Seq.exactlyOne
+
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        let bound =
+            TypeResolution.tryLoadAssembly loggerFactory [] referencing handle (loadedAssemblies [ target ])
+
+        match bound with
+        | None -> binds |> shouldEqual false
+        | Some (assemblies, bound, name) ->
+            binds |> shouldEqual true
+            obj.ReferenceEquals (bound, target) |> shouldEqual true
+            name.Version |> shouldEqual (System.Version (2, 0, 0, 0))
+
+            assemblies.TryResolveReference referencing.AssemblyReferences.[handle]
+            |> Option.map (fun found -> found.DefinitionFullName)
+            |> shouldEqual (Some target.DefinitionFullName)
+
     /// One argument per position, all distinct, so that a substitution which permutes or repeats
     /// its inputs is visible in the result.
     let private distinctPrimitiveArgs (count : int) : ImmutableArray<TypeDefn> =
