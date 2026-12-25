@@ -396,15 +396,18 @@ module RealRuntime =
     /// it trace each guest (`hostTraceEnvironment`).
     let private hostingVariablePrefixes : string list = [ "DOTNET_HOST_" ; "COREHOST_" ]
 
+    /// Does .NET's hosting layer read the environment variable `name` before a guest starts, so that
+    /// it can change which files the guest runs on, what is printed, or what is written to disk?
+    let isHostingVariable (name : string) : bool =
+        Set.contains name hostingVariables
+        || hostingVariablePrefixes
+           |> List.exists (fun prefix -> name.StartsWith (prefix, StringComparison.Ordinal))
+
     /// Why the oracle does not give a guest the variable `name` with the value `value`, if it does
     /// not: real .NET gives it a meaning that PawPrint does not, or that `runCapturing` cannot
     /// read the guest's output under.
     let private refusedVariable (name : string) (value : string) : string option =
-        if
-            Set.contains name hostingVariables
-            || hostingVariablePrefixes
-               |> List.exists (fun prefix -> name.StartsWith (prefix, StringComparison.Ordinal))
-        then
+        if isHostingVariable name then
             Some
                 ".NET's hosting layer reads it before the guest starts, and it can change which files the guest runs on, what is printed, or what is written to disk"
         else

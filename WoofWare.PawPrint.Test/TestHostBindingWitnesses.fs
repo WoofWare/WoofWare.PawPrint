@@ -282,11 +282,17 @@ namespace System.Web
             Stderr : string
         }
 
+    /// Run `fileName` in this process's environment, less what would have .NET's host look for
+    /// assemblies elsewhere.
     let private runProcess (fileName : string) (arguments : string list) : ProcessRun =
         let psi = Diagnostics.ProcessStartInfo fileName
 
         for argument in arguments do
             psi.ArgumentList.Add argument
+
+        for name in List.ofSeq psi.Environment.Keys do
+            if RealRuntime.isHostingVariable name then
+                psi.Environment.Remove name |> ignore<bool>
 
         psi.UseShellExecute <- false
         psi.RedirectStandardOutput <- true
