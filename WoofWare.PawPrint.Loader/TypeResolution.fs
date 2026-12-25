@@ -184,14 +184,7 @@ module TypeResolution =
         match assemblies.TryResolveReference assemblyRef with
         | Some v -> Some (assemblies, v, v.Name)
         | None ->
-            match
-                AssemblyBinding.tryBindReference
-                    loggerFactory
-                    dotnetRuntimeDirs
-                    referencedInAssembly
-                    assemblyRef
-                    assemblies
-            with
+            match AssemblyBinding.tryBindReference loggerFactory dotnetRuntimeDirs assemblyRef assemblies with
             | AssemblyBindResult.NotFound -> None
             | AssemblyBindResult.Bound (assemblies, bound) -> Some (assemblies, bound, bound.Name)
 

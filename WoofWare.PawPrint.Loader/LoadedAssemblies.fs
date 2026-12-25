@@ -120,14 +120,16 @@ type LoadedAssemblies =
     /// </remarks>
     member this.DefinitionNamesInLoadOrder : ImmutableArray<string> = this.LoadOrder
 
-    /// What decides which assembly a reference binds: its identity, and the processor architecture it
-    /// asks for, which its identity leaves out. For a reference that asks for none, as those a compiler
-    /// emits do, this is its identity.
+    /// What decides which assembly a reference binds: its identity, with whatever its row says that its
+    /// identity leaves out or normalises. For a reference such as a compiler emits, this is its identity.
     static member private BindingKey (reference : WoofWare.PawPrint.AssemblyReference) : string =
-        // `afPA_Mask`.
-        match int reference.Flags &&& 0x70 with
-        | 0 -> reference.FullName
-        | architecture -> $"%s{reference.FullName}, architecture 0x%02X{architecture}"
+        // `afPA_Mask`, the processor architecture the reference asks for, and its content type.
+        let flags = int reference.Flags &&& (0x70 ||| int AssemblyFlags.ContentTypeMask)
+
+        if flags = 0 && reference.CultureName = "" then
+            reference.FullName
+        else
+            $"%s{reference.FullName}, with flags 0x%X{flags} and culture '%s{reference.CultureName}'"
 
     /// Look an assembly up by its definition identity.
     member this.TryByDefinitionName (fullName : string) : DumpedAssembly option =

@@ -459,8 +459,7 @@ module AssemblyBinding =
             AssemblyBindResult.Bound (assemblies, assemblies.ByDefinitionName read.DefinitionFullName)
 
     /// <summary>
-    /// Bind <paramref name="reference"/>, a row of <paramref name="referencedIn"/>'s
-    /// <c>AssemblyRef</c> table which the load context does not resolve
+    /// Bind <paramref name="reference"/>, which the load context does not resolve
     /// (<c>LoadedAssemblies.TryResolveReference</c>), and record what it bound, so that the load
     /// context resolves it from then on.
     /// </summary>
@@ -478,7 +477,6 @@ module AssemblyBinding =
     let tryBindReference
         (loggerFactory : ILoggerFactory)
         (dotnetRuntimeDirs : AssemblySource)
-        (referencedIn : DumpedAssembly)
         (reference : WoofWare.PawPrint.AssemblyReference)
         (assemblies : LoadedAssemblies)
         : AssemblyBindResult
@@ -487,34 +485,44 @@ module AssemblyBinding =
 
         let bound =
             if isCoreLibName simpleName then
+                let coreLib = "System.Private.CoreLib"
+
+                let loaded =
+                    assemblies.DefinitionNamesInLoadOrder
+                    |> Seq.filter (assemblies.IsDynamic >> not)
+                    |> Seq.map assemblies.ByDefinitionName
+                    |> Seq.tryFind (fun candidate -> candidate.Name.Name = coreLib)
+
+                match loaded with
+                | Some loaded -> AssemblyBindResult.Bound (assemblies, loaded)
+                | None ->
+
                 match
                     AssemblyProbe.tryReadFromRuntimeDirs
                         loggerFactory
                         assemblies.NativeRuntime
                         dotnetRuntimeDirs
-                        "System.Private.CoreLib"
+                        coreLib
                 with
                 | None -> AssemblyBindResult.NotFound
-                | Some coreLib -> AssemblyBindResult.Bound (assemblies, coreLib)
+                | Some read -> AssemblyBindResult.Bound (assemblies, read)
             else
 
             // CoreCLR also asks that the reference hold CoreLib's whole public key, and binds any other
             // as it would another name.
             if isCoreLibSatelliteName simpleName then
                 failwith
-                    $"TODO: %s{referencedIn.DefinitionFullName} references %s{reference.FullName}, which may be CoreLib's own satellite; CoreCLR binds that by a path of its own (BaseAssemblySpec::IsCoreLibSatellite), which is not modelled"
+                    $"TODO: %s{reference.ReferencingAssemblyFullName} references %s{reference.FullName}, which may be CoreLib's own satellite; CoreCLR binds that by a path of its own (BaseAssemblySpec::IsCoreLibSatellite), which is not modelled"
 
-            let culture = referencedIn.Strings reference.Culture
-
-            if not (isNeutralCulture (Some culture)) then
+            if not (isNeutralCulture (Some reference.CultureName)) then
                 failwith
-                    $"TODO: %s{referencedIn.DefinitionFullName} references %s{reference.FullName}, which names the culture '%s{culture}'; satellite binding is not modelled"
+                    $"TODO: %s{reference.ReferencingAssemblyFullName} references %s{reference.FullName}, which names the culture '%s{reference.CultureName}'; satellite binding is not modelled"
 
             let contentType = reference.Flags &&& AssemblyFlags.ContentTypeMask
 
             if contentType <> enum<AssemblyFlags> 0 then
                 failwith
-                    $"TODO: %s{referencedIn.DefinitionFullName} references %s{reference.FullName} with the content type %O{contentType}, which .NET versions bind differently"
+                    $"TODO: %s{reference.ReferencingAssemblyFullName} references %s{reference.FullName} with the content type %O{contentType}, which .NET versions bind differently"
 
             let request : AssemblyLoadRequest =
                 {

@@ -13,7 +13,11 @@ type AssemblyReference =
         /// serialised as <c>AssemblyDefinition.FullName</c> is, and stored for the same reason.
         /// </summary>
         ReferencingAssemblyFullName : string
-        Culture : StringToken
+        /// <summary>
+        /// The row's <c>Culture</c> column verbatim, empty for a neutral one. <c>Name</c> has the
+        /// culture normalised by the host, which can turn one that names a culture into the neutral one.
+        /// </summary>
+        CultureName : string
         Flags : AssemblyFlags
         Name : AssemblyName
         /// <summary>
@@ -31,19 +35,21 @@ type AssemblyReference =
 
 [<RequireQualifiedAccess>]
 module AssemblyReference =
-    /// The reference at <paramref name="handle"/> in the assembly <paramref name="referencing"/> defines.
+    /// The reference at <paramref name="handle"/> in the assembly <paramref name="referencing"/> defines,
+    /// whose metadata <paramref name="reader"/> reads.
     let make
+        (reader : MetadataReader)
         (handle : AssemblyReferenceHandle)
         (referencing : WoofWare.PawPrint.AssemblyDefinition)
-        (ref : System.Reflection.Metadata.AssemblyReference)
         : AssemblyReference
         =
+        let ref = reader.GetAssemblyReference handle
         let name = ref.GetAssemblyName ()
 
         {
             Handle = handle, referencing.Name
             ReferencingAssemblyFullName = referencing.FullName
-            Culture = StringToken.String ref.Culture
+            CultureName = reader.GetString ref.Culture
             Flags = ref.Flags
             Name = name
             FullName = name.FullName
