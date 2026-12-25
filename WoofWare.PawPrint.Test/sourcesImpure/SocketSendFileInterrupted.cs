@@ -81,6 +81,14 @@ unsafe class Program
         }
 
         Received = total;
+
+        // On Linux the signal has ended the call; if it has not, this does.
+        for (int i = 0; i < 500 && !Volatile.Read(ref Returned); i++) Thread.Sleep(20);
+        if (!Volatile.Read(ref Returned))
+        {
+            Failed = 11;
+            server.Dispose();
+        }
     }
 
     static bool IsStart(long from, long count)
@@ -121,11 +129,14 @@ unsafe class Program
         int answer = SendFile(client.Handle, file.DangerousGetHandle(), 0, Large, &sent);
         int error = Marshal.GetLastPInvokeError();
         Volatile.Write(ref Returned, true);
-        client.Shutdown(SocketShutdown.Send);
+
+        // Either way the peer reads to the end.
+        if (answer == 0) client.Shutdown(SocketShutdown.Send);
+        else client.Dispose();
         reader.Join();
 
-        if (answer != 0) return 3;
         if (Failed != 0) return Failed;
+        if (answer != 0) return 3;
         if (error != 0) return 4;
         if (sent <= 0 || sent >= Large) return 5;
         if (!IsStart(0, Math.Min(sent, Received))) return 6;

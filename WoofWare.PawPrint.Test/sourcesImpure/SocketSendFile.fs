@@ -9,19 +9,15 @@ open WoofWare.PosixKernel
 [<ImpureGuests>]
 module SocketSendFile =
 
-    /// The files the guests send: `small`, of ten digits,
-    /// and `large`, zero but for a byte in each 65521 that says where it is. `large` is longer than a
-    /// real connection whose peer reads nothing takes, which on Linux can be several megabytes.
+    /// The files the guests send: `small`, of ten digits, and `large`, zero but for a byte in each 65521
+    /// that says where it is.
     let private files (flavour : SimulatedUnixFlavour) : Map<DirectoryEntryName, SeedEntry> =
         let name (s : string) : DirectoryEntryName =
             DirectoryEntryName.parseOrFail "test seed" s
 
         let stride = 65521
 
-        let length =
-            match flavour with
-            | SimulatedUnixFlavour.Linux -> 12 <<< 20
-            | SimulatedUnixFlavour.Darwin -> 3 <<< 20
+        let length = HostSendFile.fileLength flavour
 
         let large =
             Array.init length (fun i -> if i % stride = 0 then byte (i / stride % 251 + 1) else 0uy)
