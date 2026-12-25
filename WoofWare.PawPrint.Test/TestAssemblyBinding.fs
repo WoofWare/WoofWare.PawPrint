@@ -2,6 +2,7 @@ namespace WoofWare.PawPrint.Test
 
 open System
 open System.IO
+open System.Reflection
 open System.Reflection.Metadata
 open System.Reflection.Metadata.Ecma335
 open System.Reflection.PortableExecutable
@@ -729,13 +730,25 @@ module TestAssemblyBinding =
         |> shouldEqual (requested 10us unspecified unspecified unspecified)
 
     [<Test>]
-    let ``mayFoldToSameName flags a non-ASCII name of the request's length`` () : unit =
+    let ``mayFoldToSameName flags names which differ only where one is not ASCII, or by ASCII case`` () : unit =
         AssemblyBinding.mayFoldToSameName "B\u0131ndProbe" "BindProbe"
         |> shouldEqual true
 
         AssemblyBinding.mayFoldToSameName "B\u0131ndProbe" "Bind" |> shouldEqual false
         AssemblyBinding.mayFoldToSameName "BindProbe" "BINDPROBE" |> shouldEqual false
         AssemblyBinding.mayFoldToSameName "OtherName" "BindProbe" |> shouldEqual false
+
+        AssemblyBinding.mayFoldToSameName "BINDProbe" "b\u0131ndProbe"
+        |> shouldEqual true
+
+        AssemblyBinding.mayFoldToSameName "B\u0131ndProbe" "B\u0131ndProbe"
+        |> shouldEqual false
+
+        AssemblyBinding.mayFoldToSameName "B\u0131ndProbe" "b\u0131ndprobe"
+        |> shouldEqual false
+
+        AssemblyBinding.mayFoldToSameName "B\u0131ndOther" "BindProbe"
+        |> shouldEqual false
 
     /// CoreCLR refuses any manifest that sets a content-type bit, the reserved values as well as
     /// WindowsRuntime; `AssemblyName.ContentType` folds the reserved ones back to `Default`, so
@@ -1041,3 +1054,145 @@ module TestAssemblyBinding =
                 | AssemblyBindResult.Bound (_, bound) -> bound.Name.Name |> shouldEqual imageSimpleName
                 | AssemblyBindResult.NotFound -> failwith "expected the first directory's image to bind"
             )
+
+    /// A reference to version 1.0.0.0 of `simpleName`, with `flags` and `culture` in its row.
+    let private reference (simpleName : string) (flags : AssemblyFlags) (culture : string) : AssemblyReference =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let original =
+            (AssemblyApi.readFile loggerFactory imagePath).AssemblyReferences.Values
+            |> Seq.head
+
+        let name = AssemblyName simpleName
+        name.Version <- Version (1, 0, 0, 0)
+        name.CultureName <- ""
+
+        { original with
+            Name = name
+            FullName = name.FullName
+            Version = name.Version
+            Flags = flags
+            CultureName = culture
+        }
+
+    let private noFlags = enum<AssemblyFlags> 0
+
+    let private bindReference
+        (dirs : AssemblySource)
+        (reference : AssemblyReference)
+        (assemblies : LoadedAssemblies)
+        : LoadedAssemblies * DumpedAssembly
+        =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        match AssemblyBinding.tryBindReference loggerFactory dirs reference assemblies with
+        | AssemblyBindResult.Bound (assemblies, bound) -> assemblies, bound
+        | AssemblyBindResult.NotFound -> failwith $"%s{reference.FullName} did not bind"
+
+    /// CoreCLR answers each of these with the CoreLib it booted with, whatever else the reference asks
+    /// for. No file is needed once it is loaded.
+    [<TestCase("System.Private.CoreLib", 0)>]
+    [<TestCase("system.private.corelib", 0)>]
+    [<TestCase("System.Private.CoreLib.dll", 0)>]
+    [<TestCase("System.Private.CoreLib", 0x10)>]
+    [<TestCase("System.Private.CoreLib", 0x20)>]
+    let ``a reference to any name of CoreLib binds CoreLib`` (simpleName : string, flags : int) : unit =
+        let reference = reference simpleName (enum<AssemblyFlags> flags) ""
+
+        let read, coreLib =
+            bindReference HostImage.runtimeDirs reference (LoadedAssemblies.empty HostImage.nativeRuntime)
+
+        coreLib.Name.Name |> shouldEqual "System.Private.CoreLib"
+        (read.TryResolveReference reference).IsSome |> shouldEqual true
+
+        let loaded = LoadedAssemblies.ofAssemblies HostImage.nativeRuntime [ coreLib ]
+        let _, again = bindReference [] reference loaded
+        Object.ReferenceEquals (again, coreLib) |> shouldEqual true
+
+    /// The rest of the name rules CoreLib out, however CoreCLR folds the start of it.
+    [<Test>]
+    let ``a reference which only starts like CoreLib is looked for`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        AssemblyBinding.tryBindReference
+            loggerFactory
+            []
+            (reference "System.Pr\u0131vate.CoreLib.Helpers" noFlags "")
+            (LoadedAssemblies.empty HostImage.nativeRuntime)
+        |> function
+            | AssemblyBindResult.NotFound -> ()
+            | AssemblyBindResult.Bound (_, bound) -> failwith $"bound %s{bound.DefinitionFullName}"
+
+    /// An assembly may be registered without a probe, so nothing may have asked whether CoreCLR would
+    /// load its image.
+    [<Test>]
+    let ``a reference to CoreLib does not bind a loaded reference assembly`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let image =
+            Roslyn.compileAssembly
+                "System.Private.CoreLib"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                []
+                [
+                    "[assembly: System.Runtime.CompilerServices.ReferenceAssembly] public class C { }"
+                ]
+
+        use stream = new MemoryStream (image)
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies HostImage.nativeRuntime [ AssemblyApi.read loggerFactory None stream ]
+
+        let e =
+            Assert.Throws<Exception> (fun () ->
+                bindReference [] (reference "System.Private.CoreLib.dll" noFlags "") loaded
+                |> ignore<LoadedAssemblies * DumpedAssembly>
+            )
+
+        e.Message |> shouldContainText "is a reference assembly"
+
+    /// CoreCLR on .NET 11 takes the name with a dotless i for CoreLib's.
+    [<TestCase("System.Private.CoreLib.resources", "CoreLib's own satellite")>]
+    [<TestCase("System.Pr\u0131vate.CoreLib.dll", "may take for CoreLib")>]
+    let ``a reference to what may be CoreLib or its satellite is refused``
+        (simpleName : string, reason : string)
+        : unit
+        =
+        let reference = reference simpleName noFlags ""
+
+        let e =
+            Assert.Throws<Exception> (fun () ->
+                bindReference HostImage.runtimeDirs reference (LoadedAssemblies.empty HostImage.nativeRuntime)
+                |> ignore<LoadedAssemblies * DumpedAssembly>
+            )
+
+        e.Message |> shouldContainText reason
+
+    /// Two references may have one display name and yet not bind alike: it leaves out the architecture
+    /// (here x86) and reserved content types, and normalises some cultures to the neutral one. What one
+    /// bound is no answer to the other.
+    [<TestCase(0x20, "", "processor architecture")>]
+    [<TestCase(0x400, "", "content type")>]
+    [<TestCase(0, "C", "culture 'C'")>]
+    [<TestCase(0, "und", "culture 'und'")>]
+    let ``a reference is not answered by one of the same display name that binds otherwise``
+        (flags : int, culture : string, reason : string)
+        : unit
+        =
+        let plain = reference "System.Runtime" noFlags ""
+        let odd = reference "System.Runtime" (enum<AssemblyFlags> flags) culture
+        odd.FullName |> shouldEqual plain.FullName
+
+        let assemblies, _ =
+            bindReference HostImage.runtimeDirs plain (LoadedAssemblies.empty HostImage.nativeRuntime)
+
+        (assemblies.TryResolveReference plain).IsSome |> shouldEqual true
+        (assemblies.TryResolveReference odd).IsSome |> shouldEqual false
+
+        let e =
+            Assert.Throws<Exception> (fun () ->
+                bindReference HostImage.runtimeDirs odd assemblies
+                |> ignore<LoadedAssemblies * DumpedAssembly>
+            )
+
+        e.Message |> shouldContainText reason

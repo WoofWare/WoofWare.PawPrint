@@ -452,6 +452,179 @@ module NativeRuntimeAssembly =
         | Utf16
 
     /// <summary>
+    /// Whether the guest has subscribed to the static event <paramref name="eventName"/> of
+    /// <c>System.Runtime.Loader.AssemblyLoadContext</c>: <c>AssemblyLoad</c>, <c>AssemblyResolve</c>
+    /// and their kin, which <c>AppDomain</c>'s events of the same names add to and remove from.
+    /// </summary>
+    let private hasAssemblyLoadContextStaticEventSubscriber
+        (ctx : NativeCallContext)
+        (state : IlMachineState)
+        (eventName : string)
+        : bool
+        =
+        let alc =
+            ctx.BaseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Runtime.Loader" "AssemblyLoadContext"
+            |> Option.defaultWith (fun () ->
+                failwith
+                    "hasAssemblyLoadContextStaticEventSubscriber: CoreLib defines no System.Runtime.Loader.AssemblyLoadContext"
+            )
+
+        // A field-like event's backing field bears the event's name.
+        let field =
+            match
+                alc.Fields
+                |> List.filter (fun f ->
+                    f.Name = eventName
+                    && f.Attributes.HasFlag System.Reflection.FieldAttributes.Static
+                )
+            with
+            | [ field ] -> field
+            | fields ->
+                failwith
+                    $"hasAssemblyLoadContextStaticEventSubscriber: expected one static field AssemblyLoadContext.%s{eventName}, found %d{List.length fields}"
+
+        match AllConcreteTypes.findExistingNonGenericConcreteType state.TypeSystem.ConcreteTypes alc.Identity with
+        | None ->
+            // Never concretised, so no `stsfld` has written any static of it.
+            false
+        | Some handle ->
+
+        match
+            IlMachineState.getStatic StaticOwner.Shared handle (ComparableFieldDefinitionHandle.Make field.Handle) state
+        with
+        | None
+        | Some (CliType.ObjectRef None) -> false
+        | Some (CliType.ObjectRef (Some _)) -> true
+        | Some other ->
+            failwith
+                $"hasAssemblyLoadContextStaticEventSubscriber: AssemblyLoadContext.%s{eventName} holds %O{other}, not an object reference"
+
+    /// <summary>
+    /// The object <c>AssemblyLoadContext.Default</c> answers, <c>DefaultAssemblyLoadContext.s_loadContext</c>,
+    /// or <c>None</c> while that class's initialiser has not stored it, before which no guest can
+    /// hold the default context to subscribe to its events or hand it to a load.
+    /// </summary>
+    let private defaultAssemblyLoadContext
+        (ctx : NativeCallContext)
+        (state : IlMachineState)
+        : ManagedHeapAddress option
+        =
+        let defaultContext =
+            ctx.BaseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Runtime.Loader" "DefaultAssemblyLoadContext"
+            |> Option.defaultWith (fun () ->
+                failwith
+                    "defaultAssemblyLoadContext: CoreLib defines no System.Runtime.Loader.DefaultAssemblyLoadContext"
+            )
+
+        let field =
+            match
+                defaultContext.Fields
+                |> List.filter (fun f ->
+                    f.Name = "s_loadContext"
+                    && f.Attributes.HasFlag System.Reflection.FieldAttributes.Static
+                )
+            with
+            | [ field ] -> field
+            | fields ->
+                failwith
+                    $"defaultAssemblyLoadContext: expected one static field DefaultAssemblyLoadContext.s_loadContext, found %d{List.length fields}"
+
+        match
+            AllConcreteTypes.findExistingNonGenericConcreteType state.TypeSystem.ConcreteTypes defaultContext.Identity
+        with
+        | None -> None
+        | Some handle ->
+
+        match
+            IlMachineState.getStatic StaticOwner.Shared handle (ComparableFieldDefinitionHandle.Make field.Handle) state
+        with
+        | None
+        | Some (CliType.ObjectRef None) -> None
+        | Some (CliType.ObjectRef (Some addr)) -> Some addr
+        | Some other ->
+            failwith
+                $"defaultAssemblyLoadContext: DefaultAssemblyLoadContext.s_loadContext holds %O{other}, not an object reference"
+
+    /// <summary>
+    /// Whether the guest has subscribed to <c>AssemblyLoadContext.Default.Resolving</c>, which
+    /// CoreCLR raises (<c>AssemblyLoadContext.ResolveUsingEvent</c>) for a request in the default
+    /// context that found nothing, before <c>AssemblyResolve</c>.
+    /// </summary>
+    let private defaultContextHasResolvingSubscriber (ctx : NativeCallContext) (state : IlMachineState) : bool =
+        match defaultAssemblyLoadContext ctx state with
+        | None -> false
+        | Some contextAddr ->
+
+        let alc =
+            ctx.BaseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Runtime.Loader" "AssemblyLoadContext"
+            |> Option.defaultWith (fun () ->
+                failwith
+                    "defaultContextHasResolvingSubscriber: CoreLib defines no System.Runtime.Loader.AssemblyLoadContext"
+            )
+
+        let alcHandle =
+            match AllConcreteTypes.findExistingNonGenericConcreteType state.TypeSystem.ConcreteTypes alc.Identity with
+            | Some handle -> handle
+            | None ->
+                failwith
+                    "defaultContextHasResolvingSubscriber: the default context exists, but its base class AssemblyLoadContext has no concrete type handle; this is an interpreter bug"
+
+        // A field-like event's backing field bears the event's name, here `_resolving`, declared
+        // on `AssemblyLoadContext` itself.
+        let field =
+            FieldIdentity.requiredOwnInstanceField alc "_resolving"
+            |> FieldIdentity.fieldId alcHandle
+
+        match AllocatedNonArrayObject.DereferenceFieldById field (ManagedHeap.get contextAddr state.ManagedHeap) with
+        | CliType.ObjectRef None -> false
+        | CliType.ObjectRef (Some _) -> true
+        | other ->
+            failwith
+                $"defaultContextHasResolvingSubscriber: AssemblyLoadContext._resolving holds %O{other}, not an object reference"
+
+    /// Fail if the guest has a handler that CoreCLR would offer a request in the default context which
+    /// bound nothing: `AssemblyLoadContext.Default.Resolving`'s, then `AppDomain.AssemblyResolve`'s
+    /// (`AssemblyLoadContext.ResolveUsingEvent`, `OnAssemblyResolve`). PawPrint calls neither, which is
+    /// unobservable exactly while nobody listens. `request` describes the request, for the message.
+    let private refuseIfResolverSubscribed
+        (ctx : NativeCallContext)
+        (state : IlMachineState)
+        (request : string)
+        : unit
+        =
+        let refuse (eventName : string) : unit =
+            failwith
+                $"TODO: %s{request} found nothing, and the guest subscribed to AssemblyLoadContext.%s{eventName}, which CoreCLR raises from the binder at this point; PawPrint does not call back into managed code there"
+
+        if defaultContextHasResolvingSubscriber ctx state then
+            refuse "Default.Resolving"
+
+        if hasAssemblyLoadContextStaticEventSubscriber ctx state "AssemblyResolve" then
+            refuse "AssemblyResolve"
+
+    /// Raise the exception CoreCLR raises for a request to bind an assembly that nothing answers, the
+    /// request's display name being `requested`.
+    let private raiseAssemblyNotFound
+        (ctx : NativeCallContext)
+        (requested : string)
+        (state : IlMachineState)
+        : NativeHandlerResult
+        =
+        // CoreCLR constructs the exception from the file name and `COR_E_FILENOTFOUND` alone, and
+        // `FileNotFoundException.SetMessageField` then renders the message from those two through
+        // `FileLoadException.FormatFileLoadExceptionMessage`. The trailing newline is the PAL's text for
+        // `ERROR_FILE_NOT_FOUND` (pal/src/misc/errorstrings.cpp), pasted in verbatim.
+        NativeHandlerResult.raiseExceptionWithFields
+            ctx.BaseClassTypes.FileNotFoundException
+            [
+                RuntimeExceptionField.Message
+                    $"Could not load file or assembly '%s{requested}'. The system cannot find the file specified.\n"
+                RuntimeExceptionField.FileNotFoundFileName requested
+                RuntimeExceptionField.HResult 0x80070002
+            ]
+            state
+
+    /// <summary>
     /// The body shared by <c>AssemblyNative_GetTypeCore</c> and
     /// <c>AssemblyNative_GetTypeCoreIgnoreCase</c>, which are the same walk over
     /// <c>vm/assemblynative.cpp</c>'s loop with the case sensitivity of the lookups swapped.
@@ -878,21 +1051,25 @@ module NativeRuntimeAssembly =
                 // leaving retType untouched preserves that.
                 NativeHandlerResult.completed state
             | ForwarderMiss.AssemblyUnavailable reference ->
-                // `FileName` stays null where the real runtime names the assembly: the display
-                // name the binder reports for a forwarder's target has not been measured, and
-                // `reference.Name.FullName` is the BCL's formatting rather than the binder's.
-                //
-                // Elsewhere PawPrint declines to write a message it cannot pair with the field
-                // that agrees with it (`_paramName`, `_className`), because a half-populated
-                // exception invites a guest to trust one half. The reasoning does not reach
-                // here: the alternative is not a duller exception but no exception, i.e. the
-                // host abort this replaced, which diverges from the real runtime in the
-                // *control flow* a guest can actually branch on. Under `throwOnError: false`,
-                // the overwhelmingly common caller, CoreLib swallows this whole and neither
-                // half is observable at all.
-                NativeHandlerResult.raiseExceptionWithMessage
-                    ctx.BaseClassTypes.FileNotFoundException
-                    (Some $"Could not load file or assembly '%s{reference.FullName}'.")
+                refuseIfResolverSubscribed
+                    ctx
+                    state
+                    $"%s{operation} of %s{ns}.%s{simple}, following a reference to '%s{reference.FullName}',"
+
+                let publicKeyToken =
+                    match reference.Name.GetPublicKeyToken () with
+                    | null
+                    | [||] -> None
+                    | token -> Some token
+
+                raiseAssemblyNotFound
+                    ctx
+                    (displayNameWithToken
+                        reference.Name.Name
+                        reference.Version
+                        reference.CultureName
+                        publicKeyToken
+                        (int reference.Flags))
                     state
             | ForwarderMiss.BaseTypeAbsent absent ->
                 // Measured on .NET 10 and 11: they report the *base* type, as the reference to it
@@ -1373,137 +1550,6 @@ module NativeRuntimeAssembly =
         | _, other ->
             failwith
                 $"%s{operation}: expected an empty eval stack or %O{runtime}'s re-entry markers, got %d{other.Length} value(s): %A{other}"
-
-    /// <summary>
-    /// Whether the guest has subscribed to the static event <paramref name="eventName"/> of
-    /// <c>System.Runtime.Loader.AssemblyLoadContext</c>: <c>AssemblyLoad</c>, <c>AssemblyResolve</c>
-    /// and their kin, which <c>AppDomain</c>'s events of the same names add to and remove from.
-    /// </summary>
-    let private hasAssemblyLoadContextStaticEventSubscriber
-        (ctx : NativeCallContext)
-        (state : IlMachineState)
-        (eventName : string)
-        : bool
-        =
-        let alc =
-            ctx.BaseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Runtime.Loader" "AssemblyLoadContext"
-            |> Option.defaultWith (fun () ->
-                failwith
-                    "hasAssemblyLoadContextStaticEventSubscriber: CoreLib defines no System.Runtime.Loader.AssemblyLoadContext"
-            )
-
-        // A field-like event's backing field bears the event's name.
-        let field =
-            match
-                alc.Fields
-                |> List.filter (fun f ->
-                    f.Name = eventName
-                    && f.Attributes.HasFlag System.Reflection.FieldAttributes.Static
-                )
-            with
-            | [ field ] -> field
-            | fields ->
-                failwith
-                    $"hasAssemblyLoadContextStaticEventSubscriber: expected one static field AssemblyLoadContext.%s{eventName}, found %d{List.length fields}"
-
-        match AllConcreteTypes.findExistingNonGenericConcreteType state.TypeSystem.ConcreteTypes alc.Identity with
-        | None ->
-            // Never concretised, so no `stsfld` has written any static of it.
-            false
-        | Some handle ->
-
-        match
-            IlMachineState.getStatic StaticOwner.Shared handle (ComparableFieldDefinitionHandle.Make field.Handle) state
-        with
-        | None
-        | Some (CliType.ObjectRef None) -> false
-        | Some (CliType.ObjectRef (Some _)) -> true
-        | Some other ->
-            failwith
-                $"hasAssemblyLoadContextStaticEventSubscriber: AssemblyLoadContext.%s{eventName} holds %O{other}, not an object reference"
-
-    /// <summary>
-    /// The object <c>AssemblyLoadContext.Default</c> answers, <c>DefaultAssemblyLoadContext.s_loadContext</c>,
-    /// or <c>None</c> while that class's initialiser has not stored it, before which no guest can
-    /// hold the default context to subscribe to its events or hand it to a load.
-    /// </summary>
-    let private defaultAssemblyLoadContext
-        (ctx : NativeCallContext)
-        (state : IlMachineState)
-        : ManagedHeapAddress option
-        =
-        let defaultContext =
-            ctx.BaseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Runtime.Loader" "DefaultAssemblyLoadContext"
-            |> Option.defaultWith (fun () ->
-                failwith
-                    "defaultAssemblyLoadContext: CoreLib defines no System.Runtime.Loader.DefaultAssemblyLoadContext"
-            )
-
-        let field =
-            match
-                defaultContext.Fields
-                |> List.filter (fun f ->
-                    f.Name = "s_loadContext"
-                    && f.Attributes.HasFlag System.Reflection.FieldAttributes.Static
-                )
-            with
-            | [ field ] -> field
-            | fields ->
-                failwith
-                    $"defaultAssemblyLoadContext: expected one static field DefaultAssemblyLoadContext.s_loadContext, found %d{List.length fields}"
-
-        match
-            AllConcreteTypes.findExistingNonGenericConcreteType state.TypeSystem.ConcreteTypes defaultContext.Identity
-        with
-        | None -> None
-        | Some handle ->
-
-        match
-            IlMachineState.getStatic StaticOwner.Shared handle (ComparableFieldDefinitionHandle.Make field.Handle) state
-        with
-        | None
-        | Some (CliType.ObjectRef None) -> None
-        | Some (CliType.ObjectRef (Some addr)) -> Some addr
-        | Some other ->
-            failwith
-                $"defaultAssemblyLoadContext: DefaultAssemblyLoadContext.s_loadContext holds %O{other}, not an object reference"
-
-    /// <summary>
-    /// Whether the guest has subscribed to <c>AssemblyLoadContext.Default.Resolving</c>, which
-    /// CoreCLR raises (<c>AssemblyLoadContext.ResolveUsingEvent</c>) for a request in the default
-    /// context that found nothing, before <c>AssemblyResolve</c>.
-    /// </summary>
-    let private defaultContextHasResolvingSubscriber (ctx : NativeCallContext) (state : IlMachineState) : bool =
-        match defaultAssemblyLoadContext ctx state with
-        | None -> false
-        | Some contextAddr ->
-
-        let alc =
-            ctx.BaseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Runtime.Loader" "AssemblyLoadContext"
-            |> Option.defaultWith (fun () ->
-                failwith
-                    "defaultContextHasResolvingSubscriber: CoreLib defines no System.Runtime.Loader.AssemblyLoadContext"
-            )
-
-        let alcHandle =
-            match AllConcreteTypes.findExistingNonGenericConcreteType state.TypeSystem.ConcreteTypes alc.Identity with
-            | Some handle -> handle
-            | None ->
-                failwith
-                    "defaultContextHasResolvingSubscriber: the default context exists, but its base class AssemblyLoadContext has no concrete type handle; this is an interpreter bug"
-
-        // A field-like event's backing field bears the event's name, here `_resolving`, declared
-        // on `AssemblyLoadContext` itself.
-        let field =
-            FieldIdentity.requiredOwnInstanceField alc "_resolving"
-            |> FieldIdentity.fieldId alcHandle
-
-        match AllocatedNonArrayObject.DereferenceFieldById field (ManagedHeap.get contextAddr state.ManagedHeap) with
-        | CliType.ObjectRef None -> false
-        | CliType.ObjectRef (Some _) -> true
-        | other ->
-            failwith
-                $"defaultContextHasResolvingSubscriber: AssemblyLoadContext._resolving holds %O{other}, not an object reference"
 
     let private getReferencedAssemblies (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2847,17 +2893,6 @@ module NativeRuntimeAssembly =
                     Architecture = RequestedArchitecture.ofFlags flags
                 }
 
-            // CoreCLR calls back into managed code from the binder: `AppDomain.AssemblyLoad` for
-            // an assembly it has just loaded, and for a request it could not bind the default
-            // context's `Resolving` event and then `AppDomain.AssemblyResolve`
-            // (`AssemblyLoadContext.OnAssemblyLoad`, `ResolveUsingEvent`, `OnAssemblyResolve`).
-            // This handler makes none of those calls, which is unobservable exactly while nobody
-            // listens.
-            let refuseIfSubscribed (eventName : string) (situation : string) : unit =
-                if hasAssemblyLoadContextStaticEventSubscriber ctx state eventName then
-                    failwith
-                        $"TODO: %s{operation} of '%s{simpleName}' %s{situation}, and the guest subscribed to AssemblyLoadContext.%s{eventName}, which CoreCLR raises from the binder at this point; this handler does not call back into managed code"
-
             match
                 AssemblyBinding.tryBind
                     ctx.LoggerFactory
@@ -2866,16 +2901,19 @@ module NativeRuntimeAssembly =
                     state.TypeSystem._LoadedAssemblies
             with
             | AssemblyBindResult.Bound (_, bound) ->
-                if not (state.TypeSystem._LoadedAssemblies.ContainsDefinition bound.Name) then
-                    refuseIfSubscribed "AssemblyLoad" $"loaded %s{bound.DefinitionFullName}"
+                // CoreCLR calls back into managed code from the binder for an assembly it has just
+                // loaded (`AssemblyLoadContext.OnAssemblyLoad`). This handler does not, which is
+                // unobservable exactly while nobody listens.
+                if
+                    not (state.TypeSystem._LoadedAssemblies.ContainsDefinition bound.Name)
+                    && hasAssemblyLoadContextStaticEventSubscriber ctx state "AssemblyLoad"
+                then
+                    failwith
+                        $"TODO: %s{operation} of '%s{simpleName}' loaded %s{bound.DefinitionFullName}, and the guest subscribed to AssemblyLoadContext.AssemblyLoad, which CoreCLR raises from the binder at this point; this handler does not call back into managed code"
 
                 answer bound.DefinitionFullName (state.WithLoadedAssembly bound)
             | AssemblyBindResult.NotFound ->
-                if defaultContextHasResolvingSubscriber ctx state then
-                    failwith
-                        $"TODO: %s{operation} of '%s{simpleName}' found nothing, and the guest subscribed to AssemblyLoadContext.Default.Resolving, which CoreCLR raises from the binder at this point; this handler does not call back into managed code"
-
-                refuseIfSubscribed "AssemblyResolve" "found nothing"
+                refuseIfResolverSubscribed ctx state $"%s{operation} of '%s{simpleName}'"
 
                 if not throwOnFileNotFound then
                     // The caller's local was preinitialised to null (`RuntimeAssembly? retAssembly
@@ -2901,20 +2939,7 @@ module NativeRuntimeAssembly =
                             publicKeyToken
                             flags
 
-                // CoreCLR constructs the exception from the file name and `COR_E_FILENOTFOUND`
-                // alone, and `FileNotFoundException.SetMessageField` then renders the message
-                // from those two through `FileLoadException.FormatFileLoadExceptionMessage`.
-                // The trailing newline is the PAL's text for `ERROR_FILE_NOT_FOUND`
-                // (pal/src/misc/errorstrings.cpp), pasted in verbatim.
-                NativeHandlerResult.raiseExceptionWithFields
-                    ctx.BaseClassTypes.FileNotFoundException
-                    [
-                        RuntimeExceptionField.Message
-                            $"Could not load file or assembly '%s{requested}'. The system cannot find the file specified.\n"
-                        RuntimeExceptionField.FileNotFoundFileName requested
-                        RuntimeExceptionField.HResult 0x80070002
-                    ]
-                    state
+                raiseAssemblyNotFound ctx requested state
         | _ ->
             NativeCall.refuseDeclaration
                 ctx

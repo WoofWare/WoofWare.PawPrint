@@ -144,7 +144,7 @@ module TypeBindingFailure =
     let describe (failure : TypeBindingFailure) : string =
         match failure with
         | TypeBindingFailure.AssemblyUnavailable reference ->
-            $"Could not find a readable DLL in any runtime dir with name %s{reference.Name.Name}.dll"
+            string<AssemblyLoadFailure> (AssemblyLoadFailure.NoSuchAssembly reference)
         | TypeBindingFailure.TypeAbsent miss -> string<TypeResolutionMiss> miss
         | TypeBindingFailure.BaseTypeAbsent miss -> $"base type is not declared where the metadata says: %O{miss}"
         | TypeBindingFailure.MethodImplDeclarationAbsent miss ->
@@ -169,12 +169,7 @@ module TypeResolution =
     /// so callers must not assume the returned name is what they asked for.
     /// </summary>
     /// <remarks>
-    /// Binding is by simple name: we look for <c>&lt;SimpleName&gt;.dll</c>, ignoring case, in each
-    /// runtime dir in turn (<see cref="AssemblyProbe.tryReadFromRuntimeDirs"/>). Version, culture
-    /// and public key token in the reference are therefore not honoured, which is exactly why the
-    /// reference's identity so often disagrees with the definition identity of what it binds to
-    /// (the .NET Framework compatibility facades reference implementation assemblies as
-    /// <c>Version=0.0.0.0</c>).
+    /// <c>None</c> if nothing answers to the reference (<see cref="AssemblyBinding.tryBindReference"/>).
     /// </remarks>
     let internal tryLoadAssembly
         (loggerFactory : ILoggerFactory)
@@ -189,24 +184,13 @@ module TypeResolution =
         match assemblies.TryResolveReference assemblyRef with
         | Some v -> Some (assemblies, v, v.Name)
         | None ->
-            let assy =
-                AssemblyProbe.tryReadFromRuntimeDirs
-                    loggerFactory
-                    assemblies.NativeRuntime
-                    dotnetRuntimeDirs
-                    assemblyRef.Name.Name
-
-            match assy with
-            | None -> None
-            | Some assy ->
-                // Record both the assembly (under its own definition identity) and the binding
-                // that got us here, so the next probe with this reference identity is a hit.
-                let assemblies, canonical = assemblies.WithBoundReference assemblyRef assy
-                Some (assemblies, canonical, canonical.Name)
+            match AssemblyBinding.tryBindReference loggerFactory dotnetRuntimeDirs assemblyRef assemblies with
+            | AssemblyBindResult.NotFound -> None
+            | AssemblyBindResult.Bound (assemblies, bound) -> Some (assemblies, bound, bound.Name)
 
     /// <summary>
-    /// The interpreter's assembly loader: binds AssemblyReferences by simple name against
-    /// <paramref name="dotnetRuntimeDirs"/>, in order.
+    /// The interpreter's assembly loader: binds AssemblyReferences to what is loaded, and then
+    /// against <paramref name="dotnetRuntimeDirs"/>, in order.
     /// </summary>
     /// <remarks>
     /// This is the one loader. Tests must use it too rather than hand-rolling an
