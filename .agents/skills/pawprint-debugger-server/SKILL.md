@@ -34,7 +34,7 @@ For a `WoofWare.PawPrint.Test/sourcesPure/*.cs` case, prefer compiling through t
 One practical way to do this from the repo root is an F# script like:
 
 ```fsharp
-#I "WoofWare.PawPrint.Test/bin/Debug/net9.0"
+#I "WoofWare.PawPrint.Test/bin/Debug/net10.0"
 #r "WoofWare.PawPrint.Test.dll"
 
 open System.IO
@@ -44,16 +44,32 @@ let source = File.ReadAllText "WoofWare.PawPrint.Test/sourcesPure/CastclassFailu
 File.WriteAllBytes ("/tmp/pawprint-debug/CastclassFailures.dll", Roslyn.compile [ source ])
 ```
 
-`WoofWare.PawPrint.App` currently asks `DotnetRuntimeLocator` for runtime paths from the DLL path, so a standalone Roslyn DLL also needs a sibling `*.runtimeconfig.json`. A minimal net9 config is enough: <!-- external: *.runtimeconfig.json -->
+`WoofWare.PawPrint.App` works out which assemblies the guest may load from the files `dotnet` would read, so a standalone Roslyn DLL also needs two files beside it, named for the DLL. `CastclassFailures.runtimeconfig.json` says which framework to run on: <!-- external: CastclassFailures.runtimeconfig.json -->
 
 ```json
 {
   "runtimeOptions": {
-    "tfm": "net9.0",
+    "tfm": "net10.0",
     "framework": {
       "name": "Microsoft.NETCore.App",
-      "version": "9.0.0"
+      "version": "10.0.0"
     }
+  }
+}
+```
+
+`CastclassFailures.deps.json` lists the application's own DLLs, and one it does not list does not load: <!-- external: CastclassFailures.deps.json -->
+
+```json
+{
+  "runtimeTarget": { "name": ".NETCoreApp,Version=v10.0" },
+  "targets": {
+    ".NETCoreApp,Version=v10.0": {
+      "CastclassFailures/1.0.0": { "runtime": { "CastclassFailures.dll": {} } }
+    }
+  },
+  "libraries": {
+    "CastclassFailures/1.0.0": { "type": "project", "serviceable": false, "sha512": "" }
   }
 }
 ```
