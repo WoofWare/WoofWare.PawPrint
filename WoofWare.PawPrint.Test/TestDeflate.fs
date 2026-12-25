@@ -9,6 +9,12 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
+/// The levels of zlib's compressor, in parts to be tested side by side.
+type DeflateLevels =
+    | Zero = 0
+    | OneToSix = 1
+    | SevenAndEight = 2
+
 /// `Deflate` against the `deflate` of the framework this test process runs on, call by call.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
@@ -277,26 +283,28 @@ module TestDeflate =
             return Array.concat textures
         }
 
-    /// Level 0, at which the strategy does not matter.
-    let private genStoring : Gen<int * int> =
-        Gen.zip (Gen.constant 0) (Gen.choose (0, 4))
+    /// The level and strategy of each way to compress.
+    let private genWay (levels : DeflateLevels) : Gen<int * int> =
+        match levels with
+        // The strategy does not matter.
+        | DeflateLevels.Zero -> Gen.zip (Gen.constant 0) (Gen.choose (0, 4))
+        | DeflateLevels.OneToSix ->
+            Gen.frequency
+                [
+                    2, Gen.zip (Gen.constant 1) (Gen.elements [ 0 ; 1 ; 4 ])
+                    4, Gen.zip (Gen.constant 2) (Gen.elements [ 0 ; 1 ; 4 ; 4 ])
+                    3, Gen.zip (Gen.elements [ 3 ; 4 ]) (Gen.elements [ 0 ; 1 ; 4 ])
+                    4, Gen.zip (Gen.elements [ -1 ; 5 ; 6 ]) (Gen.elements [ 0 ; 1 ; 4 ])
+                    // With these strategies the level matters to no more than the header.
+                    2, Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 2)
+                    3, Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 3)
+                ]
+        | DeflateLevels.SevenAndEight -> Gen.zip (Gen.elements [ 7 ; 8 ]) (Gen.elements [ 0 ; 1 ; 4 ])
+        | _ -> failwith $"unknown levels %O{levels}"
 
-    /// The level and strategy of each other way to compress that is implemented. With two of the strategies the level matters
-    /// to no more than the header.
-    let private genCompressing : Gen<int * int> =
-        Gen.frequency
-            [
-                1, Gen.zip (Gen.constant 1) (Gen.elements [ 0 ; 1 ; 4 ])
-                3, Gen.zip (Gen.constant 2) (Gen.elements [ 0 ; 1 ; 4 ; 4 ])
-                3, Gen.zip (Gen.elements [ 3 ; 4 ]) (Gen.elements [ 0 ; 1 ; 4 ])
-                4, Gen.zip (Gen.elements [ -1 ; 5 ; 6 ]) (Gen.elements [ 0 ; 1 ; 4 ])
-                1, Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 2)
-                1, Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 3)
-            ]
-
-    let private genArguments : Gen<Arguments> =
+    let private genArguments (levels : DeflateLevels) : Gen<Arguments> =
         gen {
-            let! level, strategy = Gen.frequency [ 1, genStoring ; 8, genCompressing ]
+            let! level, strategy = genWay levels
             let! bits = Gen.frequency [ 2, Gen.constant 15 ; 2, Gen.choose (9, 14) ]
             let! windowBits = Gen.frequency [ 3, Gen.constant -bits ; 3, Gen.elements [ bits ; bits + 16 ; 8 ] ]
             let! memLevel = Gen.frequency [ 2, Gen.constant 8 ; 3, Gen.choose (1, 9) ]
@@ -368,8 +376,13 @@ module TestDeflate =
             }
         ]
 
-    [<Test>]
-    let ``a stream is compressed as on the host, however it is divided`` () : unit =
+    [<TestCase(DeflateLevels.Zero, 200)>]
+    [<TestCase(DeflateLevels.OneToSix, 1200)>]
+    [<TestCase(DeflateLevels.SevenAndEight, 400)>]
+    let ``a stream is compressed as on the host, however it is divided``
+        (levels : DeflateLevels, streams : int)
+        : unit
+        =
         let property (cover : string -> unit) ((arguments : Arguments, data : byte[]), calls : Call list) : unit =
             let observed = compare arguments data (calls @ ending)
 
@@ -385,7 +398,8 @@ module TestDeflate =
                 | 2, 4 -> "fast, fixed codes"
                 | 2, _ -> "fast"
                 | (3 | 4), _ -> "medium"
-                | _ -> "medium, looking ahead"
+                | (-1 | 5 | 6), _ -> "medium, looking ahead"
+                | _ -> "slow"
 
             for call, result in List.zip calls (List.take calls.Length observed) do
                 cover $"%s{method} %O{call.Flush} %d{result.Code}"
@@ -400,40 +414,40 @@ module TestDeflate =
 
         let coverage =
             CoverageSample.check
-                (Config.QuickThrowOnFailure.WithMaxTest 1000)
-                (Arb.fromGen (Gen.zip (Gen.zip genArguments genData) genCalls))
+                (Config.QuickThrowOnFailure.WithMaxTest streams)
+                (Arb.fromGen (Gen.zip (Gen.zip (genArguments levels) genData) genCalls))
                 property
 
-        for method in
-            [
-                "stored"
-                "huffman"
-                "runs"
-                "quick"
-                "fast"
-                "fast, fixed codes"
-                "medium"
-                "medium, looking ahead"
-            ] do
+        // Those that choose the kind of each block, and those that do not.
+        let choosing, others =
+            match levels with
+            | DeflateLevels.Zero -> [], [ "stored" ]
+            | DeflateLevels.OneToSix ->
+                [ "huffman" ; "runs" ; "fast" ; "medium" ; "medium, looking ahead" ], [ "quick" ; "fast, fixed codes" ]
+            | _ -> [ "slow" ], []
+
+        for method in choosing @ others do
             for flush in [ "NoFlush" ; "Block" ; "Partial" ; "Sync" ; "Full" ; "Finish" ] do
                 for code in [ 0 ; -5 ] do
                     coverage.Count $"%s{method} %s{flush} %d{code}" |> shouldBeGreaterThan 10
 
             coverage.Count $"%s{method} Finish 1" |> shouldBeGreaterThan 10
 
-        for method in [ "huffman" ; "runs" ; "fast" ; "medium" ; "medium, looking ahead" ] do
+        for method in choosing do
             for kind in 0..2 do
                 coverage.Count $"%s{method} block %d{kind}" |> shouldBeGreaterThan 5
 
-        coverage.Count "fast, fixed codes block 0" |> shouldBeGreaterThan 5
-        coverage.Count "fast, fixed codes block 1" |> shouldBeGreaterThan 5
-        coverage.Count "fast, fixed codes block 2" |> shouldEqual 0
+        if List.contains "fast, fixed codes" others then
+            coverage.Count "fast, fixed codes block 0" |> shouldBeGreaterThan 5
+            coverage.Count "fast, fixed codes block 1" |> shouldBeGreaterThan 5
+            coverage.Count "fast, fixed codes block 2" |> shouldEqual 0
 
     /// Every size that the compressor compares with another is small with a window of 512 bytes, and the input and the room
     /// offered here are mostly within a few bytes of one.
-    [<TestCase true>]
-    [<TestCase false>]
-    let ``a stream is compressed as on the host, at the edges of its buffers`` (storing : bool) : unit =
+    [<TestCase(DeflateLevels.Zero)>]
+    [<TestCase(DeflateLevels.OneToSix)>]
+    [<TestCase(DeflateLevels.SevenAndEight)>]
+    let ``a stream is compressed as on the host, at the edges of its buffers`` (levels : DeflateLevels) : unit =
         let genNear : Gen<int> =
             Gen.oneof
                 [
@@ -449,7 +463,7 @@ module TestDeflate =
 
         let genCase =
             gen {
-                let! level, strategy = if storing then genStoring else genCompressing
+                let! level, strategy = genWay levels
                 let! memLevel = Gen.choose (1, 2)
                 let! texture = genTexture 6000
 
@@ -486,29 +500,34 @@ module TestDeflate =
 
     /// Each partial flush leaves two more bits that do not fill a byte, and how many there are decides whether a stored
     /// block's header fits.
-    [<Test>]
-    let ``a block is begun as on the host, whatever bits are left before it`` () : unit =
-        for level, strategy in [ 0, 0 ; 6, 2 ; 6, 3 ; 1, 0 ; 2, 0 ; 6, 0 ] do
-            let arguments =
-                {
-                    Level = level
-                    WindowBits = -15
-                    MemLevel = 1
-                    Strategy = strategy
-                }
+    [<TestCase(0, 0)>]
+    [<TestCase(6, 2)>]
+    [<TestCase(6, 3)>]
+    [<TestCase(1, 0)>]
+    [<TestCase(2, 0)>]
+    [<TestCase(6, 0)>]
+    [<TestCase(7, 0)>]
+    let ``a block is begun as on the host, whatever bits are left before it`` (level : int, strategy : int) : unit =
+        let arguments =
+            {
+                Level = level
+                WindowBits = -15
+                MemLevel = 1
+                Strategy = strategy
+            }
 
-            for partialFlushes in 0..4 do
-                // A flush is worth doing again after a call that asked for less, though that one had nothing to do.
-                let before =
-                    List.replicate partialFlushes [ call 0 100 DeflateFlush.Partial ; call 0 100 DeflateFlush.NoFlush ]
-                    |> List.concat
+        for partialFlushes in 0..4 do
+            // A flush is worth doing again after a call that asked for less, though that one had nothing to do.
+            let before =
+                List.replicate partialFlushes [ call 0 100 DeflateFlush.Partial ; call 0 100 DeflateFlush.NoFlush ]
+                |> List.concat
 
-                for offeredOut in 1..16 do
-                    for flush in [ DeflateFlush.NoFlush ; DeflateFlush.Sync ; DeflateFlush.Finish ] do
-                        for offeredIn in [ 0 ; 1 ; 4 ; 600 ] do
-                            before @ [ call offeredIn offeredOut flush ] @ ending
-                            |> compare arguments (Array.init 600 byte<int>)
-                            |> ignore<Observed list>
+            for offeredOut in 1..16 do
+                for flush in [ DeflateFlush.NoFlush ; DeflateFlush.Sync ; DeflateFlush.Finish ] do
+                    for offeredIn in [ 0 ; 1 ; 4 ; 600 ] do
+                        before @ [ call offeredIn offeredOut flush ] @ ending
+                        |> compare arguments (Array.init 600 byte<int>)
+                        |> ignore<Observed list>
 
     /// zlib's fastest level looks at the latest place with a hash and no other, so it misses a repeat if a later place has
     /// been given that hash. It indexes a place by four bytes, of which the last may not have come. Here there are 700
@@ -612,6 +631,127 @@ module TestDeflate =
             |> compare arguments data
             |> ignore<Observed list>
 
+    /// zlib's lazy levels hold a repeat back until they have looked for a longer one from the next byte on, and the window can
+    /// move in between. The furthest repeat there can be is of bytes that then go from the window, and zlib writes a literal
+    /// instead of it. One that is a byte nearer is of the first bytes left.
+    ///
+    /// Here all is literals, but that ten bytes from `place` are a repeat of those as far before them as there can be with a
+    /// window of 512 bytes. It moves before the first byte to be reached from 762 on with fewer than 262 bytes from there to the
+    /// end of the input.
+    [<TestCase(7, 900)>]
+    [<TestCase(8, 900)>]
+    [<TestCase(7, 1024)>]
+    [<TestCase(8, 1024)>]
+    let ``a repeat held back as the window moves is written as on the host`` (level : int, length : int) : unit =
+        let arguments =
+            {
+                Level = level
+                WindowBits = -9
+                MemLevel = 8
+                Strategy = 0
+            }
+
+        for place in 755..770 do
+            let random = Random place
+            let data = Array.init length (fun _ -> byte<int> (random.Next 256))
+            Array.blit data (place - 250) data place 10
+
+            compare arguments data ending |> ignore<Observed list>
+
+    /// How far zlib's lazy levels look for a repeat, at the edges of each limit: `places` places, or a quarter as many for one to
+    /// beat a repeat of `goodEnough` bytes, and none to beat one of `improvable`.
+    ///
+    /// Here a run of `length` bytes is to be written, for which the best repeat is the furthest away. Between them are `decoys`
+    /// places that share its hash and no more. In some cases a byte `x` comes before the run, and there is a nearer repeat from
+    /// `x` on that is `held` bytes long. The furthest is then from after `x`, or, if it `hasX`, from `x` on as well.
+    [<TestCase(7, 256, 8, 32, 128)>]
+    [<TestCase(8, 1024, 32, 128, 258)>]
+    let ``a repeat is sought as far as on the host``
+        (level : int, places : int, goodEnough : int, improvable : int, longEnough : int)
+        : unit
+        =
+        let arguments =
+            {
+                Level = level
+                WindowBits = -15
+                MemLevel = 9
+                Strategy = 0
+            }
+
+        let run (length : int) : byte[] = Array.replicate (min length 258) 1uy
+
+        let check (held : int) (hasX : bool) (length : int) (decoys : int) : unit =
+            let random = Random (decoys + held)
+
+            let junk () : byte[] =
+                Array.init (random.Next (2, 4)) (fun _ -> byte<int> (random.Next (3, 256)))
+
+            let x = if held = 0 then [||] else [| 2uy |]
+
+            Array.concat
+                [
+                    junk ()
+                    if hasX then
+                        x
+                    run length
+                    junk ()
+                    x
+                    run (max 0 (held - 1))
+                    junk ()
+                    for _ in 1..decoys do
+                        run 4
+                        junk ()
+                    // Nowhere else, so that nothing from before here on is a repeat.
+                    [| 0uy |]
+                    x
+                    run length
+                    junk ()
+                    Array.init 300 (fun _ -> byte<int> (random.Next 256))
+                ]
+            |> fun data -> compare arguments data ending
+            |> ignore<Observed list>
+
+        // The furthest repeat's own places, and those of the one held, are among those counted.
+        let around (limit : int) (held : int) : int list =
+            [ max 0 (limit - 2 * held - 20) .. limit + 3 ]
+
+        for decoys in around places 0 do
+            check 0 false 12 decoys
+
+        for held in goodEnough - 1 .. goodEnough + 1 do
+            for limit in [ places / 4 ; places ] do
+                for decoys in around limit held do
+                    check held false (held + 8) decoys
+
+        for limit in [ improvable ; longEnough ] do
+            for held in limit - 1 .. min 258 (limit + 1) do
+                check held false (held + 8) 0
+                check held true held 0
+
+    /// zlib goes on compressing after its header has taken all the room for output. Its lazy levels stop at the first literal
+    /// then, and the others at the end of a block.
+    [<Test>]
+    let ``a stream whose header takes all the room goes on as on the host`` () : unit =
+        let data = Array.init 1000 (fun i -> byte<int> (i * i / 7))
+
+        for level in 1..8 do
+            for windowBits, header in [ 15, 2 ; 31, 10 ] do
+                for flush in [ DeflateFlush.NoFlush ; DeflateFlush.Sync ; DeflateFlush.Finish ] do
+                    let arguments =
+                        {
+                            Level = level
+                            WindowBits = windowBits
+                            MemLevel = 8
+                            Strategy = 0
+                        }
+
+                    // One that was told to finish takes no more input.
+                    let next = if flush = DeflateFlush.Finish then 0 else 300
+
+                    [ call 300 header flush ; call next 1000 flush ] @ ending
+                    |> compare arguments (if next = 0 then Array.truncate 300 data else data)
+                    |> ignore<Observed list>
+
     /// `None` for arguments that only the host implements.
     let private isAccepted (arguments : Arguments) (method : int) : bool option =
         match
@@ -677,11 +817,10 @@ module TestDeflate =
                 method
 
     [<Test>]
-    let ``every level that searches further for a better match is refused, and says so`` () : unit =
-        for level in 7..9 do
-            for strategy in [ 0 ; 1 ; 4 ] do
-                DeflateParameters.ofArguments level 8 15 8 strategy
-                |> shouldEqual (DeflateArguments.Unimplemented $"level %d{level} with strategy %d{strategy}")
+    let ``the level that searches hardest is refused, and says so`` () : unit =
+        for strategy in [ 0 ; 1 ; 4 ] do
+            DeflateParameters.ofArguments 9 8 15 8 strategy
+            |> shouldEqual (DeflateArguments.Unimplemented $"level 9 with strategy %d{strategy}")
 
     /// The numbers of zlib.h, and those on either side of them.
     [<Test>]
@@ -720,6 +859,10 @@ module TestDeflate =
     /// A run fills an outcome's arrays afresh, so an old state can be run again.
     [<Test>]
     let ``running a state leaves it as it was`` () : unit =
+        let genAnyArguments =
+            Gen.elements [ DeflateLevels.Zero ; DeflateLevels.OneToSix ; DeflateLevels.SevenAndEight ]
+            |> Gen.bind genArguments
+
         let property ((arguments : Arguments, data : byte[]), calls : Call list) : unit =
             let run (state : DeflateState, offset : int) (call : Call) : (DeflateState * int) * string =
                 let offered = min call.OfferedIn (data.Length - offset)
@@ -744,5 +887,5 @@ module TestDeflate =
 
         Check.One (
             Config.QuickThrowOnFailure.WithMaxTest 100,
-            Prop.forAll (Arb.fromGen (Gen.zip (Gen.zip genArguments genData) genCalls)) property
+            Prop.forAll (Arb.fromGen (Gen.zip (Gen.zip genAnyArguments genData) genCalls)) property
         )
