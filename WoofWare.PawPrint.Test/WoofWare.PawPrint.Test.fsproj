@@ -69,6 +69,7 @@
     <Compile Include="HostCLibrary.fs" />
     <Compile Include="HostDefaultNaNMode.fs" />
     <Compile Include="HostSocketFilter.fs" />
+    <Compile Include="HostSendFile.fs" />
     <Compile Include="HostChild.fs" />
     <Compile Include="RealRuntime.fs" />
     <Compile Include="GuestEnding.fs" />
@@ -677,6 +678,7 @@
     <Compile Include="TestInheritedSignalIgnores.fs" />
     <Compile Include="TestOraclePolicy.fs" />
     <Compile Include="TestHostSocketFilter.fs" />
+    <Compile Include="TestHostSendFile.fs" />
     <Compile Include="TestGuestParking.fs" />
     <Compile Include="TestScheduleFork.fs" />
     <Compile Include="TestRaces.fs" />
