@@ -31,6 +31,13 @@ module TestDeflate =
             Flush : DeflateFlush
         }
 
+    let private call (offeredIn : int) (offeredOut : int) (flush : DeflateFlush) : Call =
+        {
+            OfferedIn = offeredIn
+            OfferedOut = offeredOut
+            Flush = flush
+        }
+
     /// What a guest can see of one call. `Output` is hexadecimal.
     type private Observed =
         {
@@ -158,7 +165,7 @@ module TestDeflate =
     let private genTexture (length : int) : Gen<byte[]> =
         gen {
             let! seed = Gen.choose (0, Int32.MaxValue)
-            let! texture = Gen.choose (0, 9)
+            let! texture = Gen.choose (0, 10)
             let! first = genByte
             let random = Random seed
 
@@ -233,6 +240,21 @@ module TestDeflate =
                         i <- i + random.Next 4
 
                     data
+                // Copies of the same bytes with a few of them changed, so that two may agree at both ends and not between.
+                | 9 ->
+                    let original =
+                        Array.init (random.Next (20, 300)) (fun _ -> byte<int> (random.Next 256))
+
+                    let odds = random.Next (10, 100)
+
+                    Array.init
+                        length
+                        (fun i ->
+                            if random.Next odds = 0 then
+                                first
+                            else
+                                original.[i % original.Length]
+                        )
                 // A few words, so that much of it is a repeat of several places, some of them better than others.
                 | _ ->
                     let words =
@@ -266,13 +288,15 @@ module TestDeflate =
             [
                 1, Gen.zip (Gen.constant 1) (Gen.elements [ 0 ; 1 ; 4 ])
                 3, Gen.zip (Gen.constant 2) (Gen.elements [ 0 ; 1 ; 4 ; 4 ])
+                3, Gen.zip (Gen.elements [ 3 ; 4 ]) (Gen.elements [ 0 ; 1 ; 4 ])
+                4, Gen.zip (Gen.elements [ -1 ; 5 ; 6 ]) (Gen.elements [ 0 ; 1 ; 4 ])
                 1, Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 2)
                 1, Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 3)
             ]
 
     let private genArguments : Gen<Arguments> =
         gen {
-            let! level, strategy = Gen.frequency [ 1, genStoring ; 5, genCompressing ]
+            let! level, strategy = Gen.frequency [ 1, genStoring ; 8, genCompressing ]
             let! bits = Gen.frequency [ 2, Gen.constant 15 ; 2, Gen.choose (9, 14) ]
             let! windowBits = Gen.frequency [ 3, Gen.constant -bits ; 3, Gen.elements [ bits ; bits + 16 ; 8 ] ]
             let! memLevel = Gen.frequency [ 2, Gen.constant 8 ; 3, Gen.choose (1, 9) ]
@@ -358,8 +382,10 @@ module TestDeflate =
                 | _, 2 -> "huffman"
                 | _, 3 -> "runs"
                 | 1, _ -> "quick"
-                | _, 4 -> "fast, fixed codes"
-                | _ -> "fast"
+                | 2, 4 -> "fast, fixed codes"
+                | 2, _ -> "fast"
+                | (3 | 4), _ -> "medium"
+                | _ -> "medium, looking ahead"
 
             for call, result in List.zip calls (List.take calls.Length observed) do
                 cover $"%s{method} %O{call.Flush} %d{result.Code}"
@@ -378,14 +404,24 @@ module TestDeflate =
                 (Arb.fromGen (Gen.zip (Gen.zip genArguments genData) genCalls))
                 property
 
-        for method in [ "stored" ; "huffman" ; "runs" ; "quick" ; "fast" ; "fast, fixed codes" ] do
+        for method in
+            [
+                "stored"
+                "huffman"
+                "runs"
+                "quick"
+                "fast"
+                "fast, fixed codes"
+                "medium"
+                "medium, looking ahead"
+            ] do
             for flush in [ "NoFlush" ; "Block" ; "Partial" ; "Sync" ; "Full" ; "Finish" ] do
                 for code in [ 0 ; -5 ] do
                     coverage.Count $"%s{method} %s{flush} %d{code}" |> shouldBeGreaterThan 10
 
             coverage.Count $"%s{method} Finish 1" |> shouldBeGreaterThan 10
 
-        for method in [ "huffman" ; "runs" ; "fast" ] do
+        for method in [ "huffman" ; "runs" ; "fast" ; "medium" ; "medium, looking ahead" ] do
             for kind in 0..2 do
                 coverage.Count $"%s{method} block %d{kind}" |> shouldBeGreaterThan 5
 
@@ -452,14 +488,7 @@ module TestDeflate =
     /// block's header fits.
     [<Test>]
     let ``a block is begun as on the host, whatever bits are left before it`` () : unit =
-        let call (offeredIn : int) (offeredOut : int) (flush : DeflateFlush) : Call =
-            {
-                OfferedIn = offeredIn
-                OfferedOut = offeredOut
-                Flush = flush
-            }
-
-        for level, strategy in [ 0, 0 ; 6, 2 ; 6, 3 ; 1, 0 ; 2, 0 ] do
+        for level, strategy in [ 0, 0 ; 6, 2 ; 6, 3 ; 1, 0 ; 2, 0 ; 6, 0 ] do
             let arguments =
                 {
                     Level = level
@@ -509,13 +538,6 @@ module TestDeflate =
                 Strategy = 0
             }
 
-        let call (offeredIn : int) (offeredOut : int) (flush : DeflateFlush) : Call =
-            {
-                OfferedIn = offeredIn
-                OfferedOut = offeredOut
-                Flush = flush
-            }
-
         let observed =
             [
                 call offeredIn offeredOut DeflateFlush.Sync
@@ -541,6 +563,54 @@ module TestDeflate =
         observed
         |> List.sumBy (fun call -> call.Output.Length / 2)
         |> shouldEqual expected
+
+    /// What zlib finds one repeat ahead is indexed at once, and forgotten if the call then ends. Its places are indexed again
+    /// by the next call, and so a place can come to be before itself in the chain. zlib notices that only straight after a
+    /// place that looked better than those before it, and otherwise takes the place to be a repeat of itself, and gives up
+    /// what it had found.
+    ///
+    /// Here `x :: repeated` occurs, then `repeated @ after`, and then `x :: repeated @ after`, where the second repeat is
+    /// moved back over all of the first but `x`. For one length of `padding`, `x` fills the block, and the call ends for want
+    /// of room. The three places in `repeated` where `four` begins are then the ones indexed again, and the third is a longer
+    /// repeat of the second than of the first.
+    [<TestCase 5>]
+    [<TestCase 6>]
+    let ``a place that was indexed and forgotten is treated as on the host`` (level : int) : unit =
+        let arguments =
+            {
+                Level = level
+                WindowBits = -15
+                MemLevel = 1
+                Strategy = 0
+            }
+
+        let four = [ 1uy ; 2uy ; 3uy ; 4uy ]
+        let repeated = four @ [ 5uy ] @ four @ [ 6uy ] @ four @ [ 6uy ; 7uy ]
+        let after = [ 8uy .. 15uy ]
+        let x = 16uy
+        // The block that it fills has room for 127 symbols.
+        for padding in 0..127 do
+            let random = Random padding
+
+            let junk (count : int) : byte list =
+                List.init count (fun _ -> byte<int> (random.Next (32, 256)))
+
+            let data =
+                [
+                    junk padding
+                    x :: repeated
+                    junk 1
+                    repeated @ after
+                    junk 1
+                    x :: repeated @ after
+                    junk 600
+                ]
+                |> List.concat
+                |> Array.ofList
+
+            call data.Length 10 DeflateFlush.NoFlush :: ending
+            |> compare arguments data
+            |> ignore<Observed list>
 
     /// `None` for arguments that only the host implements.
     let private isAccepted (arguments : Arguments) (method : int) : bool option =
@@ -608,12 +678,10 @@ module TestDeflate =
 
     [<Test>]
     let ``every level that searches further for a better match is refused, and says so`` () : unit =
-        for level in [ -1 ; 3 ; 4 ; 5 ; 6 ; 7 ; 8 ; 9 ] do
+        for level in 7..9 do
             for strategy in [ 0 ; 1 ; 4 ] do
-                let named = if level = -1 then 6 else level
-
                 DeflateParameters.ofArguments level 8 15 8 strategy
-                |> shouldEqual (DeflateArguments.Unimplemented $"level %d{named} with strategy %d{strategy}")
+                |> shouldEqual (DeflateArguments.Unimplemented $"level %d{level} with strategy %d{strategy}")
 
     /// The numbers of zlib.h, and those on either side of them.
     [<Test>]
