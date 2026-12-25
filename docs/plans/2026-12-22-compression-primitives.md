@@ -156,9 +156,11 @@ One PR each, unless a stage says otherwise.
       window here begins as zeros and is never cleared. That comes to the same as zlib-ng's, which clears the 258 bytes after the
       input if they have never been written, because its searches look no further than that. *Read*: at level 2 the search stops
       at a repeat of 8 bytes, and before then the comparison that it makes to reject a place cheaply rejects just the places with
-      no longer a repeat. So that comparison is left out. From 16 bytes on it can accept such a place, and at level 4 that ends
-      the search, so there it will matter.
-   3. Levels 3 to 6, which hold the default.
+      no longer a repeat.
+   3. Levels 3 to 6, which hold the default (done). *Read*: from a repeat of 16 bytes on, that comparison can accept a place
+      with no longer a repeat. At level 4 that ends the search. At any level it decides whether zlib-ng then notices a place
+      that is not before the one it is searching for, which there can be, because what is found one repeat ahead is indexed at
+      once and forgotten when the call ends or the window is filled. So the comparison is made from here on.
    4. Levels 7 to 9.
 5. **.NET 11's `DeflateReset` and `CompressBound`.**
 6. **The Brotli decoder**, with its 122,784-byte static dictionary. *Read and measured*: the decoder of the devshell's

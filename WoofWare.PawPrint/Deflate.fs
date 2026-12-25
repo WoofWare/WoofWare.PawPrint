@@ -69,6 +69,20 @@ type private DeflateFormatWritten =
     /// RFC 1952.
     | Gzip
 
+/// How hard a method that looks for a repeat at several places tries.
+type private DeflateEffort =
+    {
+        /// How many places to look at.
+        Places : int
+        /// The length of a repeat that is taken without looking at any more places.
+        LongEnough : int
+        /// The length of the longest repeat of which every byte's place is indexed, and not just the last's.
+        IndexedWhole : int
+        /// Whether to go on past a place that looked better than the best so far and was not, and to look for the next repeat
+        /// before settling where this one ends.
+        IsThorough : bool
+    }
+
 /// How a compressor looks for repeats.
 [<RequireQualifiedAccess>]
 type private DeflateMethod =
@@ -83,7 +97,10 @@ type private DeflateMethod =
     | Quick
     /// At the latest few places with the same hash, and takes the best repeat there without looking for a better one a byte
     /// later. (`deflate_fast.c`)
-    | Fast
+    | Fast of DeflateEffort
+    /// As `Fast`, but a thorough one may shorten a repeat, almost to nothing, to begin the next one earlier.
+    /// (`deflate_medium.c`)
+    | Medium of DeflateEffort
 
 /// The arguments of zlib's `deflateInit2`.
 type DeflateParameters =
@@ -161,12 +178,24 @@ module DeflateParameters =
                     SaysFastest = (strategy >= 2 || level < 2)
                 }
 
+        let effort (places : int) (longEnough : int) (indexedWhole : int) : DeflateEffort =
+            {
+                Places = places
+                LongEnough = longEnough
+                IndexedWhole = indexedWhole
+                IsThorough = (level >= 5)
+            }
+
         match level, strategy with
         | 0, _ -> valid DeflateMethod.Stored
         | _, 2 -> valid DeflateMethod.HuffmanOnly
         | _, 3 -> valid DeflateMethod.RunLength
         | 1, _ -> valid DeflateMethod.Quick
-        | 2, _ -> valid DeflateMethod.Fast
+        | 2, _ -> valid (DeflateMethod.Fast (effort 4 8 4))
+        | 3, _ -> valid (DeflateMethod.Medium (effort 6 16 96))
+        | 4, _ -> valid (DeflateMethod.Medium (effort 24 32 192))
+        | 5, _ -> valid (DeflateMethod.Medium (effort 32 32 256))
+        | 6, _ -> valid (DeflateMethod.Medium (effort 128 128 256))
         | _ -> DeflateArguments.Unimplemented $"level %d{level} with strategy %d{strategy}"
 
 /// How far a compressor has got.
@@ -179,6 +208,18 @@ type private DeflatePhase =
     | Trailer
     /// All that is left is to output what has been made.
     | Ended
+
+/// What `DeflateMethod.Medium` is to write next: a repeat, or, if it is not long enough to be one, that many literals.
+[<Struct>]
+type private DeflateFind =
+    {
+        Start : int
+        Length : int
+        /// Where the bytes that it repeats begin.
+        Earlier : int
+        /// Where it began when it was found, which is the last place in it that has been indexed.
+        FoundAt : int
+    }
 
 /// The block that `DeflateMethod.Quick` has begun and not ended.
 [<RequireQualifiedAccess>]
@@ -309,6 +350,10 @@ type private DeflateRun
 
     let mutable unindexed = state.Unindexed
     let mutable openBlock = state.OpenBlock
+
+    /// What `DeflateMethod.Medium` has found to come after what it has written. zlib-ng forgets this at the end of a call,
+    /// though it has been indexed by then.
+    let mutable nextFind : DeflateFind voption = ValueNone
 
     let distances = Array.zeroCreate<uint16> parameters.SymbolBufferSize
     let values = Array.zeroCreate<byte> parameters.SymbolBufferSize
@@ -639,53 +684,80 @@ type private DeflateRun
         else
             literalStep ()
 
-    /// How many bytes from `earlier` on are the same as those from `position` on, up to as many as a repeat can have. This
-    /// may count some that are past the end of the input.
-    let repeatLength (earlier : int) : int =
-        ReadOnlySpan<byte>(window, position, maxMatch)
-            .CommonPrefixLength (ReadOnlySpan<byte> (window, earlier, maxMatch))
+    /// How many bytes from `earlier` on are the same as those from `start` on, up to as many as a repeat can have. This may
+    /// count some that are past the end of the input.
+    let repeatLength (start : int) (earlier : int) : int =
+        ReadOnlySpan<byte>(window, start, maxMatch).CommonPrefixLength (ReadOnlySpan<byte> (window, earlier, maxMatch))
 
-    /// Whether a repeat may be of something from `earlier` on.
-    let isInReach (earlier : int) : bool =
-        earlier < position && position - earlier <= maxDistance
+    /// Whether a repeat from `start` on may be of something from `earlier` on.
+    let isInReach (start : int) (earlier : int) : bool =
+        earlier < start && start - earlier <= maxDistance
 
-    /// The longest repeat from any of the latest four places indexed by the hash that `latest` was, and where that is, which
-    /// is garbage if the length is less than 3. (`match_tpl.h`)
-    let longestRepeat (chains : DeflateChainsBuilder) (latest : int) : struct (int * int) =
+    /// The longest repeat from `start` on of something at the latest places indexed by the hash that `latest` was, and where
+    /// that is, which is garbage if the length is less than 3. (`match_tpl.h`)
+    let longestRepeat
+        (chains : DeflateChainsBuilder)
+        (effort : DeflateEffort)
+        (start : int)
+        (latest : int)
+        : struct (int * int)
+        =
         // Only the latest may be as far away as this.
-        let furthest = max 0 (position - maxDistance)
+        let furthest = max 0 (start - maxDistance)
         let mutable best = minMatch - 1
         let mutable bestStart = 0
         let mutable candidate = latest
-        let mutable left = 4
+        let mutable left = effort.Places
+        let mutable lookedBetter = true
+
+        /// Whether zlib-ng, which looks at the first bytes and at those about where a longer repeat would end, compares the
+        /// rest as well. Until the best is 16 bytes long, it does so just for a longer repeat.
+        let looksBetter (length : int) : bool =
+            length > best
+            || (length >= 8
+                && ReadOnlySpan<byte>(window, start + best - 7, 8)
+                    .SequenceEqual (ReadOnlySpan<byte> (window, candidate + best - 7, 8)))
 
         while left > 0 do
-            let length = repeatLength candidate
+            // A place that was indexed and then forgotten can have a later one before it, or itself. zlib-ng notices only
+            // straight after a place that looked better.
+            if lookedBetter && candidate >= start then
+                left <- 0
+            else
+
+            let length = repeatLength start candidate
+            lookedBetter <- looksBetter length
+            let isBetter = length > best
 
             // Past the end of the input, bytes that are there from before can make a later candidate look longer than one that
             // is as long as the input. zlib-ng goes by them.
-            if length > best then
+            if isBetter then
                 bestStart <- candidate
                 best <- min length lookahead
 
             candidate <- chains.Before candidate
 
-            if length > lookahead || best >= 8 || candidate <= furthest then
+            if
+                length > lookahead
+                || best >= effort.LongEnough
+                || (lookedBetter && not isBetter && not effort.IsThorough)
+                || candidate <= furthest
+            then
                 left <- 0
             else
                 left <- left - 1
 
         struct (best, bestStart)
 
-    let fastStep (chains : DeflateChainsBuilder) () : bool =
+    let fastStep (chains : DeflateChainsBuilder) (effort : DeflateEffort) () : bool =
         let struct (length, start) =
             if lookahead < minIndexed then
                 struct (0, 0)
             else
                 let latest = chains.Insert position
 
-                if latest <> 0 && isInReach latest then
-                    longestRepeat chains latest
+                if latest <> 0 && isInReach position latest then
+                    longestRepeat chains effort position latest
                 else
                     struct (0, 0)
 
@@ -696,7 +768,7 @@ type private DeflateRun
             lookahead <- lookahead - length
             position <- position + length
 
-            if length = minIndexed && lookahead >= minIndexed then
+            if length <= effort.IndexedWhole && lookahead >= minIndexed then
                 for i = position - length + 1 to position - 1 do
                     chains.Insert i |> ignore<int>
             else
@@ -704,6 +776,104 @@ type private DeflateRun
                 chains.Insert (position - 1) |> ignore<int>
 
             tally distance (byte<int> (length - minMatch))
+
+    let literalAt (start : int) : DeflateFind =
+        {
+            Start = start
+            Length = 1
+            Earlier = 0
+            FoundAt = start
+        }
+
+    /// Indexes `start`, and finds what to write from there.
+    let find (chains : DeflateChainsBuilder) (effort : DeflateEffort) (start : int) : DeflateFind =
+        let latest = chains.Insert start
+
+        let struct (length, earlier) =
+            if latest <> 0 && isInReach start latest then
+                longestRepeat chains effort start latest
+            else
+                struct (1, 0)
+
+        if length >= minIndexed && earlier < start then
+            {
+                Start = start
+                Length = length
+                Earlier = earlier
+                FoundAt = start
+            }
+        else
+            literalAt start
+
+    /// `next` begun as much earlier as leaves no more than a byte of `current`, which it follows, if it can be.
+    /// (`fizzle_matches`)
+    let absorb (current : DeflateFind) (next : DeflateFind) : struct (DeflateFind * DeflateFind) =
+        // zlib-ng also stops at `maxDistance`, but cannot get there. All of `current` but its first byte would then repeat what
+        // is as far back as `next` repeats, and so would the byte after it. That makes that byte the same as the one that
+        // `current` would have repeated there, and `current` would not have ended before it.
+        let most = min current.Length (min (256 - next.Length) (next.Earlier - 1))
+
+        let mutable moved = 0
+
+        while moved < most
+              && window.[next.Earlier - moved - 1] = window.[next.Start - moved - 1] do
+            moved <- moved + 1
+
+        if next.Length >= minIndexed && current.Length > 1 && moved >= current.Length - 1 then
+            struct ({ current with
+                        Length = current.Length - moved
+                    },
+                    { next with
+                        Start = next.Start - moved
+                        Length = next.Length + moved
+                        Earlier = next.Earlier - moved
+                    })
+        else
+            struct (current, next)
+
+    let mediumStep (chains : DeflateChainsBuilder) (effort : DeflateEffort) () : bool =
+        let current =
+            match nextFind with
+            | ValueSome found -> found
+            | ValueNone ->
+                if lookahead >= minIndexed then
+                    find chains effort position
+                else
+                    literalAt position
+
+        let ends = current.Start + current.Length
+
+        if current.Length >= minIndexed && lookahead > current.Length + minIndexed then
+            if current.Length <= effort.IndexedWhole then
+                for i = current.FoundAt + 1 to ends - 1 do
+                    chains.Insert i |> ignore<int>
+            else
+                chains.Insert (ends - 1) |> ignore<int>
+
+        let struct (current, next) =
+            if
+                effort.IsThorough
+                && lookahead > minLookahead
+                && ends < window.Length - minLookahead
+            then
+                // This may find a repeat that goes on past the end of the input, but is then forgotten below.
+                let struct (current, next) = absorb current (find chains effort ends)
+                struct (current, ValueSome next)
+            else
+                struct (current, ValueNone)
+
+        position <- current.Start + current.Length
+        lookahead <- lookahead - current.Length
+
+        // More input is to be read first, which can move the window.
+        nextFind <- if lookahead < minLookahead then ValueNone else next
+
+        if current.Length >= minIndexed then
+            tally (current.Start - current.Earlier) (byte<int> (current.Length - minMatch))
+        elif current.Length = 1 then
+            tally 0 window.[current.Start]
+        else
+            false
 
     let quick (chains : DeflateChainsBuilder) (flush : DeflateFlush) : DeflateProgress =
         let literals = DeflateHuffman.fixedLiterals
@@ -770,8 +940,8 @@ type private DeflateRun
                 else
                     let latest = chains.Insert position
 
-                    if isInReach latest then
-                        struct (min (repeatLength latest) lookahead, position - latest)
+                    if isInReach position latest then
+                        struct (min (repeatLength position latest) lookahead, position - latest)
                     else
                         struct (0, 0)
 
@@ -897,7 +1067,10 @@ type private DeflateRun
         | DeflateFormatWritten.Raw -> ()
         | DeflateFormatWritten.Zlib ->
             // RFC 1950 section 2.2.
-            let level = if parameters.SaysFastest then 0 else 1
+            let level =
+                if parameters.SaysFastest then 0
+                elif parameters.Level < 6 then 1
+                else 2
 
             let header = ((8 + ((parameters.WindowBits - 8) <<< 4)) <<< 8) + (level <<< 6)
 
@@ -962,7 +1135,8 @@ type private DeflateRun
             | DeflateMethod.HuffmanOnly -> compressBy 1 literalStep flush
             | DeflateMethod.RunLength -> compressBy (maxMatch + 1) runLengthStep flush
             | DeflateMethod.Quick -> quick (requireChains ()) flush
-            | DeflateMethod.Fast -> compressBy minLookahead (fastStep (requireChains ())) flush
+            | DeflateMethod.Fast effort -> compressBy minLookahead (fastStep (requireChains ()) effort) flush
+            | DeflateMethod.Medium effort -> compressBy minLookahead (mediumStep (requireChains ()) effort) flush
 
         match progress with
         | DeflateProgress.NeedMore -> if availableOut = 0u then outOfRoom () else DeflateCode.Ok
@@ -1087,7 +1261,8 @@ module Deflate =
                 | DeflateMethod.HuffmanOnly
                 | DeflateMethod.RunLength -> None
                 | DeflateMethod.Quick
-                | DeflateMethod.Fast -> Some (DeflateChains.Empty (1 <<< parameters.WindowBits))
+                | DeflateMethod.Fast _
+                | DeflateMethod.Medium _ -> Some (DeflateChains.Empty (1 <<< parameters.WindowBits))
             Unindexed = 0
             OpenBlock = DeflateOpenBlock.None
             Distances = ImmutableArray.Empty
