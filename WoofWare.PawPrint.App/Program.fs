@@ -366,13 +366,14 @@ module AppProgram =
                 1
             | Ok assemblies ->
 
-            // Each debugger session chooses its kernel afresh; this refuses an unsupported runtime
-            // before the server starts, rather than as a failure of its first session.
+            // Each debugger session resolves its assemblies and chooses its kernel afresh; this refuses
+            // a guest that cannot be launched before the server starts, rather than as a failure of its
+            // first session.
             match GuestKernel.forAssemblies loggerFactory hostEnvironment assemblies with
             | Error message ->
                 logger.LogCritical ("{Message}", message)
                 1
-            | Ok _ -> DebuggerServer.run loggerFactory launch assemblies hostEnvironment pctSeed args
+            | Ok _ -> DebuggerServer.run loggerFactory launch (assembliesFor launch) hostEnvironment pctSeed args
 
         match mode, launch with
         | AppMode.RunGuest (_, pctSeed, args), Some (Ok launch) -> runNormal launch pctSeed args

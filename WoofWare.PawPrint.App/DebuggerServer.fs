@@ -661,21 +661,29 @@ module DebuggerServer =
         | SessionState.Finished (outcome, _) -> RunOutcome.state outcome
         | SessionState.Deadlocked (prepared, _, _) -> prepared.State
 
-    /// A fresh session of the guest, on the kernel `GuestKernel.forAssemblies` gives for the
-    /// CoreLib `assemblies` name now: each session reads the guest and its framework
-    /// afresh, so each chooses its kernel afresh too. Fails, naming the native runtime, if that
-    /// CoreLib's runtime runs on no platform the emulated kernel provides, or, before any guest code
-    /// runs, if the CoreLib startup admits is not the one the kernel was chosen for
+    /// A fresh session of the guest, which binds what `resolveAssemblies` gives now for the guest's
+    /// `AppContext` properties, on the kernel `GuestKernel.forAssemblies` gives for the CoreLib among
+    /// them: each session reads the guest, its settings and its framework afresh. Fails with
+    /// `resolveAssemblies`'s reason if it gives one; naming the native runtime, if that CoreLib's
+    /// runtime runs on no platform the emulated kernel provides; or, before any guest code runs, if
+    /// the CoreLib startup admits is not the one the kernel was chosen for
     /// (`GuestKernel.agreesWithRuntime`).
     let private prepareSession
         (loggerFactory : ILoggerFactory)
         (launch : GuestLaunch)
-        (assemblies : TrustedPlatformAssemblies)
+        (resolveAssemblies : AppContextProperties -> Result<TrustedPlatformAssemblies, string>)
         (environment : string list)
         (pctSeed : uint64 option)
         (argv : string list)
         : SessionState
         =
+        let appContext = HostRuntimeConfig.forAssembly environment launch.Image
+
+        let assemblies =
+            match resolveAssemblies appContext with
+            | Ok assemblies -> assemblies
+            | Error message -> failwith message
+
         let kernelConfig =
             match GuestKernel.forAssemblies loggerFactory environment assemblies with
             | Ok kernelConfig -> kernelConfig
@@ -694,7 +702,7 @@ module DebuggerServer =
                             Kernel = kernelConfig
                             Argv = argv
                             AssemblyPath = launch.AssemblyPath
-                            AppContext = HostRuntimeConfig.forAssembly environment launch.Image
+                            AppContext = appContext
                         }
                     PctSeed = pctSeed
                 }
@@ -2595,7 +2603,7 @@ module DebuggerServer =
     let internal createApp
         (loggerFactory : ILoggerFactory)
         (launch : GuestLaunch)
-        (assemblies : TrustedPlatformAssemblies)
+        (resolveAssemblies : AppContextProperties -> Result<TrustedPlatformAssemblies, string>)
         (environment : string list)
         (pctSeed : uint64 option)
         (argv : string list)
@@ -2606,7 +2614,7 @@ module DebuggerServer =
         let logger = loggerFactory.CreateLogger "WoofWare.PawPrint.App.DebuggerServer"
 
         let mutable session =
-            prepareSession loggerFactory launch assemblies environment pctSeed argv
+            prepareSession loggerFactory launch resolveAssemblies environment pctSeed argv
 
         let sessionLock = obj ()
         let stopStateLock = obj ()
@@ -2956,7 +2964,13 @@ module DebuggerServer =
                                         | _ -> responseOnly (textResponse 400 $"Invalid heap address: %s{rawAddress}")
                                     | "POST", [ "reset" ] ->
                                         session <-
-                                            prepareSession loggerFactory launch assemblies environment pctSeed argv
+                                            prepareSession
+                                                loggerFactory
+                                                launch
+                                                resolveAssemblies
+                                                environment
+                                                pctSeed
+                                                argv
 
                                         jsonResponse
                                             200
@@ -2997,7 +3011,7 @@ module DebuggerServer =
     let internal run
         (loggerFactory : ILoggerFactory)
         (launch : GuestLaunch)
-        (assemblies : TrustedPlatformAssemblies)
+        (resolveAssemblies : AppContextProperties -> Result<TrustedPlatformAssemblies, string>)
         (environment : string list)
         (pctSeed : uint64 option)
         (argv : string list)
@@ -3006,7 +3020,15 @@ module DebuggerServer =
         let token = generateBearerToken ()
 
         let app, stopCts =
-            createApp loggerFactory launch assemblies environment pctSeed argv token configureLoopbackEphemeralPort
+            createApp
+                loggerFactory
+                launch
+                resolveAssemblies
+                environment
+                pctSeed
+                argv
+                token
+                configureLoopbackEphemeralPort
 
         use _stopCts = stopCts
 
