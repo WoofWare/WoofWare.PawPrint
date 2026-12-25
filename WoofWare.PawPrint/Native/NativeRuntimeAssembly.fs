@@ -187,9 +187,9 @@ module NativeRuntimeAssembly =
         =
         // `ToString` clears its output and returns the moment the simple name is empty, so
         // such an assembly's display name is the empty string rather than a nameless list of
-        // the remaining segments. Unreachable through the real runtime, which refuses to load
-        // an image whose `Name` column is empty ("The given assembly name was invalid"), but
-        // PawPrint's loader has no such check.
+        // the remaining segments. An `AssemblyRef` row may have an empty `Name`. The real runtime
+        // refuses to load an image whose own `Name` column is empty ("The given assembly name was
+        // invalid"), but PawPrint's loader has no such check.
         //
         // Note this is a different situation from `GetSimpleName`, which fails loudly on the
         // same column. There, CoreCLR only yields "" when the metadata import itself failed —
@@ -603,13 +603,17 @@ module NativeRuntimeAssembly =
             refuse "AssemblyResolve"
 
     /// Raise the exception CoreCLR raises for a request to bind an assembly that nothing answers, the
-    /// request's display name being `requested`.
+    /// request's display name being `displayName`: empty, if the request's simple name is.
     let private raiseAssemblyNotFound
         (ctx : NativeCallContext)
-        (requested : string)
+        (displayName : string)
         (state : IlMachineState)
         : NativeHandlerResult
         =
+        // Measured on .NET 10, in both the message and `FileName`: for a request by name, whatever
+        // else it specified, and for a metadata reference.
+        let requested = if displayName = "" then "<Unknown>" else displayName
+
         // CoreCLR constructs the exception from the file name and `COR_E_FILENOTFOUND` alone, and
         // `FileNotFoundException.SetMessageField` then renders the message from those two through
         // `FileLoadException.FormatFileLoadExceptionMessage`. The trailing newline is the PAL's text for
@@ -2922,18 +2926,12 @@ module NativeRuntimeAssembly =
                 // component prints as `65535`. Measured on .NET 10 for a missing name, a known
                 // name at too high a version, and a known name in a culture with no satellite.
                 let requested =
-                    // A `Name` set to `""` has no display name at all, and CoreCLR reports the
-                    // failure under `<Unknown>` instead -- measured on .NET 10, in both the
-                    // message and `FileName`, whatever else the request specified.
-                    if simpleName = "" then
-                        "<Unknown>"
-                    else
-                        displayNameWithToken
-                            simpleName
-                            (RequestedAssemblyVersion.toVersion version)
-                            (culture |> Option.defaultValue "")
-                            publicKeyToken
-                            flags
+                    displayNameWithToken
+                        simpleName
+                        (RequestedAssemblyVersion.toVersion version)
+                        (culture |> Option.defaultValue "")
+                        publicKeyToken
+                        flags
 
                 raiseAssemblyNotFound ctx requested state
         | _ ->

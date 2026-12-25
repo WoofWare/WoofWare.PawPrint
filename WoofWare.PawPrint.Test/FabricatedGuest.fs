@@ -25,10 +25,11 @@ type FabricatedOutcome =
 [<RequireQualifiedAccess>]
 module FabricatedGuest =
 
-    /// Lay `fabricated` and a driver compiled against it side by side in a fresh directory, and
-    /// hand `run` that directory, the driver's path and the driver's image. The directory is removed
-    /// afterwards.
-    let private laidOut
+    /// Lay `fabricated` and a driver compiled against `references` side by side in a fresh directory,
+    /// and hand `run` that directory, the driver's path and the driver's image. The directory is
+    /// removed afterwards.
+    let private laidOutReferencing
+        (references : MetadataReference list)
         (fabricatedName : string)
         (fabricated : byte[])
         (driverName : string)
@@ -37,11 +38,7 @@ module FabricatedGuest =
         : 'a
         =
         let driver =
-            Roslyn.compileAssembly
-                driverName
-                OutputKind.ConsoleApplication
-                [ MetadataReference.CreateFromImage (ImmutableArray.CreateRange fabricated) ]
-                [ driverSource ]
+            Roslyn.compileAssembly driverName OutputKind.ConsoleApplication references [ driverSource ]
 
         let tempDir = Path.Combine (Path.GetTempPath (), Path.GetRandomFileName ())
         Directory.CreateDirectory tempDir |> ignore<DirectoryInfo>
@@ -58,6 +55,23 @@ module FabricatedGuest =
             with
             | :? IOException
             | :? UnauthorizedAccessException -> ()
+
+    /// `laidOutReferencing` the fabricated assembly itself.
+    let private laidOut
+        (fabricatedName : string)
+        (fabricated : byte[])
+        (driverName : string)
+        (driverSource : string)
+        (run : string -> string -> byte[] -> 'a)
+        : 'a
+        =
+        laidOutReferencing
+            [ MetadataReference.CreateFromImage (ImmutableArray.CreateRange fabricated) ]
+            fabricatedName
+            fabricated
+            driverName
+            driverSource
+            run
 
     /// What the driver at `driverPath` binds from on `platform`: the framework under test, and the
     /// fabricated assembly beside it.
@@ -102,6 +116,43 @@ module FabricatedGuest =
         | Ok state -> FabricatedOutcome.Exited state.LatchedExitCode
         | Error e -> FabricatedOutcome.Failed e
 
+    /// Run the driver at `driverPath`, whose image is `driver`, on both runtimes, PawPrint's seeding
+    /// `System.AppContext` with `appContext`. The real runtime runs with its defaults.
+    let private bothUnder
+        (appContext : AppContextProperties)
+        (_directory : string)
+        (driverPath : string)
+        (driver : byte[])
+        : RealRuntimeResult * FabricatedOutcome
+        =
+        let onHost = RealRuntime.executeAssemblyInPlace [||] driverPath
+
+        let messages, loggerFactory =
+            LoggerFactory.makeTestWithProperties [ "entry_assembly", driverPath ]
+
+        use _loggerFactoryResource = loggerFactory
+        use peImage = new MemoryStream (driver)
+
+        let onPawPrint =
+            onPawPrint
+                messages
+                (fun () ->
+                    Program.run
+                        loggerFactory
+                        (Some driverPath)
+                        peImage
+                        (let host = HostConfig.Default (assemblies driverPath)
+
+                         { host with
+                             Guest =
+                                 { host.Guest with
+                                     AppContext = appContext
+                                 }
+                         })
+                )
+
+        onHost, onPawPrint
+
     /// Lay `fabricated` and a driver compiled against it side by side on disk, and run the driver
     /// on both runtimes, PawPrint's seeding `System.AppContext` with `appContext`. The real runtime
     /// runs with its defaults.
@@ -113,40 +164,7 @@ module FabricatedGuest =
         (driverSource : string)
         : RealRuntimeResult * FabricatedOutcome
         =
-        laidOut
-            fabricatedName
-            fabricated
-            driverName
-            driverSource
-            (fun tempDir driverPath driver ->
-                let onHost = RealRuntime.executeAssemblyInPlace [||] driverPath
-
-                let messages, loggerFactory =
-                    LoggerFactory.makeTestWithProperties [ "entry_assembly", driverPath ]
-
-                use _loggerFactoryResource = loggerFactory
-                use peImage = new MemoryStream (driver)
-
-                let onPawPrint =
-                    onPawPrint
-                        messages
-                        (fun () ->
-                            Program.run
-                                loggerFactory
-                                (Some driverPath)
-                                peImage
-                                (let host = HostConfig.Default (assemblies driverPath)
-
-                                 { host with
-                                     Guest =
-                                         { host.Guest with
-                                             AppContext = appContext
-                                         }
-                                 })
-                        )
-
-                onHost, onPawPrint
-            )
+        laidOut fabricatedName fabricated driverName driverSource (bothUnder appContext)
 
     /// Lay `fabricated` and a driver compiled against it side by side on disk, and run the driver
     /// on both runtimes.
@@ -297,6 +315,23 @@ module FabricatedGuest =
 
         stdout
 
+    /// Require that the runtimes agree on the exit code, and that it is `expectedOnHost`.
+    let private requireAgreement
+        (expectedOnHost : int)
+        (onHost : RealRuntimeResult, onPawPrint : FabricatedOutcome)
+        : unit
+        =
+        let expected =
+            match onHost with
+            | RealRuntimeResult.NormalExit code -> code
+            | other -> failwith $"real runtime did not exit normally: %O{other}"
+
+        expected |> shouldEqual expectedOnHost
+
+        match onPawPrint with
+        | FabricatedOutcome.Exited code -> code |> shouldEqual expected
+        | FabricatedOutcome.Failed e -> raise (Exception ("PawPrint did not run the guest to completion", e))
+
     /// Run the driver on both runtimes and require they agree on the exit code.
     ///
     /// `expectedOnHost` is asserted against the real runtime as well as compared with PawPrint, so
@@ -310,15 +345,18 @@ module FabricatedGuest =
         (expectedOnHost : int)
         : unit
         =
-        let onHost, onPawPrint = runOnBoth fabricatedName fabricated driverName driverSource
+        runOnBoth fabricatedName fabricated driverName driverSource
+        |> requireAgreement expectedOnHost
 
-        let expected =
-            match onHost with
-            | RealRuntimeResult.NormalExit code -> code
-            | other -> failwith $"real runtime did not exit normally: %O{other}"
-
-        expected |> shouldEqual expectedOnHost
-
-        match onPawPrint with
-        | FabricatedOutcome.Exited code -> code |> shouldEqual expected
-        | FabricatedOutcome.Failed e -> raise (Exception ("PawPrint did not run the guest to completion", e))
+    /// As `run`, for an image that Roslyn will not open: the driver is compiled without a reference to
+    /// the fabricated assembly, and so must load it by name.
+    let runLoadedByName
+        (fabricatedName : string)
+        (fabricated : byte[])
+        (driverName : string)
+        (driverSource : string)
+        (expectedOnHost : int)
+        : unit
+        =
+        laidOutReferencing [] fabricatedName fabricated driverName driverSource (bothUnder AppContextProperties.empty)
+        |> requireAgreement expectedOnHost
