@@ -238,13 +238,14 @@ class Program
         File.WriteAllBytes (dllPath, compile [ source ])
         tempDir, dllPath
 
-    let private startServerWith (compile : string list -> byte[]) (source : string) : RunningServer =
+    /// Serve `source`, whose sessions each bind what `resolveAssemblies` gives when they start.
+    let private startServerBinding
+        (resolveAssemblies : unit -> Result<TrustedPlatformAssemblies, string>)
+        (compile : string list -> byte[])
+        (source : string)
+        : RunningServer
+        =
         let tempDir, dllPath = compileToTempDllWith compile source
-
-        let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor
-                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
-                GuestApplication.InMemory
 
         let _, loggerFactory = LoggerFactory.makeTest ()
 
@@ -252,7 +253,7 @@ class Program
             DebuggerServer.createApp
                 loggerFactory
                 (HostPath.parse dllPath |> Result.defaultWith failwith)
-                dotnetRuntimes
+                (fun _ -> resolveAssemblies ())
                 KernelConfig.Default.Environment
                 None
                 []
@@ -268,6 +269,15 @@ class Program
             BaseUrl = DebuggerServer.baseUrl app
             TempDir = tempDir
         }
+
+    let private frameworkAssemblies () : TrustedPlatformAssemblies =
+        FrameworkUnderTest.assembliesFor
+            (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+            GuestApplication.InMemory
+
+    let private startServerWith (compile : string list -> byte[]) (source : string) : RunningServer =
+        let assemblies = frameworkAssemblies ()
+        startServerBinding (fun () -> Ok assemblies) compile source
 
     let private startServer (source : string) : RunningServer = startServerWith Roslyn.compile source
 
@@ -420,6 +430,40 @@ class Program
 
             resetJson.RootElement.GetProperty("session").GetProperty("stepsExecuted").GetInt64 ()
             |> shouldEqual 0L
+        }
+
+    [<Test>]
+    let ``Debugger HTTP reset resolves the guest's assemblies again`` () : Task =
+        task {
+            let assemblies = frameworkAssemblies ()
+            let resolved = ref (Ok assemblies)
+
+            use server =
+                startServerBinding (fun () -> resolved.Value) Roslyn.compile simpleSource
+
+            use client = client server (Some token)
+
+            let! step = client.PostAsync ("step?count=1", emptyContent ())
+            step.StatusCode |> shouldEqual HttpStatusCode.OK
+
+            resolved.Value <- Error "the guest's deps.json has gone"
+
+            let! refused = client.PostAsync ("reset", emptyContent ())
+            refused.StatusCode |> shouldEqual HttpStatusCode.InternalServerError
+            let! reason = refused.Content.ReadAsStringAsync ()
+            reason |> shouldContainText "the guest's deps.json has gone"
+
+            // The session the reset would have replaced is still there.
+            let! state = client.GetAsync "state"
+            use! stateJson = jsonDocument state
+
+            stateJson.RootElement.GetProperty("session").GetProperty("stepsExecuted").GetInt64 ()
+            |> shouldEqual 1L
+
+            resolved.Value <- Ok assemblies
+
+            let! reset = client.PostAsync ("reset", emptyContent ())
+            reset.StatusCode |> shouldEqual HttpStatusCode.OK
         }
 
     [<Test>]

@@ -202,7 +202,7 @@ class Program
             DebuggerServer.createApp
                 loggerFactory
                 (HostPath.parse dllPath |> Result.defaultWith failwith)
-                dotnetRuntimes
+                (fun _ -> Ok dotnetRuntimes)
                 KernelConfig.Default.Environment
                 None
                 []
