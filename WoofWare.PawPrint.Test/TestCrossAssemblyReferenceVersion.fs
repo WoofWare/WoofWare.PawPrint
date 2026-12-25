@@ -214,3 +214,79 @@ public static class Program
                 EntryAssemblyName = entry.Name
                 ExpectedReturnCode = if olderPresent then 7 else 8
             }
+
+    /// The library, at version 1.2.3.4 when the guest is compiled, is missing or older when it runs.
+    /// `GetType` meets the reference as a base class, or as where a forwarder leads, and throws an
+    /// exception that names the assembly as the reference does.
+    [<TestCase("ReferenceVersion.Entry", "Derived", true)>]
+    [<TestCase("ReferenceVersion.Entry", "Derived", false)>]
+    [<TestCase("ReferenceVersion.Facade", "Lib", true)>]
+    [<TestCase("ReferenceVersion.Facade", "Lib", false)>]
+    let ``GetType names the assembly that a reference did not bind``
+        (declaring : string, typeName : string, olderPresent : bool)
+        : unit
+        =
+        let facade = "ReferenceVersion.Facade"
+
+        let openLibrary (version : string) : CrossAssemblySpec =
+            CrossAssemblySpec.library
+                library
+                []
+                [
+                    $"[assembly: System.Reflection.AssemblyVersion(\"%s{version}\")] public class Lib {{ }}"
+                ]
+
+        let entry =
+            CrossAssemblySpec.entryPoint
+                "ReferenceVersion.Entry"
+                [ library ]
+                [
+                    $$"""
+using System.IO;
+using System.Reflection;
+
+public class Derived : Lib { }
+
+public static class Program
+{
+    public static int Main()
+    {
+        const string name = "{{library}}, Version=1.2.3.4, Culture=neutral, PublicKeyToken=null";
+
+        try
+        {
+            Assembly.Load("{{declaring}}").GetType("{{typeName}}", true);
+            return 1;
+        }
+        catch (FileNotFoundException e)
+        {
+            if (e.FileName != name) return 2;
+            if (e.Message != $"Could not load file or assembly '{name}'. The system cannot find the file specified.\n") return 3;
+            if (e.HResult != unchecked((int)0x80070002)) return 4;
+            return 7;
+        }
+    }
+}
+"""
+                ]
+
+        let run =
+            if olderPresent then
+                CrossAssemblyHarness.runTestReplacing [ openLibrary "1.2.3.3" ]
+            else
+                CrossAssemblyHarness.runTestWithout [ library ]
+
+        run
+            {
+                Assemblies =
+                    [
+                        openLibrary "1.2.3.4"
+                        CrossAssemblySpec.library
+                            facade
+                            [ library ]
+                            [ "[assembly: System.Runtime.CompilerServices.TypeForwardedTo(typeof(Lib))]" ]
+                        entry
+                    ]
+                EntryAssemblyName = entry.Name
+                ExpectedReturnCode = 7
+            }

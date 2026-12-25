@@ -602,6 +602,28 @@ module NativeRuntimeAssembly =
         if hasAssemblyLoadContextStaticEventSubscriber ctx state "AssemblyResolve" then
             refuse "AssemblyResolve"
 
+    /// Raise the exception CoreCLR raises for a request to bind an assembly that nothing answers, the
+    /// request's display name being `requested`.
+    let private raiseAssemblyNotFound
+        (ctx : NativeCallContext)
+        (requested : string)
+        (state : IlMachineState)
+        : NativeHandlerResult
+        =
+        // CoreCLR constructs the exception from the file name and `COR_E_FILENOTFOUND` alone, and
+        // `FileNotFoundException.SetMessageField` then renders the message from those two through
+        // `FileLoadException.FormatFileLoadExceptionMessage`. The trailing newline is the PAL's text for
+        // `ERROR_FILE_NOT_FOUND` (pal/src/misc/errorstrings.cpp), pasted in verbatim.
+        NativeHandlerResult.raiseExceptionWithFields
+            ctx.BaseClassTypes.FileNotFoundException
+            [
+                RuntimeExceptionField.Message
+                    $"Could not load file or assembly '%s{requested}'. The system cannot find the file specified.\n"
+                RuntimeExceptionField.FileNotFoundFileName requested
+                RuntimeExceptionField.HResult 0x80070002
+            ]
+            state
+
     /// <summary>
     /// The body shared by <c>AssemblyNative_GetTypeCore</c> and
     /// <c>AssemblyNative_GetTypeCoreIgnoreCase</c>, which are the same walk over
@@ -1034,21 +1056,20 @@ module NativeRuntimeAssembly =
                     state
                     $"%s{operation} of %s{ns}.%s{simple}, following a reference to '%s{reference.FullName}',"
 
-                // `FileName` stays null where the real runtime names the assembly: the display
-                // name the binder reports for a forwarder's target has not been measured, and
-                // `reference.Name.FullName` is the BCL's formatting rather than the binder's.
-                //
-                // Elsewhere PawPrint declines to write a message it cannot pair with the field
-                // that agrees with it (`_paramName`, `_className`), because a half-populated
-                // exception invites a guest to trust one half. The reasoning does not reach
-                // here: the alternative is not a duller exception but no exception, i.e. the
-                // host abort this replaced, which diverges from the real runtime in the
-                // *control flow* a guest can actually branch on. Under `throwOnError: false`,
-                // the overwhelmingly common caller, CoreLib swallows this whole and neither
-                // half is observable at all.
-                NativeHandlerResult.raiseExceptionWithMessage
-                    ctx.BaseClassTypes.FileNotFoundException
-                    (Some $"Could not load file or assembly '%s{reference.FullName}'.")
+                let publicKeyToken =
+                    match reference.Name.GetPublicKeyToken () with
+                    | null
+                    | [||] -> None
+                    | token -> Some token
+
+                raiseAssemblyNotFound
+                    ctx
+                    (displayNameWithToken
+                        reference.Name.Name
+                        reference.Version
+                        reference.CultureName
+                        publicKeyToken
+                        (int reference.Flags))
                     state
             | ForwarderMiss.BaseTypeAbsent absent ->
                 // Measured on .NET 10 and 11: they report the *base* type, as the reference to it
@@ -2918,20 +2939,7 @@ module NativeRuntimeAssembly =
                             publicKeyToken
                             flags
 
-                // CoreCLR constructs the exception from the file name and `COR_E_FILENOTFOUND`
-                // alone, and `FileNotFoundException.SetMessageField` then renders the message
-                // from those two through `FileLoadException.FormatFileLoadExceptionMessage`.
-                // The trailing newline is the PAL's text for `ERROR_FILE_NOT_FOUND`
-                // (pal/src/misc/errorstrings.cpp), pasted in verbatim.
-                NativeHandlerResult.raiseExceptionWithFields
-                    ctx.BaseClassTypes.FileNotFoundException
-                    [
-                        RuntimeExceptionField.Message
-                            $"Could not load file or assembly '%s{requested}'. The system cannot find the file specified.\n"
-                        RuntimeExceptionField.FileNotFoundFileName requested
-                        RuntimeExceptionField.HResult 0x80070002
-                    ]
-                    state
+                raiseAssemblyNotFound ctx requested state
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
