@@ -379,6 +379,13 @@ module GuestLocation =
                                     $"for room for %d{parked.Count - parked.Written} more of %d{parked.Count} bytes on the connected socket of open file description %O{writer}, entered through fd %d{fd}"
                             | SleepTarget.EndedByClose socket ->
                                 Some $"in a write to socket %O{socket}, which a close has ended with EBADF"
+                        | Some (ParkedSyscall.SendFile parked) ->
+                            match parked.Output with
+                            | SleepTarget.Waiting (output, fd) ->
+                                Some
+                                    $"in a sendfile, for room for %d{parked.ToSend - parked.Sent} more of %d{parked.ToSend} bytes on the connected socket of open file description %O{output}, entered through fd %d{fd}"
+                            | SleepTarget.EndedByClose socket ->
+                                Some $"in a sendfile to socket %O{socket}, which a close has ended with EBADF"
                         | Some (ParkedSyscall.KqueuePoll parked) ->
                             let watched =
                                 match UnixSystem.pollQueue parked.Queue state.Kernel.System with
