@@ -237,12 +237,15 @@ module TestSeedForOracle =
         refused (Map.ofList [ name "guest.DLL", SeedEntry.file (bytes "a") ])
         |> shouldContainText "run the guest at all"
 
-    /// What the host reads beside a guest to decide which assemblies it can bind. In a subdirectory
-    /// it reads none of them.
+    /// What the host, or the runtime it starts, reads beside a guest to decide what it runs. In a
+    /// subdirectory it reads none of them.
     [<TestCase "Other.dll">]
     [<TestCase "Other.EXE">]
     [<TestCase "Guest.deps.json">]
     [<TestCase "Guest.runtimeconfig.dev.json">]
+    [<TestCase "libcoreclr.dylib">]
+    [<TestCase "libcoreclr.so">]
+    [<TestCase "libSystem.Native.so">]
     let ``the oracle refuses a seed .NET's host would read`` (file : string) : unit =
         let reserved = [ "Guest.dll" ; "Guest.runtimeconfig.json" ]
         let seeded = Map.ofList [ name file, SeedEntry.file (bytes "a") ]
@@ -250,7 +253,7 @@ module TestSeedForOracle =
         let failure =
             Assert.Throws (fun () -> RealRuntime.validateSeedForOracle reserved seeded)
 
-        failure.Message |> shouldContainText "bind assemblies by it"
+        failure.Message |> shouldContainText "take it for part of the guest"
 
         RealRuntime.validateSeedForOracle reserved (Map.ofList [ name "d", SeedEntry.directory seeded ])
 
