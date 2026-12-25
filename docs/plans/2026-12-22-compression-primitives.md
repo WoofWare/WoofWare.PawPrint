@@ -161,7 +161,11 @@ One PR each, unless a stage says otherwise.
       with no longer a repeat. At level 4 that ends the search. At any level it decides whether zlib-ng then notices a place
       that is not before the one it is searching for, which there can be, because what is found one repeat ahead is indexed at
       once and forgotten when the call ends or the window is filled. So the comparison is made from here on.
-   4. Levels 7 to 9.
+   4. Levels 7 and 8, which hold a repeat back until they have looked for a longer one a byte later (done). *Read*: what is
+      held back is kept from one call to the next, and is given up if what it repeats goes from the window meanwhile. *Read*:
+      they stop at each literal if there is no room for output, where the others stop only at the end of a block. That shows only
+      if the stream's header took all the room.
+   5. Level 9, which has a search and a hash of its own. `CompressionLevel.SmallestSize` is this one.
 5. **.NET 11's `DeflateReset` and `CompressBound`.**
 6. **The Brotli decoder**, with its 122,784-byte static dictionary. *Read and measured*: the decoder of the devshell's
    1.2.1 differs from the runtime's 1.1.0 in one case, a metablock with only one type of block that has more elements

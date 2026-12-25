@@ -171,9 +171,9 @@ public static unsafe class Program
     [<TestCase("Store(s); return Inflate(s, 0);", "refusing a stream that compresses")>]
     [<TestCase("Store(s); return Reset(s, 15);", "refusing a stream that compresses")>]
     [<TestCase("Store(s); return End(s);", "refusing a stream that compresses")>]
-    // Levels that search hardest for matches.
+    // The level that searches hardest for matches.
     [<TestCase("return DeflateInit(s, 9, 8, -15, 8, 0);", "zlib's compressor at level 9 with strategy 0")>]
-    [<TestCase("return DeflateInit(s, 7, 8, 15, 8, 4);", "zlib's compressor at level 7 with strategy 4")>]
+    [<TestCase("return DeflateInit(s, 9, 8, 15, 8, 4);", "zlib's compressor at level 9 with strategy 4")>]
     let ``a call is refused`` (body : string, expected : string) : unit =
         let exc =
             Assert.Throws<GuestFailureException> (fun () -> run body |> ignore<RunEnd>)
