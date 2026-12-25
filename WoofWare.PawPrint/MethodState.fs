@@ -388,6 +388,27 @@ type ExceptionEscape =
     /// cannot.
     | SynchronizedMethodHelper
 
+/// Where `SystemNative_SendFile` is in the loop its Darwin build makes `sendfile(2)` in. The
+/// call says how many bytes it sent through a cell of the C function's own, which it is given
+/// the count in.
+type SendFileLoop =
+    {
+        /// The C function's `count`: how many bytes the loop has yet to send.
+        Count : int64
+        /// A signal interrupted the last call, which had put `Sent` in the cell.
+        Interrupted : InterruptedSendFile option
+    }
+
+/// A Darwin `sendfile(2)` that a signal interrupted.
+and InterruptedSendFile =
+    {
+        /// How many bytes the call had sent, which it stored in its count cell.
+        Sent : int64
+        /// How the call ended, once its thread has returned to user mode: with `EINTR`, or
+        /// restarted by the kernel, which reads the count from the cell again.
+        Ended : WoofWare.PosixKernel.InterruptedCall option
+    }
+
 /// What a native frame PawPrint implements keeps between its entries: what a C function
 /// in the runtime's native shim read from guest memory once, before a loop that makes a
 /// syscall again, which a call made again must use, where reading the guest's memory
@@ -405,6 +426,8 @@ type NativeLocals =
     /// `MessageHeader` before its `sendmsg` loop. The kernel reads the iovec array and
     /// the name it points to again on each call; the shim does not.
     | SendMessageHeader of WoofWare.PosixKernel.MessageHeader<KernelAddress>
+    /// `SystemNative_SendFile` is inside its Darwin build's loop.
+    | SendFileLoop of loop : SendFileLoop
     /// `SystemNative_WaitForSocketEvents` is inside `WaitForSocketEventsInner`'s loop,
     /// past the wrapper's screens, which a call made again does not run: `*count` is
     /// read again, by the syscall alone.

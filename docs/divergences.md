@@ -1483,6 +1483,34 @@ byte[] a = GC.AllocateUninitializedArray<byte>(2048);
 documents the flag handling; `sourcesPure/GcAllocateArray.cs` covers the API while
 deliberately never reading an uninitialized element before writing it.
 
+## How much of a file a nearly full socket takes from `sendfile` is what it would take from a write
+
+**CoreCLR**: a non-blocking `SystemNative_SendFile` to a connection with too little room sends as much of
+the file as the kernel takes, and says how much. How much varies: with the size of the socket's buffers,
+which both kernels tune as a connection is used, and on macOS between runs of the same program. It is not
+what the same socket would take from a `write` of the same bytes.
+
+**PawPrint**: it takes exactly the bytes a `write` of them would have put there. `Socket.SendFile` sends
+the whole file either way; only the sizes of its steps differ.
+
+**Spec status**: Compliant. Neither kernel documents how many bytes such a call sends, but only that it may
+be fewer than were asked for.
+
+**Why we chose this**: no one number is right, and this one adds no second rule for how full a connection
+is. A guest that relies on a particular count has a bug.
+
+**Observable example**:
+
+```csharp
+// `client` is a connected, non-blocking socket whose peer reads nothing; `file` is 12 MiB.
+SystemNative_SendFile(client.Handle, file, 0, 12 << 20, &sent);
+Console.WriteLine(sent);
+// CoreCLR:  varies. PawPrint: always the same, for one flavour.
+```
+
+**Where this lives in code**: `UnixReadWrite.sendfile` in the kernel. `docs/probes/sendfile` there has the
+measurements.
+
 ## `realloc` always moves the block
 
 **CoreCLR**: `NativeMemory.Realloc` and `Marshal.ReAllocHGlobal` call the C library's `realloc`, which

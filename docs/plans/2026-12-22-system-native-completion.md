@@ -40,9 +40,7 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
 3. **Paths and metadata.** `UTimensat`, `FUTimens`, `LChflags`, `FChflags`, `MkFifo`, and .NET 11's `OpenAt`,
    `MkDirAt`, `UnlinkAt`.
 4. **Vectored files.** `PReadV`, `PWriteV`, and .NET 11's `ReadV`, `WriteV`, `ReadFromNonblocking`,
-   `WriteToNonblocking`. Done, but for `ReadV` and `WriteV`, which need the kernel to gain `readv` and `writev`. Unlike
-   `preadv` and `pwritev` those can sleep, and a sleeping call must keep every buffer it was given, which the kernel's
-   parks of a pipe, a connection and a datagram socket do not yet.
+   `WriteToNonblocking`. Done, but for `ReadV` and `WriteV`, which can sleep.
 5. **libc compositions over system calls the kernel has.** `RealPath`, `MkdTemp`, `MksTemps`, `GetRawSockOpt`,
    `SetRawSockOpt`, `GetBootTimeTicks`, `SetEUid`. Done, but that root's `SetEUid` to another user
    is refused on Darwin, where the kernel holds no process whose real, effective and saved IDs differ.
@@ -58,9 +56,9 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
 
 8. **Layouts.** `GetDeviceIdentifiers`, `MkNod`, `GetDomainSocketSizes`, `GetControlMessageBufferSize`, and
    `SysConf` of `_SC_CLK_TCK`. Done.
-9. **Files.** `FSync`, `Sync`, `FAllocate`, `LockFileRegion`, `FcntlGetPipeSz`, `FcntlSetPipeSz`, which are done, and
-   `SendFile`. How many bytes a real `sendfile` puts into a nearly full socket is not what `write` would put there, and
-   on Darwin it varies between runs, so what a partial one takes is a modelling choice that Patrick has yet to make.
+9. **Files.** `FSync`, `Sync`, `FAllocate`, `LockFileRegion`, `FcntlGetPipeSz`, `FcntlSetPipeSz`, `SendFile`. Done. A
+   nearly full socket takes as many bytes from `SendFile` as from a write of them, which is a choice: how many a real
+   one takes varies, on Darwin between runs.
 10. **Identity of the machine and process.** `GetUnixVersion` (`utsname.version`), `GetDomainName`, `GetSid`,
     `GetPriority`, `SetPriority`, `SchedGetAffinity`, `SchedSetAffinity`, `GetRLimit`, `SetRLimit`, `GetPeerID`.
 11. **Mounts.** `GetAllMountPoints`, `GetSpaceInfoForMountPoint`, `GetFileSystemTypeNameForMountPoint`.

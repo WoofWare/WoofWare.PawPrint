@@ -143,6 +143,7 @@ class LockAndPortWaiters
         | ParkedSyscall.Connect _
         | ParkedSyscall.ConnectionRead _
         | ParkedSyscall.ConnectionWrite _
+        | ParkedSyscall.SendFile _
         | ParkedSyscall.Futex _ -> false
 
     /// The exit code a cleanly terminated guest latched.
