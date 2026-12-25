@@ -4,6 +4,7 @@ open System.IO
 open System.Net
 open System.Net.Sockets
 open System.Runtime.InteropServices
+open System.Threading
 open WoofWare.PosixKernel
 
 /// What the kernel this test process runs on does when it sends a file to a socket.
@@ -68,9 +69,14 @@ module HostSendFile =
             use _server = listener.Accept ()
             client.Blocking <- false
 
-            let rec fill (position : int64) : HostSendFileState =
+            // `stalled` is how many calls in a row have sent nothing. Bytes already sent can move on into
+            // the receiver's buffer without the peer reading, which makes room for more, so a connection
+            // is full only once it stays so.
+            let rec fill (stalled : int) (position : int64) : HostSendFileState =
                 if position >= length then
                     HostSendFileState.TakesWholeFile
+                elif stalled = 5 then
+                    HostSendFileState.Usable
                 else
 
                 let mutable sent = 0L
@@ -89,11 +95,12 @@ module HostSendFile =
                 elif answer <> palSuccess && answer <> palEagain then
                     failwith $"SystemNative_SendFile answered 0x%x{answer} after %d{position} bytes"
                 elif sent = 0L then
-                    HostSendFileState.Usable
+                    Thread.Sleep 20
+                    fill (stalled + 1) position
                 else
-                    fill (position + sent)
+                    fill 0 (position + sent)
 
-            fill 0L
+            fill 0 0L
         finally
             File.Delete path
 
