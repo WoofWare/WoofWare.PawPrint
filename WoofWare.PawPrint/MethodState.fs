@@ -409,6 +409,18 @@ and InterruptedSendFile =
         Ended : WoofWare.PosixKernel.InterruptedCall option
     }
 
+/// What `SystemNative_ReadV` and `SystemNative_WriteV` keep through the loop they transfer and
+/// poll in.
+type VectoredTransferLoop =
+    {
+        /// How many iovecs `GetAllowedVectorCount` allowed, reading their lengths on Darwin,
+        /// before the loop.
+        Allowed : int
+        /// The transfer failed with `EAGAIN`, and the loop is waiting in `poll` for the descriptor
+        /// to be ready.
+        Polling : bool
+    }
+
 /// What a native frame PawPrint implements keeps between its entries: what a C function
 /// in the runtime's native shim read from guest memory once, before a loop that makes a
 /// syscall again, which a call made again must use, where reading the guest's memory
@@ -444,6 +456,8 @@ type NativeLocals =
     | MonitorSleep of sleep : MonitorSleep
     /// `SystemNative_SendFile` is inside its Darwin build's loop.
     | SendFileLoop of loop : SendFileLoop
+    /// `SystemNative_ReadV` or `SystemNative_WriteV` is inside its loop.
+    | VectoredTransferLoop of loop : VectoredTransferLoop
 
 /// What happens when a frame with runtime async's calling convention leaves by suspension, which
 /// whatever made the call decided when it made it (decision 18 of

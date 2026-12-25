@@ -224,6 +224,7 @@ module NativeLibcSignalMask =
             | Some (NativeLocals.PollEntries _)
             | Some (NativeLocals.SendMessageHeader _)
             | Some (NativeLocals.SendFileLoop _)
+            | Some (NativeLocals.VectoredTransferLoop _)
             | Some NativeLocals.SocketEventWaitLoop
             | Some (NativeLocals.MonitorSleep _) ->
                 failwith

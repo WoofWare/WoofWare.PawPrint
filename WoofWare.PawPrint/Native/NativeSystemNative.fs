@@ -6023,6 +6023,48 @@ module NativeSystemNative =
 
         within 0 0UL
 
+    /// Store the bytes the kernel read into the iovecs `filled`, each of which is filled before the
+    /// next takes a byte. One the read does not reach is not resolved.
+    let private scatterIoVectors
+        (ctx : NativeCallContext)
+        (operation : string)
+        (fd : int)
+        (filled : IoVector<KernelAddress> seq)
+        (bytes : CopyOutBytes)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        let moved = bytes.Length
+
+        let state, stored =
+            ((state, 0), filled)
+            ||> Seq.fold (fun (state, stored) vector ->
+                let taken = int (min vector.VectorLength (uint64 (moved - stored)))
+
+                if taken = 0 then
+                    state, stored
+                else
+
+                match vector.VectorBase with
+                | UserBuffer.Mapped (KernelAddress.Guest storage) ->
+                    let destination = ManagedPointerSource.Byref storage
+
+                    // Before the range is built, as `writeCopiedOutThrough` has it.
+                    requireBufferRoom ctx operation BufferTransfer.Into destination taken state
+
+                    writeBytesThrough ctx operation destination (CopyOutBytes.range stored taken bytes) state,
+                    stored + taken
+                | other ->
+                    failwith
+                        $"%s{operation}: fd %d{fd}: the kernel read %d{taken} bytes into an iovec at %O{other}, which names no storage. Every such read is answered or refused before the transfer (this is an interpreter bug)."
+            )
+
+        if stored <> moved then
+            failwith
+                $"%s{operation}: fd %d{fd}: the kernel read %d{moved} bytes into iovecs with room for %d{stored} (this is a bug in the kernel library)."
+
+        state
+
     let private pReadV (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -6086,34 +6128,8 @@ module NativeSystemNative =
 
             let moved = bytes.Length
 
-            // Each iovec is filled before the next takes a byte, and one the
-            // read does not reach is not resolved.
-            let state, stored =
-                ((withAnswered system state, 0), filled)
-                ||> Seq.fold (fun (state, stored) vector ->
-                    let taken = int (min vector.VectorLength (uint64 (moved - stored)))
-
-                    if taken = 0 then
-                        state, stored
-                    else
-
-                    match vector.VectorBase with
-                    | UserBuffer.Mapped (KernelAddress.Guest storage) ->
-                        let destination = ManagedPointerSource.Byref storage
-
-                        // Before the range is built, as `writeCopiedOutThrough` has it.
-                        requireBufferRoom ctx operation BufferTransfer.Into destination taken state
-
-                        writeBytesThrough ctx operation destination (CopyOutBytes.range stored taken bytes) state,
-                        stored + taken
-                    | other ->
-                        failwith
-                            $"%s{operation}: fd %d{fd}: the kernel read %d{taken} bytes into an iovec at %O{other}, which names no storage. Every such read is answered or refused before the transfer (this is an interpreter bug)."
-                )
-
-            if stored <> moved then
-                failwith
-                    $"%s{operation}: fd %d{fd}: the kernel read %d{moved} bytes into iovecs with room for %d{stored} (this is a bug in the kernel library)."
+            let state =
+                withAnswered system state |> scatterIoVectors ctx operation fd filled bytes
 
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int64 (Int64Source.Verbatim (int64 moved))) ctx.Thread
@@ -8178,6 +8194,7 @@ module NativeSystemNative =
                 | Some (NativeLocals.PollEntries _)
                 | Some (NativeLocals.SendMessageHeader _)
                 | Some (NativeLocals.SendFileLoop _)
+                | Some (NativeLocals.VectoredTransferLoop _)
                 | Some NativeLocals.SocketEventWaitLoop
                 | Some NativeLocals.AwaitingReturnToUser
                 | Some (NativeLocals.ReturnedToUser _)
@@ -9521,6 +9538,7 @@ module NativeSystemNative =
             | Some (NativeLocals.AcceptAddressLength _)
             | Some (NativeLocals.PollEntries _)
             | Some (NativeLocals.SendFileLoop _)
+            | Some (NativeLocals.VectoredTransferLoop _)
             | Some NativeLocals.SocketEventWaitLoop
             | Some NativeLocals.AwaitingReturnToUser
             | Some (NativeLocals.ReturnedToUser _)
@@ -11587,6 +11605,7 @@ module NativeSystemNative =
             | Some (NativeLocals.AcceptAddressLength _)
             | Some (NativeLocals.SendMessageHeader _)
             | Some (NativeLocals.SendFileLoop _)
+            | Some (NativeLocals.VectoredTransferLoop _)
             | Some NativeLocals.SocketEventWaitLoop
             | Some NativeLocals.AwaitingReturnToUser
             | Some (NativeLocals.ReturnedToUser _)
@@ -11678,6 +11697,125 @@ module NativeSystemNative =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
+    /// What a write's `fate` leaves the guest with: the call's result and its
+    /// effect; the thread asleep, or making the call again after a signal, with
+    /// `locals` its frame's; or the process killed by the signal the write
+    /// raised, from which the call never returns. `delivered` is what the write
+    /// delivered out of the machine, to a pipe PawPrint drains.
+    ///
+    /// `returned` is what the shim function returns for a count the write
+    /// answers, and `failed` what it does with a failure, given the state with
+    /// errno stored.
+    let private settleWrite
+        (ctx : NativeCallContext)
+        (operation : string)
+        (fd : int)
+        (locals : NativeLocals option)
+        (returned : int64 -> EvalStackValue)
+        (failed : UnixError -> IlMachineState -> NativeHandlerResult)
+        (state : IlMachineState)
+        (
+            fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>,
+            delivered : Delivery option
+        )
+        : NativeHandlerResult
+        =
+        // A signal the write raised is delivered as `kill`'s are, through
+        // `SignalDispatch`, which delivers only to the main thread.
+        let screenRaised
+            (raised : PendingSignal<ThreadId>)
+            (after : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            : unit
+            =
+            match
+                NativeLibc.screenRaisedSignal
+                    state.Kernel.UnixPlatform
+                    (state.Kernel.Caller ctx.Thread)
+                    state.Kernel.Leader
+                    state.Kernel.PosixSignalShim
+                    state.Kernel.System
+                    raised
+                    after
+            with
+            | Some refusal ->
+                failwith
+                    $"%s{operation}: fd %d{fd}: the write raised %O{raised.Signal}, which is not modelled: %s{UnmodelledSelfSignal.describe refusal}"
+            | None -> ()
+
+        // The host's own view of what the guest printed, which is
+        // PawPrint's business rather than the kernel's: the kernel
+        // answers what reached the pipes PawPrint drains, and this is
+        // what makes it appear on a console.
+        let delivering (state : IlMachineState) : StepEffect * IlMachineState =
+            match delivered with
+            | None -> StepEffect.NoEffect, state
+            | Some delivery ->
+                let entry, kernel = EmulatedKernel.recordDelivery delivery state.Kernel
+                StepEffect.WroteToFd (entry.Role, entry.Bytes), state.WithKernel kernel
+
+        // Only a write that returns has an effect to carry the output
+        // to the host.
+        let undelivered (outcome : string) : unit =
+            match delivered with
+            | None -> ()
+            | Some delivery ->
+                failwith
+                    $"%s{operation}: fd %d{fd}: a write that %s{outcome} delivered %d{delivery.Bytes.Length} bytes out of the machine through %O{delivery.Endpoint}; a pipe PawPrint drains takes every byte at once (this is a bug in the kernel library)."
+
+        let answered
+            (answer : WriteAnswer)
+            (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            : NativeHandlerResult
+            =
+            match answer with
+            | WriteAnswer.Failed error ->
+                undelivered "failed"
+                withErrno ctx error system state |> failed error
+            | WriteAnswer.Completed written ->
+                let effect, state = withAnswered system state |> delivering
+
+                state
+                |> IlMachineState.pushToEvalStack' (returned written) ctx.Thread
+                |> NativeHandlerResult.completedWith effect
+
+        match fate with
+        // A signal ended the sleep with nothing written. `Common_Write`
+        // calls `write` again after EINTR, and a restart calls again
+        // with no EINTR.
+        | ProcessFate.Continues (WriteOutcome.Interrupted, system) ->
+            undelivered "a signal interrupted"
+            callAgainAfterSignal ctx operation locals system state
+        | ProcessFate.Continues (WriteOutcome.WouldBlock _, system) ->
+            undelivered "sleeps"
+
+            // Park re-entrantly, as `SystemNative_Read` does: a wake
+            // re-enters this handler, which finishes the write from the
+            // task's park, reading the rest of the caller's buffer as the
+            // pipe takes it.
+            state.MapKernel (EmulatedKernel.withUnix system)
+            |> Scheduler.parkInSyscall ctx.Thread
+            |> NativeHandlerResult.blockedRetainingFrame
+        | ProcessFate.Continues (WriteOutcome.Returns answer, system) -> answered answer system
+        | ProcessFate.Continues (WriteOutcome.ReturnsRaising (answer, raised), system) ->
+            screenRaised raised system
+            answered answer system
+        | ProcessFate.ProcessEnded (ended, remaining) ->
+            undelivered "ended the process"
+
+            match EndedProcess.termination ended with
+            | ProcessTermination.Signaled _ ->
+                ExecutionResult.SignalTerminated (
+                    state,
+                    {
+                        Ended = ended
+                        Remaining = remaining
+                    }
+                )
+                |> NativeHandlerResult.ofExecutionResult
+            | ProcessTermination.Exited _ ->
+                failwith
+                    $"%s{operation}: fd %d{fd}: a write ended the process with an exit status (%O{EndedProcess.termination ended}), which only an exit can"
+
     /// `Common_Write` (pal_io_common.h), of the descriptor, buffer and size that are `ctx`'s first
     /// three arguments: a `write(2)` made again whenever a signal interrupts it. What the shim
     /// function does with a failure is `failed`'s to say, given the state with errno stored.
@@ -11737,115 +11875,17 @@ module NativeSystemNative =
                     ])
                 e
 
-        // A signal the write raised is delivered as `kill`'s are, through
-        // `SignalDispatch`, which delivers only to the main thread.
-        let screenRaised
-            (raised : PendingSignal<ThreadId>)
-            (after : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-            : unit
-            =
-            match
-                NativeLibc.screenRaisedSignal
-                    state.Kernel.UnixPlatform
-                    (state.Kernel.Caller ctx.Thread)
-                    state.Kernel.Leader
-                    state.Kernel.PosixSignalShim
-                    state.Kernel.System
-                    raised
-                    after
-            with
-            | Some refusal ->
-                failwith
-                    $"%s{operation}: fd %d{fd}: the write raised %O{raised.Signal}, which is not modelled: %s{UnmodelledSelfSignal.describe refusal}"
-            | None -> ()
-
-        let returning (result : int) (effect : StepEffect) (state : IlMachineState) =
-            state
-            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim result)) ctx.Thread
-            |> NativeHandlerResult.completedWith effect
-
-        /// What `fate` leaves the guest with: the call's result and its
-        /// effect; the thread asleep, or making the call again after a
-        /// signal; or the process killed by the signal the write raised,
-        /// from which the call never returns. `delivered` is what the
-        /// write delivered out of the machine, to a pipe PawPrint drains.
-        let finish
-            (
-                fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>,
-                delivered : Delivery option
-            )
-            : NativeHandlerResult
-            =
-            // The host's own view of what the guest printed, which is
-            // PawPrint's business rather than the kernel's: the kernel
-            // answers what reached the pipes PawPrint drains, and this is
-            // what makes it appear on a console.
-            let delivering (state : IlMachineState) : StepEffect * IlMachineState =
-                match delivered with
-                | None -> StepEffect.NoEffect, state
-                | Some delivery ->
-                    let entry, kernel = EmulatedKernel.recordDelivery delivery state.Kernel
-                    StepEffect.WroteToFd (entry.Role, entry.Bytes), state.WithKernel kernel
-
-            // Only a write that returns has an effect to carry the output
-            // to the host.
-            let undelivered (outcome : string) : unit =
-                match delivered with
-                | None -> ()
-                | Some delivery ->
-                    failwith
-                        $"%s{operation}: fd %d{fd}: a write that %s{outcome} delivered %d{delivery.Bytes.Length} bytes out of the machine through %O{delivery.Endpoint}; a pipe PawPrint drains takes every byte at once (this is a bug in the kernel library)."
-
-            let returned
-                (answer : WriteAnswer)
-                (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-                : NativeHandlerResult
-                =
-                match answer with
-                | WriteAnswer.Failed error ->
-                    undelivered "failed"
-                    withErrno ctx error system state |> failed error
-                | WriteAnswer.Completed written ->
-                    let effect, state = withAnswered system state |> delivering
-                    returning (shimTransferCount operation bufferSize written) effect state
-
-            match fate with
-            // A signal ended the sleep with nothing written. `Common_Write`
-            // calls `write` again after EINTR, and a restart calls again
-            // with no EINTR.
-            | ProcessFate.Continues (WriteOutcome.Interrupted, system) ->
-                undelivered "a signal interrupted"
-                callAgainAfterSignal ctx operation None system state
-            | ProcessFate.Continues (WriteOutcome.WouldBlock _, system) ->
-                undelivered "sleeps"
-
-                // Park re-entrantly, as `SystemNative_Read` does: a wake
-                // re-enters this handler, which finishes the write from the
-                // task's park, reading the rest of the caller's buffer as the
-                // pipe takes it.
-                state.MapKernel (EmulatedKernel.withUnix system)
-                |> Scheduler.parkInSyscall ctx.Thread
-                |> NativeHandlerResult.blockedRetainingFrame
-            | ProcessFate.Continues (WriteOutcome.Returns answer, system) -> returned answer system
-            | ProcessFate.Continues (WriteOutcome.ReturnsRaising (answer, raised), system) ->
-                screenRaised raised system
-                returned answer system
-            | ProcessFate.ProcessEnded (ended, remaining) ->
-                undelivered "ended the process"
-
-                match EndedProcess.termination ended with
-                | ProcessTermination.Signaled _ ->
-                    ExecutionResult.SignalTerminated (
-                        state,
-                        {
-                            Ended = ended
-                            Remaining = remaining
-                        }
-                    )
-                    |> NativeHandlerResult.ofExecutionResult
-                | ProcessTermination.Exited _ ->
-                    failwith
-                        $"%s{operation}: fd %d{fd}: a write ended the process with an exit status (%O{EndedProcess.termination ended}), which only an exit can"
+        let finish =
+            settleWrite
+                ctx
+                operation
+                fd
+                None
+                (fun written ->
+                    EvalStackValue.Int32 (Int32Source.Verbatim (shimTransferCount operation bufferSize written))
+                )
+                failed
+                state
 
         // The bytes of the caller's buffer from `offset` on, `count` of them,
         // which the kernel has said it will read. Classification is total;
@@ -11973,10 +12013,15 @@ module NativeSystemNative =
     /// pal_io.c), whose loop is `transfer`, and if that fails with `EAGAIN` a `poll(2)` of the
     /// descriptor for `palEvents` without a timeout, and then `transfer` again. A poll that reports a
     /// hang-up or an error and none of `palEvents` ends the call as `closed` says.
+    ///
+    /// `minusOne` is the -1 the function returns, and `locals` what its frame keeps while it is in the
+    /// loop, given the `struct pollfd` it is waiting in the `poll` with, if it is.
     let private transferOnceReady
         (ctx : NativeCallContext)
         (operation : string)
         (palEvents : int16)
+        (minusOne : EvalStackValue)
+        (locals : PollEntry list option -> NativeLocals option)
         (closed : IlMachineState -> NativeHandlerResult)
         (transfer :
             NativeCallContext -> string -> (UnixError -> IlMachineState -> NativeHandlerResult) -> NativeHandlerResult)
@@ -12036,8 +12081,7 @@ module NativeSystemNative =
                 |> Scheduler.parkInSyscall ctx.Thread
                 |> NativeHandlerResult.blockedRetainingFrame
             // `Common_Poll` polls again after EINTR, before any other transfer.
-            | PollOutcome.Interrupted ->
-                callAgainAfterSignal ctx operation (Some (NativeLocals.PollEntries entries)) system state
+            | PollOutcome.Interrupted -> callAgainAfterSignal ctx operation (locals (Some entries)) system state
             | PollOutcome.Failed error ->
                 failwith
                     $"%s{operation}: fd %d{fd}: a poll of one descriptor failed with %O{error}, which none does (this is a bug in the kernel library)."
@@ -12050,7 +12094,7 @@ module NativeSystemNative =
             |> IlMachineState.mapFrame
                 ctx.Thread
                 state.ThreadState.[ctx.Thread].ActiveMethodState
-                (MethodState.withNativeLocals None)
+                (MethodState.withNativeLocals (locals None))
             |> NativeHandlerResult.yieldedRetainingFrame
 
         let attempt (state : IlMachineState) : NativeHandlerResult =
@@ -12064,7 +12108,7 @@ module NativeSystemNative =
                     | UnixError.EAGAIN -> settle spin state (poll state)
                     | _ ->
                         state
-                        |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+                        |> IlMachineState.pushToEvalStack' minusOne ctx.Thread
                         |> NativeHandlerResult.completed
                 )
 
@@ -12076,7 +12120,11 @@ module NativeSystemNative =
         | Some (ParkedSyscall.Poll _), _
         | Some (ParkedSyscall.KqueuePoll _), _ ->
             settle attempt state (polled (PollEventsPal.finish (state.Kernel.Caller ctx.Thread)) state)
-        | None, Some (NativeLocals.PollEntries _) -> settle attempt state (poll state)
+        | None, Some (NativeLocals.PollEntries _)
+        | None,
+          Some (NativeLocals.VectoredTransferLoop {
+                                                      Polling = true
+                                                  }) -> settle attempt state (poll state)
         // A first call, or one asleep in the transfer itself, or interrupted there: the
         // descriptor is a blocking one.
         | _ -> attempt state
@@ -12100,7 +12148,15 @@ module NativeSystemNative =
                 |> NativeHandlerResult.completed
 
             let palReadable = 0x0001s
-            transferOnceReady ctx "SystemNative_ReadFromNonblocking" palReadable closed commonRead
+
+            transferOnceReady
+                ctx
+                "SystemNative_ReadFromNonblocking"
+                palReadable
+                (EvalStackValue.Int32 (Int32Source.Verbatim -1))
+                (Option.map NativeLocals.PollEntries)
+                closed
+                commonRead
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
 
     let private writeToNonblocking (ctx : NativeCallContext) : NativeHandlerResult =
@@ -12122,8 +12178,281 @@ module NativeSystemNative =
                 |> NativeHandlerResult.completed
 
             let palWritable = 0x0004s
-            transferOnceReady ctx "SystemNative_WriteToNonblocking" palWritable closed commonWrite
+
+            transferOnceReady
+                ctx
+                "SystemNative_WriteToNonblocking"
+                palWritable
+                (EvalStackValue.Int32 (Int32Source.Verbatim -1))
+                (Option.map NativeLocals.PollEntries)
+                closed
+                commonWrite
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
+
+    /// `SystemNative_ReadV` and `SystemNative_WriteV`'s arguments, `(intptr_t fd, IOVector* vectors,
+    /// int32_t vectorCount)`, with how many of the iovecs the shim's `GetAllowedVectorCount` allowed
+    /// before its loop, which a re-entry keeps.
+    let private vectoredArguments (ctx : NativeCallContext) (operation : string) : int * BufferPointer * int =
+        let arguments = ctx.Instruction.Arguments
+        let vectors = bufferPointerArgument operation "vectors" arguments.[1]
+
+        let allowed =
+            match ctx.Instruction.NativeLocals with
+            | Some (NativeLocals.VectoredTransferLoop loop) -> loop.Allowed
+            | None ->
+                allowedVectorCount ctx operation vectors (NativeCall.int32Argument operation arguments.[2]) ctx.State
+            | Some other ->
+                failwith
+                    $"%s{operation}: the frame holds %A{other}, which another native function keeps (this is an interpreter bug)."
+
+        fdArgument operation arguments.[0], vectors, allowed
+
+    /// `transferOnceReady`'s `locals` for a function that `vectoredArguments` allowed `allowed` iovecs.
+    let private vectoredLocals (allowed : int) (polling : PollEntry list option) : NativeLocals option =
+        Some (
+            NativeLocals.VectoredTransferLoop
+                {
+                    Allowed = allowed
+                    Polling = polling.IsSome
+                }
+        )
+
+    /// `state` with `locals` in the frame of the native function it is running.
+    let private withLocals (ctx : NativeCallContext) (locals : NativeLocals option) : IlMachineState =
+        ctx.State
+        |> IlMachineState.mapFrame
+            ctx.Thread
+            ctx.State.ThreadState.[ctx.Thread].ActiveMethodState
+            (MethodState.withNativeLocals locals)
+
+    /// `readv(2)`, made again whenever a signal interrupts it, for `transferOnceReady`.
+    let private vectoredRead
+        (vectors : BufferPointer)
+        (allowed : int)
+        (ctx : NativeCallContext)
+        (operation : string)
+        (failed : UnixError -> IlMachineState -> NativeHandlerResult)
+        : NativeHandlerResult
+        =
+        let state = ctx.State
+        let fd = fdArgument operation ctx.Instruction.Arguments.[0]
+        let caller = state.Kernel.Caller ctx.Thread
+
+        let kernelCall (call : unit -> 'a) : 'a =
+            try
+                call ()
+            with :? UnmodelledException as e ->
+                KernelRefusal.failAdvising $"%s{operation}: fd %d{fd}" (BufferPointer.unmodelledHint vectors) e
+
+        // `filled` are the iovecs the call was made with, wherever the array points by now.
+        let settle
+            (filled : IoVector<KernelAddress> seq)
+            (outcome : ReadOutcome, system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            : NativeHandlerResult
+            =
+            match outcome with
+            | ReadOutcome.WouldBlock _ ->
+                withAnswered system state
+                |> Scheduler.parkInSyscall ctx.Thread
+                |> NativeHandlerResult.blockedRetainingFrame
+            | ReadOutcome.Interrupted -> callAgainAfterSignal ctx operation (vectoredLocals allowed None) system state
+            | ReadOutcome.Answered (ReadFailed error) -> withErrno ctx error system state |> failed error
+            | ReadOutcome.Answered (Moved bytes) ->
+                withAnswered system state
+                |> scatterIoVectors ctx operation fd filled bytes
+                |> IlMachineState.pushToEvalStack'
+                    (EvalStackValue.Int64 (Int64Source.Verbatim (int64 bytes.Length)))
+                    ctx.Thread
+                |> NativeHandlerResult.completed
+
+        let finish (held : TransferBuffer<KernelAddress>) : NativeHandlerResult =
+            match held with
+            | TransferBuffer.Vectors held ->
+                kernelCall (fun () -> UnixReadWrite.finishRead caller state.Kernel.System)
+                |> settle held
+            | TransferBuffer.Single buffer ->
+                failwith
+                    $"%s{operation}: fd %d{fd}: the thread sleeps in a read of one buffer, %A{buffer}, which this function does not make (this is an interpreter bug)."
+
+        match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
+        | Some (ParkedSyscall.PipeRead read) -> finish read.Buffer
+        | Some (ParkedSyscall.ConnectionRead read) -> finish read.Buffer
+        | Some (ParkedSyscall.DatagramReceive receive) -> finish (ParkedDatagramReceive.buffer receive)
+        | Some other ->
+            failwith
+                $"%s{operation}: thread %O{ctx.Thread} entered a read while its task is parked in %A{other}. A task blocks in one syscall at a time, so that call's completion failed to clear its record (this is an interpreter bug)."
+        | None ->
+
+        match
+            kernelCall (fun () ->
+                UnixReadWrite.readv caller fd (BufferPointer.toUserBuffer vectors) allowed state.Kernel.System
+            )
+        with
+        | CallProgress.Answered answered -> settle Seq.empty answered
+        | CallProgress.NeedsCopyIn paused ->
+
+        let copied =
+            ioVectorsAt ctx operation "vectors" (BufferPointer.toUserBuffer vectors) (PausedReadV.count paused) state
+
+        kernelCall (fun () -> UnixReadWrite.readvWithVectors copied paused)
+        |> settle copied
+
+    /// `writev(2)`, made again whenever a signal interrupts it, for `transferOnceReady`.
+    let private vectoredWrite
+        (vectors : BufferPointer)
+        (allowed : int)
+        (ctx : NativeCallContext)
+        (operation : string)
+        (failed : UnixError -> IlMachineState -> NativeHandlerResult)
+        : NativeHandlerResult
+        =
+        let state = ctx.State
+        let fd = fdArgument operation ctx.Instruction.Arguments.[0]
+        let caller = state.Kernel.Caller ctx.Thread
+
+        let kernelCall (call : unit -> 'a) : 'a =
+            try
+                call ()
+            with :? UnmodelledException as e ->
+                KernelRefusal.failAdvising
+                    $"%s{operation}: fd %d{fd}"
+                    (KernelRefusal.advising
+                        [
+                            BufferPointer.unmodelledHint vectors
+                            "If the kernel says the file would be longer than it can represent: represent file contents sparsely (issue #956) before answering it."
+                            darwinRowAdvice state.Kernel.UnixPlatform
+                        ])
+                    e
+
+        let finish =
+            settleWrite
+                ctx
+                operation
+                fd
+                (vectoredLocals allowed None)
+                (fun written -> EvalStackValue.Int64 (Int64Source.Verbatim written))
+                failed
+                state
+
+        // The bytes the object takes now are read now; the rest only as it takes them.
+        let resume (paused : PausedWriteVBytes<ThreadId, NativeSignalHandler, KernelAddress>) : NativeHandlerResult =
+            let bytes =
+                gatherIoVectors ctx operation (PausedWriteVBytes.copyRanges paused) state
+
+            kernelCall (fun () -> UnixReadWrite.writevWithBytes bytes paused) |> finish
+
+        match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
+        | Some (ParkedSyscall.PipeWrite _)
+        | Some (ParkedSyscall.ConnectionWrite _) ->
+            match kernelCall (fun () -> UnixReadWrite.finishWriteV caller state.Kernel.System) with
+            | CallProgress.Answered fate -> finish (fate, None)
+            | CallProgress.NeedsCopyIn paused -> resume paused
+        | Some other ->
+            failwith
+                $"%s{operation}: thread %O{ctx.Thread} entered a write while its task is parked in %A{other}. A task blocks in one syscall at a time, so that call's completion failed to clear its record (this is an interpreter bug)."
+        | None ->
+
+        match
+            kernelCall (fun () ->
+                UnixReadWrite.writev caller fd (BufferPointer.toUserBuffer vectors) allowed state.Kernel.System
+            )
+        with
+        | CallProgress.Answered fate -> finish (fate, None)
+        | CallProgress.NeedsCopyIn paused ->
+
+        let copied =
+            ioVectorsAt ctx operation "vectors" (BufferPointer.toUserBuffer vectors) (PausedWriteV.count paused) state
+
+        match kernelCall (fun () -> UnixReadWrite.writevWithVectors copied paused) with
+        | CallProgress.Answered fate -> finish (fate, None)
+        | CallProgress.NeedsCopyIn paused -> resume paused
+
+    let private vectoredMinusOne : EvalStackValue =
+        EvalStackValue.Int64 (Int64Source.Verbatim -1L)
+
+    let private readV (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int64_t SystemNative_ReadV(intptr_t fd, IOVector* vectors, int32_t vectorCount)` (.NET 11's
+        // pal_io.c): `readv(2)` in the loop of `SystemNative_ReadFromNonblocking`. `RandomAccess`
+        // calls it to read into several buffers from a file that cannot seek.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
+            let operation = "SystemNative_ReadV"
+            requireNet11Export ctx operation
+            let _, vectors, allowed = vectoredArguments ctx operation
+
+            // Every writer has closed, with nothing left to read: the end of the file.
+            let closed (state : IlMachineState) : NativeHandlerResult =
+                state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int64 (Int64Source.Verbatim 0L)) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            let ctx =
+                match ctx.Instruction.NativeLocals with
+                | Some _ -> ctx
+                | None ->
+                    { ctx with
+                        State = withLocals ctx (vectoredLocals allowed None)
+                    }
+
+            let palReadable = 0x0001s
+
+            transferOnceReady
+                ctx
+                operation
+                palReadable
+                vectoredMinusOne
+                (vectoredLocals allowed)
+                closed
+                (vectoredRead vectors allowed)
+        | _ -> NativeCall.refuseDeclaration ctx "long (nint fd, IOVector* vectors, int vectorCount)"
+
+    let private writeV (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int64_t SystemNative_WriteV(intptr_t fd, IOVector* vectors, int32_t vectorCount)` (.NET
+        // 11's pal_io.c): `writev(2)` in the loop of `SystemNative_WriteToNonblocking`.
+        // `RandomAccess` calls it to write several buffers to a file that cannot seek.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
+            let operation = "SystemNative_WriteV"
+            requireNet11Export ctx operation
+            let _, vectors, allowed = vectoredArguments ctx operation
+
+            // The last reader has closed. No write says so, so no SIGPIPE is raised.
+            let closed (state : IlMachineState) : NativeHandlerResult =
+                withErrnoOnly ctx UnixError.EPIPE state
+                |> IlMachineState.pushToEvalStack' vectoredMinusOne ctx.Thread
+                |> NativeHandlerResult.completed
+
+            let ctx =
+                match ctx.Instruction.NativeLocals with
+                | Some _ -> ctx
+                | None ->
+                    { ctx with
+                        State = withLocals ctx (vectoredLocals allowed None)
+                    }
+
+            let palWritable = 0x0004s
+
+            transferOnceReady
+                ctx
+                operation
+                palWritable
+                vectoredMinusOne
+                (vectoredLocals allowed)
+                closed
+                (vectoredWrite vectors allowed)
+        | _ -> NativeCall.refuseDeclaration ctx "long (nint fd, IOVector* vectors, int vectorCount)"
 
     let private getNonCryptographicallySecureRandomBytes (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -12723,6 +13052,8 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Write"), write
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReadFromNonblocking"), readFromNonblocking
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_WriteToNonblocking"), writeToNonblocking
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReadV"), readV
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_WriteV"), writeV
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetNonCryptographicallySecureRandomBytes"),
             getNonCryptographicallySecureRandomBytes
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetCryptographicallySecureRandomBytes"),
