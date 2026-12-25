@@ -136,16 +136,21 @@ module ImpureCase =
                     let realResult, pawPrintResult =
                         DifferentialOracle.alongsideInterpreted
                             (fun () ->
-                                HostSocketFilter.runOracle
+                                HostSendFile.runOracle
                                     case.FileName
                                     (fun () ->
-                                        RealRuntime.executeWithSeed
-                                            case.KernelConfig.FileSystem
-                                            case.KernelConfig.Environment
-                                            case.KernelConfig.StandardStreams
-                                            [||]
-                                            image
+                                        HostSocketFilter.runOracle
+                                            case.FileName
+                                            (fun () ->
+                                                RealRuntime.executeWithSeed
+                                                    case.KernelConfig.FileSystem
+                                                    case.KernelConfig.Environment
+                                                    case.KernelConfig.StandardStreams
+                                                    [||]
+                                                    image
+                                            )
                                     )
+                                |> Result.bind id
                             )
                             interpretGuest
 
