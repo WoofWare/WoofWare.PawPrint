@@ -2,6 +2,7 @@ namespace WoofWare.PawPrint.Test
 
 open System
 open System.IO
+open System.Reflection
 open System.Reflection.Metadata
 open System.Reflection.Metadata.Ecma335
 open System.Reflection.PortableExecutable
@@ -1053,3 +1054,90 @@ module TestAssemblyBinding =
                 | AssemblyBindResult.Bound (_, bound) -> bound.Name.Name |> shouldEqual imageSimpleName
                 | AssemblyBindResult.NotFound -> failwith "expected the first directory's image to bind"
             )
+
+    /// A reference that some assembly of the framework holds, asking for the assembly it names with
+    /// `simpleName` and `flags` in place of its own.
+    let private reference (simpleName : string) (flags : AssemblyFlags) : DumpedAssembly * AssemblyReference =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let referencing = AssemblyApi.readFile loggerFactory imagePath
+
+        let original =
+            referencing.AssemblyReferences.Values
+            |> Seq.find (fun reference -> reference.Name.Name = "System.Runtime")
+
+        let name = AssemblyName simpleName
+        name.Version <- original.Version
+
+        referencing,
+        { original with
+            Name = name
+            FullName = name.FullName
+            Flags = flags
+        }
+
+    /// CoreCLR answers each of these with the CoreLib it booted with.
+    [<TestCase "System.Private.CoreLib">]
+    [<TestCase "system.private.corelib">]
+    [<TestCase "System.Private.CoreLib.dll">]
+    let ``a reference to any name of CoreLib binds CoreLib`` (simpleName : string) : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        let referencing, reference = reference simpleName (enum<AssemblyFlags> 0)
+
+        match
+            AssemblyBinding.tryBindReference
+                loggerFactory
+                HostImage.runtimeDirs
+                referencing
+                reference
+                (LoadedAssemblies.empty HostImage.nativeRuntime)
+        with
+        | AssemblyBindResult.Bound (assemblies, bound) ->
+            bound.Name.Name |> shouldEqual "System.Private.CoreLib"
+            (assemblies.TryResolveReference reference).IsSome |> shouldEqual true
+        | AssemblyBindResult.NotFound -> failwith $"%s{simpleName} did not bind"
+
+    [<Test>]
+    let ``a reference to CoreLib's satellite is refused`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let referencing, reference =
+            reference "System.Private.CoreLib.resources" (enum<AssemblyFlags> 0)
+
+        let e =
+            Assert.Throws<Exception> (fun () ->
+                AssemblyBinding.tryBindReference
+                    loggerFactory
+                    HostImage.runtimeDirs
+                    referencing
+                    reference
+                    (LoadedAssemblies.empty HostImage.nativeRuntime)
+                |> ignore<AssemblyBindResult>
+            )
+
+        e.Message |> shouldContainText "CoreLib's own satellite"
+
+    /// Two references may differ only in the processor architecture they ask for, which neither's
+    /// display name says. What one bound is no answer to the other.
+    [<Test>]
+    let ``a reference that asks for an architecture is not answered by one that asked for none`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        let referencing, plain = reference "System.Runtime" (enum<AssemblyFlags> 0)
+        // afPA_x86
+        let _, x86 = reference "System.Runtime" (enum<AssemblyFlags> 0x20)
+        x86.FullName |> shouldEqual plain.FullName
+
+        let bind (reference : AssemblyReference) (assemblies : LoadedAssemblies) : AssemblyBindResult =
+            AssemblyBinding.tryBindReference loggerFactory HostImage.runtimeDirs referencing reference assemblies
+
+        match bind plain (LoadedAssemblies.empty HostImage.nativeRuntime) with
+        | AssemblyBindResult.NotFound -> failwith "System.Runtime did not bind"
+        | AssemblyBindResult.Bound (assemblies, _) ->
+
+        (assemblies.TryResolveReference plain).IsSome |> shouldEqual true
+        (assemblies.TryResolveReference x86).IsSome |> shouldEqual false
+
+        let e =
+            Assert.Throws<Exception> (fun () -> bind x86 assemblies |> ignore<AssemblyBindResult>)
+
+        e.Message |> shouldContainText "processor architecture"

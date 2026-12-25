@@ -231,6 +231,13 @@ module AssemblyBinding =
             culture = ""
             || String.Equals (culture, "neutral", StringComparison.OrdinalIgnoreCase)
 
+    /// The names <see cref="isCoreLibSatellite"/> takes for CoreLib's satellite.
+    let private isCoreLibSatelliteName (simpleName : string) : bool =
+        let satellite = "System.Private.CoreLib.resources"
+
+        simpleName.StartsWith (satellite, StringComparison.OrdinalIgnoreCase)
+        && (simpleName.Length = satellite.Length || simpleName.[satellite.Length] = ',')
+
     /// <summary>
     /// <c>BaseAssemblySpec::IsCoreLibSatellite</c>: a simple name of
     /// <c>System.Private.CoreLib.resources</c>, alone or with a comma-led suffix, ignoring case,
@@ -242,14 +249,8 @@ module AssemblyBinding =
     /// as a token counts too.
     /// </remarks>
     let isCoreLibSatellite (simpleName : string) (publicKeyOrToken : byte[] option) (coreLibPublicKey : byte[]) : bool =
-        let satellite = "System.Private.CoreLib.resources"
-
-        let nameMatches =
-            simpleName.StartsWith (satellite, StringComparison.OrdinalIgnoreCase)
-            && (simpleName.Length = satellite.Length || simpleName.[satellite.Length] = ',')
-
         match publicKeyOrToken with
-        | Some blob -> nameMatches && blob = coreLibPublicKey
+        | Some blob -> isCoreLibSatelliteName simpleName && blob = coreLibPublicKey
         | None -> false
 
     /// <summary>
@@ -467,11 +468,12 @@ module AssemblyBinding =
     /// CoreCLR binds such a reference as it does a guest's request for the same name
     /// (<see cref="tryBind"/>): the assembly may be newer than the reference asks for, but not older,
     /// and its public key token does not matter. So the .NET Framework compatibility facades, which
-    /// ask for <c>Version=0.0.0.0</c>, bind whatever is there. A reference to CoreLib binds it
-    /// whatever version it asks for.
+    /// ask for <c>Version=0.0.0.0</c>, bind whatever is there. A reference to CoreLib, by any of the
+    /// names CoreCLR takes for it (<see cref="isCoreLibName"/>), binds it whatever else it asks for.
     ///
-    /// Fails on a reference which names a culture or sets a content type, neither of which a compiler
-    /// emits for code.
+    /// Fails on a reference which names CoreLib's satellite or a culture, or sets a content type, none
+    /// of which a compiler emits for code; and on one which asks for a processor architecture that the
+    /// assembly found may not suit.
     /// </remarks>
     let tryBindReference
         (loggerFactory : ILoggerFactory)
@@ -490,11 +492,17 @@ module AssemblyBinding =
                         loggerFactory
                         assemblies.NativeRuntime
                         dotnetRuntimeDirs
-                        simpleName
+                        "System.Private.CoreLib"
                 with
                 | None -> AssemblyBindResult.NotFound
                 | Some coreLib -> AssemblyBindResult.Bound (assemblies, coreLib)
             else
+
+            // CoreCLR also asks that the reference hold CoreLib's whole public key, and binds any other
+            // as it would another name.
+            if isCoreLibSatelliteName simpleName then
+                failwith
+                    $"TODO: %s{referencedIn.DefinitionFullName} references %s{reference.FullName}, which may be CoreLib's own satellite; CoreCLR binds that by a path of its own (BaseAssemblySpec::IsCoreLibSatellite), which is not modelled"
 
             let culture = referencedIn.Strings reference.Culture
 

@@ -79,7 +79,7 @@ type LoadedAssemblies =
         {
             /// AssemblyDefinition FullName -> the assembly bearing that identity.
             ByDefinition : ImmutableDictionary<string, DumpedAssembly>
-            /// AssemblyReference FullName -> the AssemblyDefinition FullName it bound to.
+            /// What `BindingKey` gives for a reference -> the AssemblyDefinition FullName it bound to.
             Bindings : ImmutableDictionary<string, string>
             /// The keys of <c>ByDefinition</c>, in the order each was first registered.
             LoadOrder : ImmutableArray<string>
@@ -119,6 +119,15 @@ type LoadedAssemblies =
     /// just as it does for the instance itself.
     /// </remarks>
     member this.DefinitionNamesInLoadOrder : ImmutableArray<string> = this.LoadOrder
+
+    /// What decides which assembly a reference binds: its identity, and the processor architecture it
+    /// asks for, which its identity leaves out. For a reference that asks for none, as those a compiler
+    /// emits do, this is its identity.
+    static member private BindingKey (reference : WoofWare.PawPrint.AssemblyReference) : string =
+        // `afPA_Mask`.
+        match int reference.Flags &&& 0x70 with
+        | 0 -> reference.FullName
+        | architecture -> $"%s{reference.FullName}, architecture 0x%02X{architecture}"
 
     /// Look an assembly up by its definition identity.
     member this.TryByDefinitionName (fullName : string) : DumpedAssembly option =
@@ -263,15 +272,15 @@ type LoadedAssemblies =
         | Some target -> Some this.ByDefinition.[target]
         | None ->
 
-        let refFullName = reference.FullName
+        let key = LoadedAssemblies.BindingKey reference
 
-        match this.Bindings.TryGetValue refFullName with
+        match this.Bindings.TryGetValue key with
         | true, definitionName -> this.TryByDefinitionName definitionName
         | false, _ ->
-            if this.Dynamic.ContainsKey refFullName then
+            if this.Dynamic.ContainsKey key then
                 None
             else
-                this.TryByDefinitionName refFullName
+                this.TryByDefinitionName key
 
     /// <summary>
     /// The canonical instance for <paramref name="assy"/>'s definition identity: whatever we
@@ -361,7 +370,7 @@ type LoadedAssemblies =
         let alreadyBound =
             this.ByDefinition.ContainsKey definitionName
             && (
-                match this.Bindings.TryGetValue reference.FullName with
+                match this.Bindings.TryGetValue (LoadedAssemblies.BindingKey reference) with
                 | true, bound -> bound = definitionName
                 | false, _ -> false
             )
@@ -372,7 +381,7 @@ type LoadedAssemblies =
             else
                 { this with
                     ByDefinition = this.ByDefinition.SetItem (definitionName, canonical)
-                    Bindings = this.Bindings.SetItem (reference.FullName, definitionName)
+                    Bindings = this.Bindings.SetItem (LoadedAssemblies.BindingKey reference, definitionName)
                     LoadOrder = this.LoadOrderWith definitionName
                 }
 
