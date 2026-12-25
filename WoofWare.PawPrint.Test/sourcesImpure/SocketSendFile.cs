@@ -15,7 +15,7 @@ using Microsoft.Win32.SafeHandles;
 // on Linux, and EAGAIN and their count on macOS.
 //
 // The exit code is the index of the first check that failed; 0 means all
-// passed.
+// passed, and `Incomparable` that this host cannot make them.
 unsafe class Program
 {
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_SendFile", SetLastError = true)]
@@ -29,6 +29,10 @@ unsafe class Program
     const int PalEAGAIN = 0x10006;
     const int PalEBADF = 0x10008;
     const int PalEPIPE = 0x10043;
+
+    // `HostSendFile.incomparable`: a sandbox denies sendfile, or the socket buffers
+    // are so large that a connection nobody reads took the whole of `large`.
+    const int Incomparable = 77;
 
     // The length of `large`, which is more than a connection nobody reads takes.
     // Its harness puts a byte in each `Stride` that says where in the file it is,
@@ -162,7 +166,8 @@ unsafe class Program
             {
                 long sent = -7;
                 int answer = SendFile(client.Handle, fd, position, Large - position, &sent);
-                if (sent < 0 || sent >= Large - position) return 20;
+                if (sent < 0 || sent > Large - position) return 20;
+                if (sent == Large - position) return Incomparable;
                 if (sent == 0)
                 {
                     if (answer != PalEAGAIN) return 21;
@@ -217,7 +222,16 @@ unsafe class Program
 
     static int Main()
     {
-        int failed = Managed();
+        int failed;
+        try
+        {
+            failed = Managed();
+        }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.AccessDenied)
+        {
+            return Incomparable;
+        }
+
         if (failed == 0) failed = Raw();
         if (failed != 0) return failed;
 

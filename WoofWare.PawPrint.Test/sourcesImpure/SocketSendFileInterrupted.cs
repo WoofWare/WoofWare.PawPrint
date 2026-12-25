@@ -33,6 +33,14 @@ unsafe class Program
     static extern int Read(IntPtr fd, byte* buffer, int bufferSize);
 
     const int SIGTERM = 15;
+
+    // Interop.Error.EPERM, as `pal_error_common.h` numbers it.
+    const int PalEPERM = 0x10042;
+
+    // `HostSendFile.incomparable`: a sandbox denies sendfile, or the socket buffers
+    // are so large that a connection nobody reads took the whole of `large`.
+    const int Incomparable = 77;
+
     // The length of `large`, which is more than a connection nobody reads takes.
     // Its harness puts a byte in each `Stride` that says where in the file it is,
     // and zeros between.
@@ -81,6 +89,14 @@ unsafe class Program
         }
 
         Received = total;
+
+        // On Linux the signal has ended the call; if it has not, this does.
+        for (int i = 0; i < 500 && !Volatile.Read(ref Returned); i++) Thread.Sleep(20);
+        if (!Volatile.Read(ref Returned))
+        {
+            Failed = 11;
+            server.Dispose();
+        }
     }
 
     static bool IsStart(long from, long count)
@@ -121,13 +137,17 @@ unsafe class Program
         int answer = SendFile(client.Handle, file.DangerousGetHandle(), 0, Large, &sent);
         int error = Marshal.GetLastPInvokeError();
         Volatile.Write(ref Returned, true);
-        client.Shutdown(SocketShutdown.Send);
+
+        // Either way the peer reads to the end.
+        if (answer == 0) client.Shutdown(SocketShutdown.Send);
+        else client.Dispose();
         reader.Join();
 
-        if (answer != 0) return 3;
+        if (answer == PalEPERM || sent == Large) return Incomparable;
         if (Failed != 0) return Failed;
+        if (answer != 0) return 3;
         if (error != 0) return 4;
-        if (sent <= 0 || sent >= Large) return 5;
+        if (sent <= 0 || sent > Large) return 5;
         if (!IsStart(0, Math.Min(sent, Received))) return 6;
         if (!OperatingSystem.IsMacOS()) return Received == Math.Min(sent, Bytes.Length) ? 0 : 9;
         if (Received == sent) return 10;

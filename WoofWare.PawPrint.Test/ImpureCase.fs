@@ -146,6 +146,11 @@ module ImpureCase =
                                             [||]
                                             image
                                     )
+                                |> Result.bind (fun real ->
+                                    match HostSendFile.skipReason case.FileName real with
+                                    | Some reason -> Error reason
+                                    | None -> Ok real
+                                )
                             )
                             interpretGuest
 
