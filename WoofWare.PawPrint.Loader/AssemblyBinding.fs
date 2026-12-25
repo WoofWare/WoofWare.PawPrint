@@ -482,11 +482,19 @@ module AssemblyBinding =
         : AssemblyBindResult
         =
         let simpleName = reference.Name.Name
+        let coreLib = "System.Private.CoreLib"
+
+        // `isCoreLibName` and `isCoreLibSatelliteName` compare ASCII names as CoreCLR does; each name
+        // they take starts with CoreLib's own.
+        if
+            simpleName.Length >= coreLib.Length
+            && mayFoldToSameName (simpleName.Substring (0, coreLib.Length)) coreLib
+        then
+            failwith
+                $"TODO: %s{reference.ReferencingAssemblyFullName} references %s{reference.FullName}, whose simple name is not ASCII and which CoreCLR's case folding may take for CoreLib; that folding is not modelled"
 
         let bound =
             if isCoreLibName simpleName then
-                let coreLib = "System.Private.CoreLib"
-
                 let loaded =
                     assemblies.DefinitionNamesInLoadOrder
                     |> Seq.filter (assemblies.IsDynamic >> not)
@@ -494,7 +502,10 @@ module AssemblyBinding =
                     |> Seq.tryFind (fun candidate -> candidate.Name.Name = coreLib)
 
                 match loaded with
-                | Some loaded -> AssemblyBindResult.Bound (assemblies, loaded)
+                | Some loaded ->
+                    // A caller may have built the load context from images no probe has read.
+                    ImageAdmission.require assemblies.NativeRuntime loaded.DefinitionFullName loaded
+                    AssemblyBindResult.Bound (assemblies, loaded)
                 | None ->
 
                 match

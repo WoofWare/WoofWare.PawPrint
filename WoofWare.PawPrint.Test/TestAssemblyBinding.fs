@@ -1109,9 +1109,42 @@ module TestAssemblyBinding =
         let _, again = bindReference [] reference loaded
         Object.ReferenceEquals (again, coreLib) |> shouldEqual true
 
+    /// An assembly may be registered without a probe, so nothing may have asked whether CoreCLR would
+    /// load its image.
     [<Test>]
-    let ``a reference to CoreLib's satellite is refused`` () : unit =
-        let reference = reference "System.Private.CoreLib.resources" noFlags ""
+    let ``a reference to CoreLib does not bind a loaded reference assembly`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let image =
+            Roslyn.compileAssembly
+                "System.Private.CoreLib"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                []
+                [
+                    "[assembly: System.Runtime.CompilerServices.ReferenceAssembly] public class C { }"
+                ]
+
+        use stream = new MemoryStream (image)
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies HostImage.nativeRuntime [ AssemblyApi.read loggerFactory None stream ]
+
+        let e =
+            Assert.Throws<Exception> (fun () ->
+                bindReference [] (reference "System.Private.CoreLib.dll" noFlags "") loaded
+                |> ignore<LoadedAssemblies * DumpedAssembly>
+            )
+
+        e.Message |> shouldContainText "is a reference assembly"
+
+    /// CoreCLR on .NET 11 takes the name with a dotless i for CoreLib's.
+    [<TestCase("System.Private.CoreLib.resources", "CoreLib's own satellite")>]
+    [<TestCase("System.Pr\u0131vate.CoreLib.dll", "may take for CoreLib")>]
+    let ``a reference to what may be CoreLib or its satellite is refused``
+        (simpleName : string, reason : string)
+        : unit
+        =
+        let reference = reference simpleName noFlags ""
 
         let e =
             Assert.Throws<Exception> (fun () ->
@@ -1119,7 +1152,7 @@ module TestAssemblyBinding =
                 |> ignore<LoadedAssemblies * DumpedAssembly>
             )
 
-        e.Message |> shouldContainText "CoreLib's own satellite"
+        e.Message |> shouldContainText reason
 
     /// Two references may have one display name and yet not bind alike: it leaves out the architecture
     /// (here x86) and reserved content types, and normalises some cultures to the neutral one. What one
