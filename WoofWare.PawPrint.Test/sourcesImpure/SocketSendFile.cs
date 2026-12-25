@@ -34,6 +34,10 @@ unsafe class Program
     // are so large that a connection nobody reads took the whole of `large`.
     const int Incomparable = 77;
 
+    // Whether the kernel is Darwin's, which the harness says by the presence of a
+    // file. `OperatingSystem.IsMacOS` answers for the CoreLib the guest runs on.
+    static readonly bool Darwin = File.Exists("darwin");
+
     // The length of `large`, which is more than a connection nobody reads takes.
     // Its harness puts a byte in each `Stride` that says where in the file it is,
     // and zeros between.
@@ -174,7 +178,7 @@ unsafe class Program
                     break;
                 }
 
-                if (answer != (OperatingSystem.IsMacOS() ? PalEAGAIN : PalSuccess)) return 22;
+                if (answer != (Darwin ? PalEAGAIN : PalSuccess)) return 22;
                 position += sent;
             }
 

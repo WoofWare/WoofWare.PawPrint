@@ -41,6 +41,10 @@ unsafe class Program
     // are so large that a connection nobody reads took the whole of `large`.
     const int Incomparable = 77;
 
+    // Whether the kernel is Darwin's, which the harness says by the presence of a
+    // file. `OperatingSystem.IsMacOS` answers for the CoreLib the guest runs on.
+    static readonly bool Darwin = File.Exists("darwin");
+
     // The length of `large`, which is more than a connection nobody reads takes.
     // Its harness puts a byte in each `Stride` that says where in the file it is,
     // and zeros between.
@@ -117,7 +121,7 @@ unsafe class Program
     {
         using SafeFileHandle file = File.OpenHandle("large");
         Large = (int)RandomAccess.GetLength(file);
-        Bytes = new byte[OperatingSystem.IsMacOS() ? 2 * Large : 200_000];
+        Bytes = new byte[Darwin ? 2 * Large : 200_000];
 
         using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
@@ -153,7 +157,7 @@ unsafe class Program
         if (error != 0) return 4;
         if (sent <= 0 || sent >= Large) return 5;
         if (!IsStart(0, Math.Min(sent, Received))) return 6;
-        if (!OperatingSystem.IsMacOS()) return Received == Math.Min(sent, Bytes.Length) ? 0 : 9;
+        if (!Darwin) return Received == Math.Min(sent, Bytes.Length) ? 0 : 9;
         if (Received == sent) return 10;
         if (Received != 2 * sent) return 7;
         return IsStart(sent, sent) ? 100 : 8;

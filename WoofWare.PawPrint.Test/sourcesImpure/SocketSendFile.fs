@@ -10,7 +10,7 @@ open WoofWare.PosixKernel
 module SocketSendFile =
 
     /// The files the guests send: `small`, of ten digits, and `large`, zero but for a byte in each 65521
-    /// that says where it is.
+    /// that says where it is; and on Darwin an empty `darwin`, which tells them so.
     let private files (flavour : SimulatedUnixFlavour) : Map<DirectoryEntryName, SeedEntry> =
         let name (s : string) : DirectoryEntryName =
             DirectoryEntryName.parseOrFail "test seed" s
@@ -29,8 +29,12 @@ module SocketSendFile =
 
         Map.ofList
             [
-                name "small", SeedEntry.file (ImmutableArray.CreateRange "0123456789"B)
-                name "large", SeedEntry.file (ImmutableArray.Create<byte> large)
+                match flavour with
+                | SimulatedUnixFlavour.Linux -> ()
+                | SimulatedUnixFlavour.Darwin -> yield name "darwin", SeedEntry.file ImmutableArray.Empty
+
+                yield name "small", SeedEntry.file (ImmutableArray.CreateRange "0123456789"B)
+                yield name "large", SeedEntry.file (ImmutableArray.Create<byte> large)
             ]
 
     /// `SocketSendFile.cs` under `platform`.
