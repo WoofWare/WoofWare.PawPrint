@@ -133,6 +133,7 @@ class Program
                 | Some (ParkedSyscall.PipeWrite _)
                 | Some (ParkedSyscall.ConnectionRead _)
                 | Some (ParkedSyscall.ConnectionWrite _)
+                | Some (ParkedSyscall.SendFile _)
                 | Some (ParkedSyscall.Futex _)
                 | None -> None
         )

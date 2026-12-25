@@ -354,7 +354,9 @@ module SignalDispatch =
     /// errno) or restarting it: either way the shim function that made it calls
     /// it again once the leader runs (see `NativeSystemNative`), except a
     /// `sigsuspend`, `pause` or futex wait, which answers as the return ended it
-    /// (`NativeLocals.ReturnedToUser`, which this records in its frame). A
+    /// (`NativeLocals.ReturnedToUser`, which this records in its frame), and a
+    /// Darwin `sendfile`, whose loop goes on from there as the return ended it
+    /// (`NativeLocals.SendFileLoop`). A
     /// leader in one of PawPrint's own waits (a monitor, `Sleep`, a wait
     /// handle) is asked: CoreCLR's PAL carries those waits on across a signal
     /// handler.
@@ -411,7 +413,8 @@ module SignalDispatch =
 
         // How the call the leader returns from ended, where a signal interrupted
         // it: errno holds EINTR once it fails with it, and a `sigsuspend`,
-        // `pause` or futex wait waiting to answer is told.
+        // `pause` or futex wait waiting to answer is told, as is the loop of a
+        // Darwin `sendfile`.
         let interruptedCallEnded (interrupted : InterruptedCall option) (state : IlMachineState) : IlMachineState =
             match interrupted with
             | None -> state
@@ -436,6 +439,23 @@ module SignalDispatch =
                     leader
                     thread.ActiveMethodState
                     (MethodState.withNativeLocals (Some (NativeLocals.ReturnedToUser ended)))
+            | Some (NativeLocals.SendFileLoop ({
+                                                   Interrupted = Some interrupted
+                                               } as loop)) ->
+                let loop =
+                    { loop with
+                        Interrupted =
+                            Some
+                                { interrupted with
+                                    Ended = Some ended
+                                }
+                    }
+
+                state
+                |> IlMachineState.mapFrame
+                    leader
+                    thread.ActiveMethodState
+                    (MethodState.withNativeLocals (Some (NativeLocals.SendFileLoop loop)))
             | _ -> state
 
         // Run `frames`, innermost first, each followed by its `sigreturn` and a

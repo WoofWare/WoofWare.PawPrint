@@ -350,6 +350,17 @@ module DebuggerServer =
 
                 writer.WriteNumber ("count", parked.Count)
                 writer.WriteNumber ("written", parked.Written)
+            | Some (ParkedSyscall.SendFile parked) ->
+                writer.WriteString ("kind", "blockedInSendFile")
+
+                match parked.Output with
+                | SleepTarget.Waiting (OpenFileDescriptionId outputDescription, fd) ->
+                    writer.WriteNumber ("description", outputDescription)
+                    writer.WriteNumber ("fd", fd)
+                | SleepTarget.EndedByClose (SocketId socket) -> writer.WriteNumber ("endedByCloseOnSocket", socket)
+
+                writer.WriteNumber ("count", parked.ToSend)
+                writer.WriteNumber ("written", parked.Sent)
             | Some ParkedSyscall.SigSuspend -> writer.WriteString ("kind", "blockedInSigsuspend")
             | Some (ParkedSyscall.Sleep parked) ->
                 writer.WriteString ("kind", "blockedInSleep")
