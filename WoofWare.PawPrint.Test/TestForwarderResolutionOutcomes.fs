@@ -333,5 +333,5 @@ public class Stranger
             message |> shouldContainText "does not arrive"
             message |> shouldContainText "is not declared in"
         else
-            message |> shouldContainText "Could not find a readable DLL"
+            message |> shouldContainText "Could not bind the reference"
             message |> shouldContainText libName
