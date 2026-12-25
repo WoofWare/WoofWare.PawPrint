@@ -156,22 +156,19 @@ public static class Program
 
     /// Lay out `entry` with `files` (compiled images, by assembly name) and `deps`, run it on the
     /// real runtime and under PawPrint, and fail unless both exit with `expected`.
-    let private runWithDepsJson
-        (entry : string)
-        (entrySource : string)
+    let private runSpecWithDepsJson
+        (entrySpec : CrossAssemblySpec)
         (files : CrossAssemblySpec list)
         (deps : string)
         (expected : int)
         : unit
         =
+        let entry = entrySpec.Name
         let directory = Path.Combine (Path.GetTempPath (), Path.GetRandomFileName ())
         Directory.CreateDirectory directory |> ignore<DirectoryInfo>
 
         try
-            let compiled =
-                CrossAssemblyHarness.compileAssemblies (
-                    files @ [ CrossAssemblySpec.entryPoint entry [] [ entrySource ] ]
-                )
+            let compiled = CrossAssemblyHarness.compileAssemblies (files @ [ entrySpec ])
 
             CrossAssemblyHarness.writeAssemblies directory compiled
             File.WriteAllText (Path.Combine (directory, entry + ".deps.json"), deps)
@@ -200,6 +197,17 @@ public static class Program
             with
             | :? IOException
             | :? UnauthorizedAccessException -> ()
+
+    /// `runSpecWithDepsJson` for an entry assembly that references none of `files`.
+    let private runWithDepsJson
+        (entry : string)
+        (entrySource : string)
+        (files : CrossAssemblySpec list)
+        (deps : string)
+        (expected : int)
+        : unit
+        =
+        runSpecWithDepsJson (CrossAssemblySpec.entryPoint entry [] [ entrySource ]) files deps expected
 
     /// The `deps.json` lists `System.Web.HttpUtility` above the framework's version, so its entry
     /// stays in the TPA, and its file is missing. The host does not fall back to the framework's
@@ -273,6 +281,49 @@ namespace System.Web
             [ CrossAssemblySpec.library sibling [] [ "public static class Sibling { }" ] ]
             (depsJson entry [])
             2
+
+    /// The `deps.json` does not list the entry assembly, so the TPA does not name it, and a library
+    /// was compiled against an older build of it. The library's reference binds the entry assembly
+    /// that is loaded.
+    [<Test>]
+    let ``A library's reference to an older build of an unlisted entry assembly binds the loaded one`` () : unit =
+        let entry = "BindingWitness.UnlistedEntry"
+        let library = "BindingWitness.UnlistedEntry.Library"
+
+        let shared (version : string) (answer : int) : string =
+            $"[assembly: System.Reflection.AssemblyVersion(\"%s{version}\")] public static class Shared {{ public static int Answer() => %d{answer}; }}"
+
+        let deps =
+            let deps =
+                JsonNode.Parse (depsJson entry [ library, "1.0.0", library + ".dll", "0.0.0.0" ])
+
+            let removeEntry (from : JsonNode) : unit =
+                if not (from.AsObject().Remove ($"%s{entry}/1.0.0")) then
+                    failwith $"the deps.json does not list %s{entry}"
+
+            removeEntry deps.["targets"].[deps.["runtimeTarget"].["name"].GetValue<string> ()]
+            removeEntry deps.["libraries"]
+            deps.ToJsonString ()
+
+        runSpecWithDepsJson
+            (CrossAssemblySpec.entryPoint
+                entry
+                [ library ]
+                [
+                    shared "2.0.0.0" 43
+                    "public static class Program { public static int Main() => Library.Run(); }"
+                ])
+            [
+                CrossAssemblySpec.library entry [] [ shared "1.0.0.0" 42 ]
+                CrossAssemblySpec.library
+                    library
+                    [ entry ]
+                    [
+                        "public static class Library { public static int Run() => Shared.Answer(); }"
+                    ]
+            ]
+            deps
+            43
 
     /// What a process wrote, and how it exited.
     type private ProcessRun =

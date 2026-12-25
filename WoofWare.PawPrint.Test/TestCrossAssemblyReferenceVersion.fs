@@ -80,11 +80,16 @@ public static class Program
             [ build present 7 ]
             (compiledAgainst asked 32)
 
+    /// CoreCLR folds the case of names by rules of its own, so the trusted platform assemblies hold only
+    /// names in ASCII (`TpaRefusal.NonAsciiFileName`).
     [<Test>]
-    let ``A reference binds an assembly whose name is not ASCII`` () : unit =
+    let ``An application with an assembly whose name is not ASCII is refused`` () : unit =
         let library = "ReferenceVersion.Bibliothèque"
 
-        CrossAssemblyHarness.runTest
+        CrossAssemblyHarness.runTestExpectingRefusal
+            [ "NonAsciiFileName" ]
+            []
+            []
             {
                 Assemblies =
                     [
