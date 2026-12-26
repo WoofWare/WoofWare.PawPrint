@@ -48,7 +48,8 @@ type RsaKeyFault =
 /// The parts of a DER encoding that both kinds of key have.
 module internal RsaKeyDer =
     /// The `AlgorithmIdentifier` for `rsaEncryption`, 1.2.840.113549.1.1.1, whose parameters are NULL.
-    let algorithm : byte[] = Convert.FromHexString "300D06092A864886F70D0101010500"
+    let algorithm : ImmutableArray<byte> =
+        ImmutableArray.CreateRange (Convert.FromHexString "300D06092A864886F70D0101010500")
 
     /// The INTEGERs that make up the whole of the SEQUENCE that `bytes` starts with.
     let tryReadIntegers (bytes : ReadOnlyMemory<byte>) : BigInteger list option =
@@ -115,7 +116,6 @@ module RsaPublicKey =
                 RsaKeyDer.algorithm
                 Der.bitString (Der.sequence [ Der.integer key.Modulus ; Der.integer key.PublicExponent ])
             ]
-        |> ImmutableArray.CreateRange
 
     /// The key that `toSubjectPublicKeyInfo` writes as `bytes`. `None` if there is none, although other
     /// readers may accept other encodings. The key has not been through `check`.
@@ -238,7 +238,6 @@ module RsaPrivateKey =
                 |> Der.sequence
                 |> Der.value Der.OctetStringTag
             ]
-        |> ImmutableArray.CreateRange
 
     /// The key that `toPkcs8` writes as `bytes`. `None` if there is none, although other readers may accept other
     /// encodings. The key has not been through `check`.

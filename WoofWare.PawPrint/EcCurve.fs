@@ -12,7 +12,7 @@ type EcCurve =
 
 /// A point of an `EcCurve`.
 [<RequireQualifiedAccess>]
-type EcPoint =
+type internal EcPoint =
     /// The point at infinity, which is the group's zero.
     | Infinity
     /// Both coordinates are from 0 up to the curve's prime.
@@ -92,7 +92,7 @@ module EcCurve =
     /// The number of points, which is prime.
     let order (curve : EcCurve) : BigInteger = (constantsOf curve).Order
 
-    let generator (curve : EcCurve) : EcPoint = (constantsOf curve).Generator
+    let internal generator (curve : EcCurve) : EcPoint = (constantsOf curve).Generator
 
     /// How many bits a coordinate has.
     let bits (curve : EcCurve) : int =
@@ -107,7 +107,7 @@ module EcCurve =
 
     /// Whether `point` satisfies the curve's equation, or is the point at infinity. Its coordinates can be any
     /// numbers.
-    let contains (curve : EcCurve) (point : EcPoint) : bool =
+    let internal contains (curve : EcCurve) (point : EcPoint) : bool =
         match point with
         | EcPoint.Infinity -> true
         | EcPoint.Affine (x, y) ->
@@ -202,12 +202,12 @@ module EcCurve =
         }
 
     /// The sum of two points of `curve`.
-    let add (curve : EcCurve) (a : EcPoint) (b : EcPoint) : EcPoint =
+    let internal add (curve : EcCurve) (a : EcPoint) (b : EcPoint) : EcPoint =
         let p = prime curve
         addJacobian p (ofPoint a) (ofPoint b) |> toPoint p
 
     /// `point`, which must be of `curve`, added to itself `scalar` times. `scalar` must not be negative.
-    let multiply (curve : EcCurve) (scalar : BigInteger) (point : EcPoint) : EcPoint =
+    let internal multiply (curve : EcCurve) (scalar : BigInteger) (point : EcPoint) : EcPoint =
         if scalar.Sign < 0 then
             failwith $"EcCurve.multiply: the scalar %O{scalar} is negative."
 

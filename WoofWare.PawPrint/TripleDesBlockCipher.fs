@@ -5,7 +5,7 @@ open System.Buffers.Binary
 open System.Collections.Immutable
 
 /// A triple DES key, expanded into the subkeys the cipher uses.
-type TripleDesKey =
+type internal TripleDesKey =
     private
         {
             /// `KS` for each of the three keys in turn: 16 subkeys of 48 bits.
@@ -14,7 +14,7 @@ type TripleDesKey =
 
 /// Triple DES, the standard's TDEA, on one 8-byte block (FIPS 46-3).
 [<RequireQualifiedAccess>]
-module TripleDesBlockCipher =
+module internal TripleDesBlockCipher =
     /// Bytes in a block.
     [<Literal>]
     let BlockSize = 8

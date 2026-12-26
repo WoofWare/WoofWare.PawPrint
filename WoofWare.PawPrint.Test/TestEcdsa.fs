@@ -26,6 +26,15 @@ module TestEcdsa =
         | EcCurve.P384 -> ECCurve.NamedCurves.nistP384
         | EcCurve.P521 -> ECCurve.NamedCurves.nistP521
 
+    /// `Der`, over arrays.
+    let private derValue (tag : byte) (contents : byte[]) : byte[] =
+        Seq.toArray (Der.value tag (ImmutableArray.CreateRange contents))
+
+    let private derInteger (i : BigInteger) : byte[] = Seq.toArray (Der.integer i)
+
+    let private derSequence (values : byte[] list) : byte[] =
+        derValue Der.SequenceTag (Array.concat values)
+
     let private toInteger (bytes : byte[]) : BigInteger =
         BigInteger (ReadOnlySpan<byte> bytes, isUnsigned = true, isBigEndian = true)
 
@@ -169,10 +178,10 @@ module TestEcdsa =
         let good = sign key (BigInteger 12345) hash
 
         let der (r : BigInteger) (s : BigInteger) : byte[] =
-            Der.sequence [ Der.integer r ; Der.integer s ]
+            derSequence [ derInteger r ; derInteger s ]
 
         let r, s = good.R, good.S
-        let r', s' = Der.integer r, Der.integer s
+        let r', s' = derInteger r, derInteger s
         let body = Array.append r' s'
         let whole = der r s
 
@@ -210,13 +219,13 @@ module TestEcdsa =
                 "no definite length", Array.concat [ [| 0x30uy ; 0x80uy |] ; body ; [| 0uy ; 0uy |] ]
                 "a long length", longLength
                 "a long length of an integer",
-                Der.value Der.SequenceTag (Array.concat [ [| 2uy ; 0x81uy |] ; Array.skip 1 r' ; s' ])
+                derValue Der.SequenceTag (Array.concat [ [| 2uy ; 0x81uy |] ; Array.skip 1 r' ; s' ])
                 "a zero before r",
-                Der.value
+                derValue
                     Der.SequenceTag
                     (Array.concat [ [| 2uy ; byte (r'.Length - 1) ; 0uy |] ; Array.skip 2 r' ; s' ])
-                "three integers", Der.sequence [ r' ; s' ; Der.integer BigInteger.One ]
-                "one integer", Der.sequence [ r' ]
+                "three integers", derSequence [ r' ; s' ; derInteger BigInteger.One ]
+                "one integer", derSequence [ r' ]
                 "a set", Array.append [| 0x31uy |] (Array.skip 1 whole)
             ] do
             if verifyDer key hash signature then
