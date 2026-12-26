@@ -119,7 +119,7 @@ module TestRandomSource =
         let message = ImmutableArray.CreateRange (Array.create 113 9uy)
         // 128 bytes, less the message's and three.
         let script (draws : byte[] list) : ImmutableArray<byte> option * byte[] list =
-            RsaEncryption.encrypt RsaEncryptionScheme.Pkcs1 message key.Public scripted draws
+            RsaEncryption.encryptPkcs1 message key.Public scripted draws
 
         let expected (random : byte[]) : ImmutableArray<byte> option =
             RsaEncryption.encryptWith RsaEncryptionScheme.Pkcs1 (ImmutableArray.CreateRange random) message key.Public
@@ -146,28 +146,33 @@ module TestRandomSource =
 
         rest |> shouldEqual []
 
+    /// Far more draws than a stack has room for, if each kept a frame.
     [<Test>]
-    let ``OAEP takes zeros, and a message that is too long draws nothing`` () : unit =
+    let ``PKCS#1 can draw any number of times`` () : unit =
         let key = rsa.Force ()
-        let oaep = RsaEncryptionScheme.Oaep DigestAlgorithm.Sha256
-        let zeros = Array.zeroCreate<byte> 32
+        let failures = 1_000_000
 
-        let encrypted, rest =
-            RsaEncryption.encrypt oaep (ImmutableArray.Create 1uy) key.Public scripted [ zeros ]
+        let source : RandomSource<int> =
+            fun length count ->
+                let value = if count < failures then 0uy else 5uy
+                ImmutableArray.CreateRange (Array.create length value), count + 1
 
-        rest |> shouldEqual []
+        let encrypted, count =
+            RsaEncryption.encryptPkcs1 (ImmutableArray.Create 1uy) key.Public source 0
 
-        match RsaEncryption.decrypt oaep encrypted.Value key with
-        | Ok message -> Seq.toArray message |> shouldEqual [| 1uy |]
-        | Error failure -> failwith $"Not decrypted: %O{failure}"
+        encrypted.IsSome |> shouldEqual true
+        count |> shouldEqual (failures + 1)
 
-        for scheme in [ oaep ; RsaEncryptionScheme.Pkcs1 ] do
-            let tooLong =
-                Array.zeroCreate<byte> (RsaEncryption.maxMessageLength scheme key.Public + 1)
-                |> ImmutableArray.CreateRange
+    [<Test>]
+    let ``a message that is too long draws nothing`` () : unit =
+        let key = rsa.Force ()
 
-            RsaEncryption.encrypt scheme tooLong key.Public scripted []
-            |> shouldEqual (None, [])
+        let tooLong =
+            Array.zeroCreate<byte> (RsaEncryption.maxMessageLength RsaEncryptionScheme.Pkcs1 key.Public + 1)
+            |> ImmutableArray.CreateRange
+
+        RsaEncryption.encryptPkcs1 tooLong key.Public scripted []
+        |> shouldEqual (None, [])
 
     /// The keys are those of the search that `TestRsaKeyGeneration` tests, over the same draws.
     [<Test>]

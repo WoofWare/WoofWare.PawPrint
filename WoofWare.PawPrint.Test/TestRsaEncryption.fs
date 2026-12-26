@@ -336,3 +336,28 @@ module TestRsaEncryption =
 
             decrypt scheme composite [| 7uy |]
             |> shouldEqual (Error RsaDecryptionFailure.PrimesNotOddPrimes)
+
+    [<Test>]
+    let ``OAEP takes any seed as long as the digest`` () : unit =
+        let message = ofBytes [| 1uy ; 2uy |]
+        let algorithm = DigestAlgorithm.Sha256
+
+        for seed in [ Array.zeroCreate<byte> 32 ; Array.init 32 byte ] do
+            let encrypted =
+                RsaEncryption.encryptOaep algorithm (ofBytes seed) message key.Public
+                |> Option.get
+
+            decrypt sha256 key (Seq.toArray encrypted) |> shouldEqual (Ok [| 1uy ; 2uy |])
+
+        for length in [ 0 ; 31 ; 33 ] do
+            Assert.Throws<ArgumentException> (fun () ->
+                RsaEncryption.encryptOaep algorithm (ofBytes (Array.create length 1uy)) message key.Public
+                |> ignore<ImmutableArray<byte> option>
+            )
+            |> ignore<ArgumentException>
+
+        let tooLong =
+            ofBytes (Array.zeroCreate<byte> (RsaEncryption.maxMessageLength sha256 key.Public + 1))
+
+        RsaEncryption.encryptOaep algorithm (ofBytes (Array.zeroCreate<byte> 32)) tooLong key.Public
+        |> shouldEqual None

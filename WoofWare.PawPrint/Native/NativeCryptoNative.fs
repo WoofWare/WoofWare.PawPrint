@@ -3057,7 +3057,14 @@ module NativeCryptoNative =
         | None ->
 
         let encrypted, kernel =
-            RsaEncryption.encrypt call.Scheme (call.Source ()) key (openSslRandom operation ctx) state.Kernel
+            match call.Scheme with
+            | RsaEncryptionScheme.Pkcs1 ->
+                RsaEncryption.encryptPkcs1 (call.Source ()) key (openSslRandom operation ctx) state.Kernel
+            | RsaEncryptionScheme.Oaep algorithm ->
+                let seed, kernel =
+                    openSslRandom operation ctx (DigestAlgorithm.digestSize algorithm) state.Kernel
+
+                RsaEncryption.encryptOaep algorithm seed (call.Source ()) key, kernel
 
         let encrypted =
             match encrypted with
