@@ -15,7 +15,7 @@ module Kbkdf =
     /// `length` bytes from `key`, any of whose length and those of `label` and `context` may be 0.
     /// `length` must be from 0 to `LongestOutput`.
     let derive
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         (key : ImmutableArray<byte>)
         (label : ImmutableArray<byte>)
         (context : ImmutableArray<byte>)

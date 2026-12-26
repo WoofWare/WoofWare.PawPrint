@@ -91,29 +91,29 @@ module TestRsaSignature =
         |> Convert.ToHexString
         |> (fun s -> s.ToLowerInvariant ())
 
-    let private hashOf (algorithm : EvpDigestAlgorithm) (bytes : byte[]) : ImmutableArray<byte> =
-        EvpDigestState.fresh algorithm
-        |> EvpDigestState.update (ofBytes bytes)
-        |> EvpDigestState.digest
+    let private hashOf (algorithm : DigestAlgorithm) (bytes : byte[]) : ImmutableArray<byte> =
+        DigestState.fresh algorithm
+        |> DigestState.update (ofBytes bytes)
+        |> DigestState.digest
 
     let private message : byte[] = Encoding.ASCII.GetBytes "message"
 
     /// The SHA-256 of the PKCS#1 signature of "message" by the key of 1024 bits.
     let private recorded : TestCaseData list =
         [
-            EvpDigestAlgorithm.Md5, "1d597481f85216fda987d33c520235fd4365363f8b0a860d81a5aba574ffcb4a"
-            EvpDigestAlgorithm.Sha1, "9bd26f3ee34ceb629cd115bfd72dbb5782cd64579f4aebc9808a3d427967965d"
-            EvpDigestAlgorithm.Sha256, "140f328776cd2ecddc46285e4fd115ed16bd6e9b41c37e842c9f72dbed185071"
-            EvpDigestAlgorithm.Sha384, "1db5ccb2fbd3a48b7b0976de5ddb10b1daadaa64285cfe93b5892b4630bfaa41"
-            EvpDigestAlgorithm.Sha512, "26b3bc57fc125ba31904123dcb2c69be7151d4afd6b0d26f55dea147a4d1793e"
-            EvpDigestAlgorithm.Sha3_256, "69a8053e96ecab9f62e7f6f425d770de60f67f768be21ba91d928c5d7be9cc69"
-            EvpDigestAlgorithm.Sha3_384, "c9c3108dd1f029041acf9307a04e6b133eb7864b0d9e61674dcb093ef7d16080"
-            EvpDigestAlgorithm.Sha3_512, "6e0852d0d4c0c3a0ca910e634c76676e16c9108cc5ccea54ef36c32379bc8331"
+            DigestAlgorithm.Md5, "1d597481f85216fda987d33c520235fd4365363f8b0a860d81a5aba574ffcb4a"
+            DigestAlgorithm.Sha1, "9bd26f3ee34ceb629cd115bfd72dbb5782cd64579f4aebc9808a3d427967965d"
+            DigestAlgorithm.Sha256, "140f328776cd2ecddc46285e4fd115ed16bd6e9b41c37e842c9f72dbed185071"
+            DigestAlgorithm.Sha384, "1db5ccb2fbd3a48b7b0976de5ddb10b1daadaa64285cfe93b5892b4630bfaa41"
+            DigestAlgorithm.Sha512, "26b3bc57fc125ba31904123dcb2c69be7151d4afd6b0d26f55dea147a4d1793e"
+            DigestAlgorithm.Sha3_256, "69a8053e96ecab9f62e7f6f425d770de60f67f768be21ba91d928c5d7be9cc69"
+            DigestAlgorithm.Sha3_384, "c9c3108dd1f029041acf9307a04e6b133eb7864b0d9e61674dcb093ef7d16080"
+            DigestAlgorithm.Sha3_512, "6e0852d0d4c0c3a0ca910e634c76676e16c9108cc5ccea54ef36c32379bc8331"
         ]
         |> List.map (fun (algorithm, signature) -> TestCaseData (algorithm, signature))
 
     [<TestCaseSource(nameof recorded)>]
-    let ``PKCS#1 signatures are the recorded ones`` (algorithm : EvpDigestAlgorithm, expected : string) : unit =
+    let ``PKCS#1 signatures are the recorded ones`` (algorithm : DigestAlgorithm, expected : string) : unit =
         let hash = hashOf algorithm message
         let signature = RsaSignature.signPkcs1 algorithm hash key |> Option.get
         sha256 signature |> shouldEqual expected
@@ -128,26 +128,26 @@ module TestRsaSignature =
     let ``PSS signatures are the recorded ones`` (bits : int) : unit =
         let key = keyOf bits
         RsaKey.bits key |> shouldEqual bits
-        let hash = hashOf EvpDigestAlgorithm.Sha256 message
+        let hash = hashOf DigestAlgorithm.Sha256 message
         let salt = ofBytes (Array.create 32 (byte<char> 's'))
 
         let signature =
-            RsaSignature.signPss EvpDigestAlgorithm.Sha256 hash salt key |> Option.get
+            RsaSignature.signPss DigestAlgorithm.Sha256 hash salt key |> Option.get
 
         let _, _, expected = keys |> List.find (fst >> (=) bits) |> snd
         sha256 signature |> shouldEqual expected
 
-        RsaSignature.verify EvpDigestAlgorithm.Sha256 RsaSignatureScheme.Pss hash signature key
+        RsaSignature.verify DigestAlgorithm.Sha256 RsaSignatureScheme.Pss hash signature key
         |> shouldEqual true
 
     let private config : Config = Config.QuickThrowOnFailure.WithMaxTest 40
 
-    let private hostAlgorithms : (EvpDigestAlgorithm * HashAlgorithmName) list =
+    let private hostAlgorithms : (DigestAlgorithm * HashAlgorithmName) list =
         [
-            EvpDigestAlgorithm.Sha1, HashAlgorithmName.SHA1
-            EvpDigestAlgorithm.Sha256, HashAlgorithmName.SHA256
-            EvpDigestAlgorithm.Sha384, HashAlgorithmName.SHA384
-            EvpDigestAlgorithm.Sha512, HashAlgorithmName.SHA512
+            DigestAlgorithm.Sha1, HashAlgorithmName.SHA1
+            DigestAlgorithm.Sha256, HashAlgorithmName.SHA256
+            DigestAlgorithm.Sha384, HashAlgorithmName.SHA384
+            DigestAlgorithm.Sha512, HashAlgorithmName.SHA512
         ]
 
     /// 2048 bits, so that there is room for PSS with SHA-512.
@@ -156,8 +156,8 @@ module TestRsaSignature =
         use rsa = RSA.Create 2048
         let key = rsa.ExportPkcs8PrivateKey () |> RsaKey.tryOfPkcs8 |> Option.get
 
-        let property ((algorithm : EvpDigestAlgorithm, name : HashAlgorithmName), seed : byte[]) : unit =
-            let size = EvpDigestAlgorithm.digestSize algorithm
+        let property ((algorithm : DigestAlgorithm, name : HashAlgorithmName), seed : byte[]) : unit =
+            let size = DigestAlgorithm.digestSize algorithm
             let hash = hashOf algorithm seed
             let hostHash = Seq.toArray hash
             let salt = hashOf algorithm (Array.append seed [| 1uy |])
@@ -331,9 +331,9 @@ module TestRsaSignature =
         : unit
         =
         RsaSignature.verify
-            EvpDigestAlgorithm.Sha256
+            DigestAlgorithm.Sha256
             scheme
-            (hashOf EvpDigestAlgorithm.Sha256 message)
+            (hashOf DigestAlgorithm.Sha256 message)
             (ofBytes signature)
             key
         |> shouldEqual accepted
@@ -342,7 +342,7 @@ module TestRsaSignature =
     /// leave out and a PKCS#1 one not.
     [<Test>]
     let ``only a PSS signature can leave out a zero that it starts with`` () : unit =
-        let algorithm = EvpDigestAlgorithm.Sha256
+        let algorithm = DigestAlgorithm.Sha256
 
         let startsWithZero (sign : int -> ImmutableArray<byte> * ImmutableArray<byte>) =
             Seq.initInfinite sign |> Seq.find (fun (_, signature) -> signature.[0] = 0uy)
@@ -380,7 +380,7 @@ module TestRsaSignature =
     // Here the first byte is one that the encoding does not reach, and must be zero.
     [<TestCase(1025, 0x01uy)>]
     let ``a bit above a PSS encoding must be zero`` (bits : int, bit : byte) : unit =
-        let algorithm = EvpDigestAlgorithm.Sha256
+        let algorithm = DigestAlgorithm.Sha256
         let key = keyOf bits
         let hash = hashOf algorithm message
 
@@ -428,13 +428,13 @@ module TestRsaSignature =
     let ``a key is too small when OpenSSL says so`` () : unit =
         for scheme, algorithm, tooSmall, enough in
             [
-                RsaSignatureScheme.Pkcs1, EvpDigestAlgorithm.Sha256, 488, 496
-                RsaSignatureScheme.Pkcs1, EvpDigestAlgorithm.Sha384, 512, 768
-                RsaSignatureScheme.Pss, EvpDigestAlgorithm.Sha256, 520, 522
-                RsaSignatureScheme.Pss, EvpDigestAlgorithm.Sha512, 1033, 1040
-                RsaSignatureScheme.Pss, EvpDigestAlgorithm.Sha3_512, 1031, 2048
+                RsaSignatureScheme.Pkcs1, DigestAlgorithm.Sha256, 488, 496
+                RsaSignatureScheme.Pkcs1, DigestAlgorithm.Sha384, 512, 768
+                RsaSignatureScheme.Pss, DigestAlgorithm.Sha256, 520, 522
+                RsaSignatureScheme.Pss, DigestAlgorithm.Sha512, 1033, 1040
+                RsaSignatureScheme.Pss, DigestAlgorithm.Sha3_512, 1031, 2048
             ] do
-            let size = EvpDigestAlgorithm.digestSize algorithm
+            let size = DigestAlgorithm.digestSize algorithm
 
             let failures (bits : int) =
                 RsaSignature.failures algorithm scheme size (publicKey bits f4)
@@ -444,10 +444,10 @@ module TestRsaSignature =
 
             failures enough |> shouldEqual (Set.singleton RsaSigningFailure.NoPrivateKey)
 
-        RsaSignature.failures EvpDigestAlgorithm.Sha256 RsaSignatureScheme.Pss 31 key
+        RsaSignature.failures DigestAlgorithm.Sha256 RsaSignatureScheme.Pss 31 key
         |> shouldEqual (Set.singleton RsaSigningFailure.WrongHashLength)
 
-        RsaSignature.failures EvpDigestAlgorithm.Sha256 RsaSignatureScheme.Pss 32 key
+        RsaSignature.failures DigestAlgorithm.Sha256 RsaSignatureScheme.Pss 32 key
         |> shouldEqual Set.empty
 
     [<Test>]

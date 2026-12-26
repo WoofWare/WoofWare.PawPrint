@@ -14,7 +14,7 @@ type ChaCha20Poly1305State =
     private
         {
             Key : ChaCha20Poly1305Key
-            Direction : EvpCipherDirection
+            Direction : CipherDirection
             Nonce : ImmutableArray<byte>
             /// The halves of Poly1305's one-time key, `r` (already clamped) and `s`.
             Multiplier : BigInteger
@@ -110,7 +110,7 @@ module ChaCha20Poly1305State =
 
     /// A computation that has been fed nothing. `nonce` must be `NonceSize` bytes.
     let create
-        (direction : EvpCipherDirection)
+        (direction : CipherDirection)
         (key : ChaCha20Poly1305Key)
         (nonce : ImmutableArray<byte>)
         : ChaCha20Poly1305State
@@ -143,7 +143,7 @@ module ChaCha20Poly1305State =
 
     let key (state : ChaCha20Poly1305State) : ChaCha20Poly1305Key = state.Key
 
-    let direction (state : ChaCha20Poly1305State) : EvpCipherDirection = state.Direction
+    let direction (state : ChaCha20Poly1305State) : CipherDirection = state.Direction
 
     /// Whether any text has been fed, after which there can be no more associated data.
     let hasText (state : ChaCha20Poly1305State) : bool = state.TextLength > 0UL
@@ -213,8 +213,8 @@ module ChaCha20Poly1305State =
 
             let ciphertext =
                 match state.Direction with
-                | EvpCipherDirection.Encrypt -> output
-                | EvpCipherDirection.Decrypt -> bytes
+                | CipherDirection.Encrypt -> output
+                | CipherDirection.Decrypt -> bytes
 
             let state = if hasText state then state else pad state
 

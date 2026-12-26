@@ -34,7 +34,7 @@ module TestHmacState =
 
     let private ascii (s : string) : byte[] = Text.Encoding.ASCII.GetBytes s
 
-    let private expected (algorithm : EvpDigestAlgorithm) : Expected =
+    let private expected (algorithm : DigestAlgorithm) : Expected =
         // Test cases 2 ("Jefe"), 3 (0xaa and 0xdd) and 6 (a key longer than the block), which RFC
         // 2202 and RFC 4231 state for each algorithm.
         let knownAnswers (keyLength : int) (longKey : int) (jefe : string) (repeated : string) (hashed : string) =
@@ -57,7 +57,7 @@ module TestHmacState =
             ]
 
         match algorithm with
-        | EvpDigestAlgorithm.Md5 ->
+        | DigestAlgorithm.Md5 ->
             {
                 Host = fun key message -> HMACMD5.HashData (key, message)
                 BlockSize = 64
@@ -69,7 +69,7 @@ module TestHmacState =
                         "56be34521d144c88dbb8c733f0e8b3f6"
                         "6b1ab7fe4bd7bf8f0b62e6ce61b9d0cd"
             }
-        | EvpDigestAlgorithm.Sha1 ->
+        | DigestAlgorithm.Sha1 ->
             {
                 Host = fun key message -> HMACSHA1.HashData (key, message)
                 BlockSize = 64
@@ -81,7 +81,7 @@ module TestHmacState =
                         "125d7342b9ac11cd91a39af48aa17b4f63f175d3"
                         "aa4ae5e15272d00e95705637ce8a3b55ed402112"
             }
-        | EvpDigestAlgorithm.Sha256 ->
+        | DigestAlgorithm.Sha256 ->
             {
                 Host = fun key message -> HMACSHA256.HashData (key, message)
                 BlockSize = 64
@@ -93,7 +93,7 @@ module TestHmacState =
                         "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"
                         "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
             }
-        | EvpDigestAlgorithm.Sha384 ->
+        | DigestAlgorithm.Sha384 ->
             {
                 Host = fun key message -> HMACSHA384.HashData (key, message)
                 BlockSize = 128
@@ -105,7 +105,7 @@ module TestHmacState =
                         "88062608d3e6ad8a0aa2ace014c8a86f0aa635d947ac9febe83ef4e55966144b2a5ab39dc13814b94e3ab6e101a34f27"
                         "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952"
             }
-        | EvpDigestAlgorithm.Sha512 ->
+        | DigestAlgorithm.Sha512 ->
             {
                 Host = fun key message -> HMACSHA512.HashData (key, message)
                 BlockSize = 128
@@ -117,38 +117,38 @@ module TestHmacState =
                         "fa73b0089d56a284efb0f0756c890be9b1b5dbdd8ee81a3655f83e33b2279d39bf3e848279a722c806b485a47e67c807b946a337bee8942674278859e13292fb"
                         "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598"
             }
-        | EvpDigestAlgorithm.Sha3_256 ->
+        | DigestAlgorithm.Sha3_256 ->
             {
                 Host = fun key message -> HMACSHA3_256.HashData (key, message)
                 BlockSize = 136
-                // The RFCs predate SHA-3. `TestSha3` has recorded answers.
+                // The RFCs predate SHA-3. `TestSha3Natives` has recorded answers.
                 KnownAnswers = []
             }
-        | EvpDigestAlgorithm.Sha3_384 ->
+        | DigestAlgorithm.Sha3_384 ->
             {
                 Host = fun key message -> HMACSHA3_384.HashData (key, message)
                 BlockSize = 104
-                // The RFCs predate SHA-3. `TestSha3` has recorded answers.
+                // The RFCs predate SHA-3. `TestSha3Natives` has recorded answers.
                 KnownAnswers = []
             }
-        | EvpDigestAlgorithm.Sha3_512 ->
+        | DigestAlgorithm.Sha3_512 ->
             {
                 Host = fun key message -> HMACSHA3_512.HashData (key, message)
                 BlockSize = 72
-                // The RFCs predate SHA-3. `TestSha3` has recorded answers.
+                // The RFCs predate SHA-3. `TestSha3Natives` has recorded answers.
                 KnownAnswers = []
             }
 
     /// Every case of the union, so that a digest cannot be modelled without its HMAC being tested.
-    let private algorithms : EvpDigestAlgorithm list =
-        FSharpType.GetUnionCases typeof<EvpDigestAlgorithm>
-        |> Seq.map (fun case -> FSharpValue.MakeUnion (case, [||]) |> unbox<EvpDigestAlgorithm>)
+    let private algorithms : DigestAlgorithm list =
+        FSharpType.GetUnionCases typeof<DigestAlgorithm>
+        |> Seq.map (fun case -> FSharpValue.MakeUnion (case, [||]) |> unbox<DigestAlgorithm>)
         |> List.ofSeq
 
     let private hex (bytes : byte seq) : string =
         Convert.ToHexString(Seq.toArray bytes).ToLowerInvariant ()
 
-    let private create (algorithm : EvpDigestAlgorithm) (key : byte[]) : HmacState =
+    let private create (algorithm : DigestAlgorithm) (key : byte[]) : HmacState =
         HmacState.create algorithm (ImmutableArray.CreateRange key)
 
     let private feed (bytes : byte[]) (state : HmacState) : HmacState =
@@ -157,7 +157,7 @@ module TestHmacState =
     let private mac (state : HmacState) : string = hex (HmacState.mac state)
 
     [<TestCaseSource(nameof algorithms)>]
-    let ``known answers`` (algorithm : EvpDigestAlgorithm) : unit =
+    let ``known answers`` (algorithm : DigestAlgorithm) : unit =
         let expected = expected algorithm
 
         for case in expected.KnownAnswers do
@@ -191,11 +191,11 @@ module TestHmacState =
 
     let private genMessage : Gen<byte[]> = Gen.choose (0, 400) |> genBytes
 
-    /// The message in two pieces covers `HmacState`'s part in chunking; `TestEvpDigestState` covers
+    /// The message in two pieces covers `HmacState`'s part in chunking; `TestDigestState` covers
     /// the digest's. A state is used three times: for the MAC of the first piece, to continue to the
     /// second, and to start again.
     [<TestCaseSource(nameof algorithms)>]
-    let ``every use of a state agrees with the host`` (algorithm : EvpDigestAlgorithm) : unit =
+    let ``every use of a state agrees with the host`` (algorithm : DigestAlgorithm) : unit =
         HostDigest.require algorithm
         let expected = expected algorithm
 
@@ -239,41 +239,3 @@ module TestHmacState =
                 HmacPath.HashedKey
             ] do
             coverage.Count path |> shouldBeGreaterThan 20
-
-    let private handle : HmacCtxHandle = HmacCtxHandle 7L
-
-    [<Test>]
-    let ``a finalised context refuses everything but a reset`` () : unit =
-        let key = ascii "key"
-        let message = ImmutableArray.CreateRange (ascii "message")
-
-        let _, finalised =
-            HmacContext.Running (create EvpDigestAlgorithm.Sha256 key)
-            |> HmacContext.update "update" handle message
-            |> HmacContext.finalise "final" handle
-
-        let refused (operation : string) (f : unit -> unit) : unit =
-            let exn = Assert.Throws<Exception> (fun () -> f ())
-            exn.Message |> shouldContainText operation
-            exn.Message |> shouldContainText (string<HmacCtxHandle> handle)
-
-        refused
-            "CryptoNative_HmacUpdate"
-            (fun () ->
-                HmacContext.update "CryptoNative_HmacUpdate" handle message finalised
-                |> ignore<HmacContext>
-            )
-
-        refused
-            "CryptoNative_HmacFinal"
-            (fun () ->
-                HmacContext.finalise "CryptoNative_HmacFinal" handle finalised
-                |> ignore<ImmutableArray<byte> * HmacContext>
-            )
-
-        let answer, _ =
-            HmacContext.reset finalised
-            |> HmacContext.update "update" handle message
-            |> HmacContext.finalise "final" handle
-
-        hex answer |> shouldEqual (hex (HMACSHA256.HashData (key, ascii "message")))

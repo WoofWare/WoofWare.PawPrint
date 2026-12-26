@@ -214,7 +214,7 @@ module TestBlockCipherState =
         let property (cover : Path -> unit) (case : Case) : unit =
             let expected = hostEncrypt family mode case.Key case.Iv case.Plaintext
 
-            let create (direction : EvpCipherDirection) : BlockCipherState =
+            let create (direction : CipherDirection) : BlockCipherState =
                 BlockCipherState.create
                     (cipherFor family case.Key)
                     mode
@@ -223,12 +223,12 @@ module TestBlockCipherState =
                     (ImmutableArray.CreateRange case.Iv)
 
             let encrypted, encryptor =
-                feed family mode (create EvpCipherDirection.Encrypt) case.Plaintext case.EncryptChunks
+                feed family mode (create CipherDirection.Encrypt) case.Plaintext case.EncryptChunks
 
             hex encrypted |> shouldEqual (hex expected)
 
             let decrypted, _ =
-                feed family mode (create EvpCipherDirection.Decrypt) expected case.DecryptChunks
+                feed family mode (create CipherDirection.Decrypt) expected case.DecryptChunks
 
             hex decrypted |> shouldEqual (hex case.Plaintext)
 
@@ -283,7 +283,7 @@ module TestBlockCipherState =
                 BlockCipherState.create
                     (cipherFor Family.Aes key)
                     BlockCipherMode.CfbBlock
-                    EvpCipherDirection.Encrypt
+                    CipherDirection.Encrypt
                     (ImmutableArray.CreateRange key)
                     (ImmutableArray.CreateRange iv)
 

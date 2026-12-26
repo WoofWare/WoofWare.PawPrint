@@ -135,7 +135,7 @@ module NativeCryptoNative =
         (operation : string)
         (argName : string)
         (algorithm : EvpMdAlgorithm)
-        : EvpDigestAlgorithm
+        : DigestAlgorithm
         =
         match algorithm with
         | EvpMdAlgorithm.Digest algorithm -> algorithm
@@ -255,7 +255,7 @@ module NativeCryptoNative =
                 algorithmOfEvpMd operation "md" instruction.Arguments.[0]
                 |> fixedLengthAlgorithm operation "md"
 
-            pushInt32 (EvpDigestAlgorithm.digestSize algorithm) ctx state
+            pushInt32 (DigestAlgorithm.digestSize algorithm) ctx state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
     let private evpMdCtxCreate (ctx : NativeCallContext) : NativeHandlerResult =
@@ -498,9 +498,7 @@ module NativeCryptoNative =
             let mdSize = NativeSystemNative.requireStorage operation "mdSize" mdSize
 
             let digest =
-                EvpDigestState.fresh algorithm
-                |> EvpDigestState.update bytes
-                |> EvpDigestState.digest
+                DigestState.fresh algorithm |> DigestState.update bytes |> DigestState.digest
 
             state |> writeDigest ctx operation md mdSize digest |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, byte*, uint*)"
@@ -967,7 +965,7 @@ module NativeCryptoNative =
 
             // `HMAC_Final`, which .NET 10 calls, ignores the room it is told of and writes the whole
             // MAC; `EVP_MAC_final`, which .NET 11 calls on OpenSSL 3 for every digest but MD5, fails.
-            if room < mac.Length && algorithm <> EvpDigestAlgorithm.Md5 then
+            if room < mac.Length && algorithm <> DigestAlgorithm.Md5 then
                 failwith
                     $"%s{operation}: *len is %d{room}, but %O{handle} produces %d{mac.Length} bytes. CoreLib always passes a buffer that holds the whole MAC, so this is a hand-rolled P/Invoke. What a short buffer does depends on the runtime and the OpenSSL version, and PawPrint does not model it."
 
@@ -1134,7 +1132,7 @@ module NativeCryptoNative =
             // overwrites any of the salt.
             let writtenBeforeLastBlock =
                 (Pbkdf2.blockCount algorithm destinationLength - 1)
-                * EvpDigestAlgorithm.digestSize algorithm
+                * DigestAlgorithm.digestSize algorithm
 
             if saltLength > 0 && writtenBeforeLastBlock > 0 then
                 let resolve (pointer : ManagedPointerSource) : StorageLocation.LocationResolution =
@@ -1259,16 +1257,16 @@ module NativeCryptoNative =
         | _ -> NativeCall.refuseDeclaration ctx "void (nint)"
 
     /// The digest whose `HashAlgorithmName` is `name`.
-    let private digestOfName (operation : string) (name : string) : EvpDigestAlgorithm =
+    let private digestOfName (operation : string) (name : string) : DigestAlgorithm =
         match name with
-        | "MD5" -> EvpDigestAlgorithm.Md5
-        | "SHA1" -> EvpDigestAlgorithm.Sha1
-        | "SHA256" -> EvpDigestAlgorithm.Sha256
-        | "SHA384" -> EvpDigestAlgorithm.Sha384
-        | "SHA512" -> EvpDigestAlgorithm.Sha512
-        | "SHA3-256" -> EvpDigestAlgorithm.Sha3_256
-        | "SHA3-384" -> EvpDigestAlgorithm.Sha3_384
-        | "SHA3-512" -> EvpDigestAlgorithm.Sha3_512
+        | "MD5" -> DigestAlgorithm.Md5
+        | "SHA1" -> DigestAlgorithm.Sha1
+        | "SHA256" -> DigestAlgorithm.Sha256
+        | "SHA384" -> DigestAlgorithm.Sha384
+        | "SHA512" -> DigestAlgorithm.Sha512
+        | "SHA3-256" -> DigestAlgorithm.Sha3_256
+        | "SHA3-384" -> DigestAlgorithm.Sha3_384
+        | "SHA3-512" -> DigestAlgorithm.Sha3_512
         | other ->
             failwith
                 $"%s{operation}: algorithm is \"%s{other}\", which is not the name of a digest PawPrint models as HashAlgorithmName spells it. CoreLib passes only those, so this is a hand-rolled P/Invoke. OpenSSL knows more names than that, which PawPrint does not model."
@@ -1391,7 +1389,7 @@ module NativeCryptoNative =
 
             match mode with
             | HkdfMode.ExtractOnly ->
-                if destination.Length = EvpDigestAlgorithm.digestSize algorithm then
+                if destination.Length = DigestAlgorithm.digestSize algorithm then
                     None
                 else
                     Some (failedWith OpenSslError.HkdfWrongOutputLength)
@@ -1736,8 +1734,8 @@ module NativeCryptoNative =
 
             let direction =
                 match NativeCall.int32Argument operation instruction.Arguments.[4] with
-                | 1 -> EvpCipherDirection.Encrypt
-                | 0 -> EvpCipherDirection.Decrypt
+                | 1 -> CipherDirection.Encrypt
+                | 0 -> CipherDirection.Decrypt
                 | other ->
                     failwith
                         $"%s{operation}: enc is %d{other}. CoreLib passes 1 to encrypt or 0 to decrypt, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
@@ -2014,8 +2012,8 @@ module NativeCryptoNative =
 
             let direction =
                 match NativeCall.int32Argument operation instruction.Arguments.[3] with
-                | 1 -> Some EvpCipherDirection.Encrypt
-                | 0 -> Some EvpCipherDirection.Decrypt
+                | 1 -> Some CipherDirection.Encrypt
+                | 0 -> Some CipherDirection.Decrypt
                 | -1 -> None
                 | other ->
                     failwith
@@ -2168,8 +2166,8 @@ module NativeCryptoNative =
             let message, _ = aeadMessage operation handle phase
 
             match AeadMessage.direction message with
-            | EvpCipherDirection.Decrypt -> ()
-            | EvpCipherDirection.Encrypt ->
+            | CipherDirection.Decrypt -> ()
+            | CipherDirection.Encrypt ->
                 failwith
                     $"%s{operation}: %O{handle} is encrypting, and OpenSSL takes a tag only for a decryption to check. This is a hand-rolled P/Invoke."
 
@@ -2315,10 +2313,10 @@ module NativeCryptoNative =
                 let key = AeadMessage.key message
 
                 match AeadMessage.direction message with
-                | EvpCipherDirection.Encrypt ->
+                | CipherDirection.Encrypt ->
                     withAeadPhase operation handle cipher (EvpAeadPhase.Finalised (key, Some tag)) state
                     |> succeeded
-                | EvpCipherDirection.Decrypt ->
+                | CipherDirection.Decrypt ->
                     let expectedTag =
                         match expectedTag with
                         | Some expectedTag -> expectedTag
@@ -2816,7 +2814,7 @@ module NativeCryptoNative =
         {
             Key : RsaKey
             Scheme : RsaSignatureScheme
-            Algorithm : EvpDigestAlgorithm
+            Algorithm : DigestAlgorithm
             HashLength : int
             /// Reads the hash.
             Hash : unit -> ImmutableArray<byte>
@@ -2908,12 +2906,7 @@ module NativeCryptoNative =
             | RsaSignatureScheme.Pss ->
                 // OpenSSL draws the salt from the generator that `CryptoNative_GetRandomBytes` uses.
                 let salt, kernel =
-                    LinuxGetRandom.fill
-                        operation
-                        ctx.Thread
-                        (EvpDigestAlgorithm.digestSize call.Algorithm)
-                        0u
-                        state.Kernel
+                    LinuxGetRandom.fill operation ctx.Thread (DigestAlgorithm.digestSize call.Algorithm) 0u state.Kernel
 
                 RsaSignature.signPss call.Algorithm hash salt call.Key, state.MapKernel (fun _ -> kernel)
 
@@ -2941,7 +2934,7 @@ module NativeCryptoNative =
 
         // The last two are `const uint8_t* signature, int32_t signatureLen`. It answers 1 or 0. That is 0 too
         // for a signature of the wrong length and for a key that OpenSSL cannot use.
-        if call.HashLength <> EvpDigestAlgorithm.digestSize call.Algorithm then
+        if call.HashLength <> DigestAlgorithm.digestSize call.Algorithm then
             // The shim says so, before anything is read.
             pushInt32 0 ctx state
         else
@@ -4527,23 +4520,23 @@ module NativeCryptoNative =
     let private overOpenSsl : (NativeIdentity * KeyedNativeHandler) list =
         [
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha256"),
-            evpMd (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256)
+            evpMd (EvpMdAlgorithm.Digest DigestAlgorithm.Sha256)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpMd5"),
             // On a FIPS-enforcing system too: the shim fetches MD5 with the property query `-fips`,
             // or on OpenSSL 1.x sets `EVP_MD_CTX_FLAG_NON_FIPS_ALLOW` (`pal_evp.c`).
-            evpMd (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Md5)
+            evpMd (EvpMdAlgorithm.Digest DigestAlgorithm.Md5)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha1"),
-            evpMd (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha1)
+            evpMd (EvpMdAlgorithm.Digest DigestAlgorithm.Sha1)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha384"),
-            evpMd (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha384)
+            evpMd (EvpMdAlgorithm.Digest DigestAlgorithm.Sha384)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha512"),
-            evpMd (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha512)
+            evpMd (EvpMdAlgorithm.Digest DigestAlgorithm.Sha512)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha3_256"),
-            evpMd (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha3_256)
+            evpMd (EvpMdAlgorithm.Digest DigestAlgorithm.Sha3_256)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha3_384"),
-            evpMd (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha3_384)
+            evpMd (EvpMdAlgorithm.Digest DigestAlgorithm.Sha3_384)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha3_512"),
-            evpMd (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha3_512)
+            evpMd (EvpMdAlgorithm.Digest DigestAlgorithm.Sha3_512)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpShake128"),
             evpMd (EvpMdAlgorithm.Xof EvpXofAlgorithm.Shake128)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpShake256"),

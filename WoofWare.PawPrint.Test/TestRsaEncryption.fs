@@ -51,19 +51,19 @@ module TestRsaEncryption =
     let private recorded : TestCaseData list =
         [
             RsaEncryptionScheme.Pkcs1, 1, "5c236156ed0a1c1a54cdff333113ec916b4dfcdc6bce38029c5552cad9e22429"
-            RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha1,
+            RsaEncryptionScheme.Oaep DigestAlgorithm.Sha1,
             86,
             "59b713484b13074060679fad58492290e53e21c29a8c698470c0514528877071"
-            RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha256,
+            RsaEncryptionScheme.Oaep DigestAlgorithm.Sha256,
             62,
             "5b9d397b204bec1b336d041a951b9fbdcabf833796be5ff622867778d580628d"
-            RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha384,
+            RsaEncryptionScheme.Oaep DigestAlgorithm.Sha384,
             30,
             "e2feb7b23f2f9dbe5cacf47c777f2a855b158590f5616869bff5105a573c1930"
-            RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Md5,
+            RsaEncryptionScheme.Oaep DigestAlgorithm.Md5,
             94,
             "c93dfd8fe415469df9a569cf0232f23f3e4fd00cb670354b8001a4a516c2f43b"
-            RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha3_256,
+            RsaEncryptionScheme.Oaep DigestAlgorithm.Sha3_256,
             62,
             "32c1a108dff38dfb20a90f41b8b0c2441a0d24cdca0d2684cbe7139e6fe21f19"
         ]
@@ -101,10 +101,10 @@ module TestRsaEncryption =
     let private schemes : (RsaEncryptionScheme * RSAEncryptionPadding) list =
         [
             RsaEncryptionScheme.Pkcs1, RSAEncryptionPadding.Pkcs1
-            RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha1, RSAEncryptionPadding.OaepSHA1
-            RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha256, RSAEncryptionPadding.OaepSHA256
-            RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha384, RSAEncryptionPadding.OaepSHA384
-            RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha512, RSAEncryptionPadding.OaepSHA512
+            RsaEncryptionScheme.Oaep DigestAlgorithm.Sha1, RSAEncryptionPadding.OaepSHA1
+            RsaEncryptionScheme.Oaep DigestAlgorithm.Sha256, RSAEncryptionPadding.OaepSHA256
+            RsaEncryptionScheme.Oaep DigestAlgorithm.Sha384, RSAEncryptionPadding.OaepSHA384
+            RsaEncryptionScheme.Oaep DigestAlgorithm.Sha512, RSAEncryptionPadding.OaepSHA512
         ]
 
     let private genBytes (least : int) (length : int) : Gen<byte[]> =
@@ -142,7 +142,7 @@ module TestRsaEncryption =
         Check.One (Config.QuickThrowOnFailure.WithMaxTest 60, Prop.forAll (Arb.fromGen gen) property)
 
     let private sha256 : RsaEncryptionScheme =
-        RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha256
+        RsaEncryptionScheme.Oaep DigestAlgorithm.Sha256
 
     /// EME-OAEP in 128 bytes, by the host's SHA-256: `first`, and then `rest` behind the digest of `label`.
     let private oaep (first : byte) (label : byte[]) (rest : byte[]) : byte[] =
@@ -213,12 +213,12 @@ module TestRsaEncryption =
             Some (Array.concat [ fill 8 0uy ; [| 1uy |] ; message ])
             "nothing after the padding", sha256, oaep 0uy [||] (fill 63 0uy), None
             "another digest",
-            RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha1,
+            RsaEncryptionScheme.Oaep DigestAlgorithm.Sha1,
             oaep 0uy [||] (Array.concat [ fill 59 0uy ; [| 1uy |] ; message ]),
             None
             "zero", sha256, fill 128 0uy, None
             "a digest that the modulus has no room for",
-            RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha512,
+            RsaEncryptionScheme.Oaep DigestAlgorithm.Sha512,
             fill 128 1uy,
             None
         ]
@@ -254,7 +254,7 @@ module TestRsaEncryption =
             Some (RsaEncryptionFailure.MessageTooLong RsaEncryptionPadding.Oaep)
 
         let badExponent = Some RsaEncryptionFailure.BadPublicExponent
-        let sha1 = RsaEncryptionScheme.Oaep EvpDigestAlgorithm.Sha1
+        let sha1 = RsaEncryptionScheme.Oaep DigestAlgorithm.Sha1
 
         let even =
             { key with

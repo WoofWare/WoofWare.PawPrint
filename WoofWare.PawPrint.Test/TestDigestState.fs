@@ -14,7 +14,7 @@ open WoofWare.PawPrint
 /// oracle throughout: an implementation is never compared with itself.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
-module TestEvpDigestState =
+module TestDigestState =
 
     /// What a test needs to know of an algorithm, stated independently of the implementation.
     type private Expected =
@@ -29,9 +29,9 @@ module TestEvpDigestState =
             KnownAnswers : (string * string) list
         }
 
-    let private expected (algorithm : EvpDigestAlgorithm) : Expected =
+    let private expected (algorithm : DigestAlgorithm) : Expected =
         match algorithm with
-        | EvpDigestAlgorithm.Md5 ->
+        | DigestAlgorithm.Md5 ->
             {
                 Host = MD5.HashData
                 DigestSize = 16
@@ -51,7 +51,7 @@ module TestEvpDigestState =
                         "57edf4a22be3c955ac49da2e2107b67a"
                     ]
             }
-        | EvpDigestAlgorithm.Sha1 ->
+        | DigestAlgorithm.Sha1 ->
             {
                 Host = SHA1.HashData
                 DigestSize = 20
@@ -66,7 +66,7 @@ module TestEvpDigestState =
                         "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
                     ]
             }
-        | EvpDigestAlgorithm.Sha256 ->
+        | DigestAlgorithm.Sha256 ->
             {
                 Host = SHA256.HashData
                 DigestSize = 32
@@ -81,7 +81,7 @@ module TestEvpDigestState =
                         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
                     ]
             }
-        | EvpDigestAlgorithm.Sha384 ->
+        | DigestAlgorithm.Sha384 ->
             {
                 Host = SHA384.HashData
                 DigestSize = 48
@@ -98,7 +98,7 @@ module TestEvpDigestState =
                         "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039"
                     ]
             }
-        | EvpDigestAlgorithm.Sha512 ->
+        | DigestAlgorithm.Sha512 ->
             {
                 Host = SHA512.HashData
                 DigestSize = 64
@@ -115,7 +115,7 @@ module TestEvpDigestState =
                         "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"
                     ]
             }
-        | EvpDigestAlgorithm.Sha3_256 ->
+        | DigestAlgorithm.Sha3_256 ->
             {
                 Host = SHA3_256.HashData
                 DigestSize = 32
@@ -128,7 +128,7 @@ module TestEvpDigestState =
                         "abc", "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
                     ]
             }
-        | EvpDigestAlgorithm.Sha3_384 ->
+        | DigestAlgorithm.Sha3_384 ->
             {
                 Host = SHA3_384.HashData
                 DigestSize = 48
@@ -143,7 +143,7 @@ module TestEvpDigestState =
                         "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25"
                     ]
             }
-        | EvpDigestAlgorithm.Sha3_512 ->
+        | DigestAlgorithm.Sha3_512 ->
             {
                 Host = SHA3_512.HashData
                 DigestSize = 64
@@ -160,26 +160,25 @@ module TestEvpDigestState =
             }
 
     /// Every case of the union, so that an algorithm cannot be modelled without being tested.
-    let private algorithms : EvpDigestAlgorithm list =
-        FSharpType.GetUnionCases typeof<EvpDigestAlgorithm>
-        |> Seq.map (fun case -> FSharpValue.MakeUnion (case, [||]) |> unbox<EvpDigestAlgorithm>)
+    let private algorithms : DigestAlgorithm list =
+        FSharpType.GetUnionCases typeof<DigestAlgorithm>
+        |> Seq.map (fun case -> FSharpValue.MakeUnion (case, [||]) |> unbox<DigestAlgorithm>)
         |> List.ofSeq
 
     let private hex (bytes : byte seq) : string =
         Convert.ToHexString(Seq.toArray bytes).ToLowerInvariant ()
 
-    let private oracle (algorithm : EvpDigestAlgorithm) (bytes : byte[]) : string =
-        hex ((expected algorithm).Host bytes)
+    let private oracle (algorithm : DigestAlgorithm) (bytes : byte[]) : string = hex ((expected algorithm).Host bytes)
 
-    let private digest (state : EvpDigestState) : string = hex (EvpDigestState.digest state)
+    let private digest (state : DigestState) : string = hex (DigestState.digest state)
 
     [<TestCaseSource(nameof algorithms)>]
-    let ``known answers`` (algorithm : EvpDigestAlgorithm) : unit =
+    let ``known answers`` (algorithm : DigestAlgorithm) : unit =
         for message, answer in (expected algorithm).KnownAnswers do
             let bytes = Text.Encoding.ASCII.GetBytes message
 
-            EvpDigestState.fresh algorithm
-            |> EvpDigestState.update (ImmutableArray.CreateRange bytes)
+            DigestState.fresh algorithm
+            |> DigestState.update (ImmutableArray.CreateRange bytes)
             |> digest
             |> shouldEqual answer
 
@@ -187,17 +186,16 @@ module TestEvpDigestState =
                 oracle algorithm bytes |> shouldEqual answer
 
     [<TestCaseSource(nameof algorithms)>]
-    let ``a state knows its algorithm, whose sizes are the standard's`` (algorithm : EvpDigestAlgorithm) =
-        let state = EvpDigestState.fresh algorithm
-        EvpDigestState.algorithm state |> shouldEqual algorithm
+    let ``a state knows its algorithm, whose sizes are the standard's`` (algorithm : DigestAlgorithm) =
+        let state = DigestState.fresh algorithm
+        DigestState.algorithm state |> shouldEqual algorithm
 
-        (EvpDigestState.digest state).Length
+        (DigestState.digest state).Length |> shouldEqual (expected algorithm).DigestSize
+
+        DigestAlgorithm.digestSize algorithm
         |> shouldEqual (expected algorithm).DigestSize
 
-        EvpDigestAlgorithm.digestSize algorithm
-        |> shouldEqual (expected algorithm).DigestSize
-
-        EvpDigestAlgorithm.blockSize algorithm
+        DigestAlgorithm.blockSize algorithm
         |> shouldEqual (expected algorithm).BlockSize
 
     /// Lengths at which the padding changes shape. The message, a 0x80 byte and the length fit
@@ -273,18 +271,13 @@ module TestEvpDigestState =
 
     /// Feed `chunks` of `bytes` through `update`, returning the state after each chunk with the
     /// number of bytes fed by then.
-    let private feed
-        (algorithm : EvpDigestAlgorithm)
-        (bytes : byte[])
-        (chunks : int list)
-        : (int * EvpDigestState) list
-        =
+    let private feed (algorithm : DigestAlgorithm) (bytes : byte[]) (chunks : int list) : (int * DigestState) list =
         chunks
         |> List.scan
             (fun (offset, state) chunk ->
-                offset + chunk, EvpDigestState.update (ImmutableArray.Create<byte> (bytes, offset, chunk)) state
+                offset + chunk, DigestState.update (ImmutableArray.Create<byte> (bytes, offset, chunk)) state
             )
-            (0, EvpDigestState.fresh algorithm)
+            (0, DigestState.fresh algorithm)
 
     /// The parts of an implementation the incremental property must be seen to reach.
     [<RequireQualifiedAccess>]
@@ -298,7 +291,7 @@ module TestEvpDigestState =
 
     [<TestCaseSource(nameof algorithms)>]
     let ``incremental feeding in any chunking agrees with the host on the whole message``
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         : unit
         =
         HostDigest.require algorithm
@@ -337,7 +330,7 @@ module TestEvpDigestState =
     /// message. This is what lets `EvpDigestCurrent` be answered from the live context without a
     /// copy.
     [<TestCaseSource(nameof algorithms)>]
-    let ``taking the digest of a prefix does not disturb the computation`` (algorithm : EvpDigestAlgorithm) : unit =
+    let ``taking the digest of a prefix does not disturb the computation`` (algorithm : DigestAlgorithm) : unit =
         HostDigest.require algorithm
 
         let property (bytes : byte[], chunks : int list) : unit =
@@ -355,15 +348,15 @@ module TestEvpDigestState =
 
     /// A state is a value: two continuations from one state are independent of each other.
     [<TestCaseSource(nameof algorithms)>]
-    let ``a state can be continued in two directions independently`` (algorithm : EvpDigestAlgorithm) : unit =
+    let ``a state can be continued in two directions independently`` (algorithm : DigestAlgorithm) : unit =
         HostDigest.require algorithm
         let genMessage = genLength (expected algorithm) >>= genBytes
 
         let property (prefix : byte[], left : byte[], right : byte[]) : unit =
-            let feedAll (bytes : byte[]) (state : EvpDigestState) : EvpDigestState =
-                EvpDigestState.update (ImmutableArray.CreateRange bytes) state
+            let feedAll (bytes : byte[]) (state : DigestState) : DigestState =
+                DigestState.update (ImmutableArray.CreateRange bytes) state
 
-            let shared = EvpDigestState.fresh algorithm |> feedAll prefix
+            let shared = DigestState.fresh algorithm |> feedAll prefix
             let leftState = feedAll left shared
             let rightState = feedAll right shared
 

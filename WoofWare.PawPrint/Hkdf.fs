@@ -8,7 +8,7 @@ module Hkdf =
     /// The pseudorandom key for `key`, as long as the digest. An empty `salt` is the same as an absent
     /// one.
     let extract
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         (salt : ImmutableArray<byte>)
         (key : ImmutableArray<byte>)
         : ImmutableArray<byte>
@@ -16,13 +16,13 @@ module Hkdf =
         HmacState.create algorithm salt |> HmacState.update key |> HmacState.mac
 
     /// The longest output there is: a block's number is one byte.
-    let longestOutput (algorithm : EvpDigestAlgorithm) : int =
-        255 * EvpDigestAlgorithm.digestSize algorithm
+    let longestOutput (algorithm : DigestAlgorithm) : int =
+        255 * DigestAlgorithm.digestSize algorithm
 
     /// `length` bytes from the pseudorandom key `key`, which can be of any length. `length` must be from 0
     /// to `longestOutput`.
     let expand
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         (key : ImmutableArray<byte>)
         (info : ImmutableArray<byte>)
         (length : int)
