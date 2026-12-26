@@ -12,7 +12,8 @@ open WoofWare.PawPrint
 open WoofWare.PosixKernel
 
 /// `SocketFlagsPal` transcribes `pal_networking.h`'s `SocketFlags` and the
-/// shim's `ConvertSocketFlagsPalToPlatform`, so its oracles are upstream's
+/// shim's `ConvertSocketFlagsPalToPlatform` and
+/// `ConvertSocketFlagsPlatformToPal`, so its oracles are upstream's
 /// source, pinned, and the host's own shim, whose `SystemNative_Receive`
 /// answers `Error_ENOTSUP` for exactly the words it cannot convert.
 [<TestFixture>]
@@ -51,20 +52,22 @@ module TestSocketFlagsPal =
         |> Map.ofList
         |> shouldEqual pinned
 
+    /// The body of the function pal_networking.c declares as `signature`.
+    let private functionBody (signature : string) : string =
+        let source = palSource "pal_networking.c"
+
+        match source.IndexOf (signature, StringComparison.Ordinal) with
+        | -1 -> failwith $"TestSocketFlagsPal: the pinned pal_networking.c no longer declares `%s{signature}`."
+        | start ->
+            let rest = source.Substring start
+            rest.Substring (0, rest.IndexOf ("\n}", StringComparison.Ordinal))
+
     /// Each `#ifdef MSG_X ... (palFlags & SocketFlags_MSG_X) == 0 ? 0 : MSG_X`
     /// row of the conversion, by name: the table converts exactly those, each
     /// to the flag of its own name.
     [<Test>]
     let ``the shim converts each PAL flag to the flag of its own name`` () : unit =
-        let source = palSource "pal_networking.c"
-        let signature = "static int8_t ConvertSocketFlagsPalToPlatform"
-
-        let body =
-            match source.IndexOf (signature, StringComparison.Ordinal) with
-            | -1 -> failwith $"TestSocketFlagsPal: the pinned pal_networking.c no longer declares `%s{signature}`."
-            | start ->
-                let rest = source.Substring start
-                rest.Substring (0, rest.IndexOf ("\n}", StringComparison.Ordinal))
+        let body = functionBody "static int8_t ConvertSocketFlagsPalToPlatform"
 
         let rows =
             Regex.Matches (
@@ -129,6 +132,60 @@ module TestSocketFlagsPal =
 
         SocketFlagsPal.toPlatform SimulatedUnixFlavour.Darwin 0x1002
         |> shouldEqual (Some 0x82)
+
+    /// Each `(platformFlags & MSG_X) == 0 ? 0 : SocketFlags_MSG_X` row, by name,
+    /// and the mask above them.
+    [<Test>]
+    let ``the shim reports each of the flags SocketFlagsPal does, as the PAL flag of its own name`` () : unit =
+        let body = functionBody "static int32_t ConvertSocketFlagsPlatformToPal"
+
+        let rows =
+            Regex.Matches (
+                body,
+                @"\(platformFlags\s*&\s*(?<from>MSG_[A-Z]+)\)\s*==\s*0\s*\?\s*0\s*:\s*SocketFlags_(?<pal>MSG_[A-Z]+)"
+            )
+            |> Seq.map (fun m -> m.Groups.["from"].Value, m.Groups.["pal"].Value)
+            |> List.ofSeq
+
+        rows |> List.iter (fun (from, pal) -> pal |> shouldEqual from)
+
+        let reported = SocketFlagsPal.reported |> List.map nameOf |> Set.ofList
+        rows |> List.map fst |> Set.ofList |> shouldEqual reported
+
+        let mask = Regex.Match (body, @"SupportedFlagsMask\s*=(?<flags>[^;]+);")
+
+        mask.Groups.["flags"].Value.Split '|'
+        |> Array.map (fun name -> name.Trim ())
+        |> Set.ofArray
+        |> shouldEqual reported
+
+    [<Test>]
+    let ``a flavour's word is reported as the PAL word for those of its flags the shim reports`` () : unit =
+        let property (flavour : SimulatedUnixFlavour, word : int) : unit =
+            let expected =
+                SocketFlagsPal.table
+                |> List.filter (fun (_, flag) ->
+                    List.contains flag SocketFlagsPal.reported
+                    && List.contains flag (MessageFlag.decode flavour word)
+                )
+                |> List.sumBy fst
+
+            SocketFlagsPal.ofPlatform flavour word |> shouldEqual expected
+
+        let gen =
+            gen {
+                let! flavour = Gen.elements [ SimulatedUnixFlavour.Linux ; SimulatedUnixFlavour.Darwin ]
+                // Bits enough for every flag the shim reports, in either numbering.
+                let! word = Gen.choose (0, 0xFFFFF)
+                return flavour, word
+            }
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 2000, Prop.forAll (Arb.fromGen gen) property)
+
+        // MSG_TRUNC and MSG_CTRUNC, which the flavours number differently.
+        SocketFlagsPal.ofPlatform SimulatedUnixFlavour.Linux 0x28 |> shouldEqual 0x300
+
+        SocketFlagsPal.ofPlatform SimulatedUnixFlavour.Darwin 0x30 |> shouldEqual 0x300
 
     [<DllImport("libSystem.Native", EntryPoint = "SystemNative_Receive")>]
     extern int private hostReceive(nativeint socket, byte[] buffer, int bufferLen, int flags, int& received)

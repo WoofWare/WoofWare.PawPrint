@@ -60,8 +60,6 @@ unsafe class Program
     // into the guest one at a time.
     static readonly byte[] Bytes = new byte[200_000];
 
-    // Socket.Receive of a blocking socket reaches SystemNative_ReceiveMessage,
-    // which PawPrint does not implement.
     static int Receive(Socket socket, byte[] into, int offset, int count)
     {
         fixed (byte* p = into) return Read(socket.Handle, p + offset, count);

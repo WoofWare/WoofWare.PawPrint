@@ -82,8 +82,7 @@ public static class Program
         if (!pooled.Poll (TimeSpan.FromSeconds (30), SelectMode.SelectRead)) return Fail (5, "the server never closed the idle connection");
         // A peek leaves the end of file for the pool to read, and tells a FIN, which it answers
         // with no bytes, from a reset, which it throws. Asynchronous, as the pool's own reads
-        // are, so that on a TCP socket it is a recv: a synchronous receive is a recvmsg, which
-        // PawPrint does not implement.
+        // are.
         var peeked = await pooled.ReceiveAsync (new byte[1], SocketFlags.Peek, timeout.Token);
         if (peeked != 0) return Fail (10, $"the idle connection became readable with {peeked} bytes, not at end of file");
         Console.WriteLine ("client: the server closed the idle connection");

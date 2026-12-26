@@ -8192,7 +8192,7 @@ module NativeSystemNative =
                 match ctx.Instruction.NativeLocals with
                 | Some (NativeLocals.AcceptAddressLength declaredLength) -> declaredLength
                 | Some (NativeLocals.PollEntries _)
-                | Some (NativeLocals.SendMessageHeader _)
+                | Some (NativeLocals.MessageHeader _)
                 | Some (NativeLocals.VectoredTransferLoop _)
                 | Some NativeLocals.SocketEventWaitLoop
                 | Some NativeLocals.AwaitingReturnToUser
@@ -9200,6 +9200,105 @@ module NativeSystemNative =
                 ctx
                 "int (nint out_fd, nint in_fd, long offset, long count, long* sent), which may return an enum over int"
 
+    /// Where the shim's `MessageHeader` (`pal_networking.h`) keeps each field
+    /// after its three pointers, each an `int32_t`.
+    [<RequireQualifiedAccess>]
+    module private MessageHeaderField =
+        let socketAddressLen : int = 24
+        let vectorCount : int = 28
+        let controlBufferLen : int = 32
+        let flags : int = 36
+
+    /// The `int32_t` `offset` bytes into the caller's storage `structure`,
+    /// which `name` says to a reader of a refusal.
+    let private int32Cell
+        (ctx : NativeCallContext)
+        (operation : string)
+        (structure : ManagedPointerSource)
+        (offset : int)
+        (name : string)
+        (state : IlMachineState)
+        : int
+        =
+        match storageCell ctx operation structure offset (CliType.Numeric (CliNumericType.Int32 0)) state with
+        | CliType.Numeric (CliNumericType.Int32 value) -> value
+        | other -> failwith $"%s{operation}: `%s{name}` read as %O{other}, not an int32_t"
+
+    /// What `SystemNative_SendMessage` and `SystemNative_ReceiveMessage` do
+    /// before they call the kernel: the flavour's flag word and the `struct
+    /// msghdr` they call it with, or the error they return without storing
+    /// anything. `count` is the caller's `sent` or `received`.
+    let private convertMessageHeader
+        (ctx : NativeCallContext)
+        (operation : string)
+        (messageHeader : BufferPointer)
+        (count : BufferPointer)
+        (palFlags : int)
+        : Result<int * MessageHeader<KernelAddress>, UnixError>
+        =
+        let state = ctx.State
+
+        match messageHeader, count with
+        | BufferPointer.RawAddress 0UL, _
+        | _, BufferPointer.RawAddress 0UL -> Error UnixError.EFAULT
+        | _ ->
+
+        // The C's `||` reads each length only if those before it passed.
+        let caller = requireStorage operation "messageHeader" messageHeader
+
+        let socketAddressLen =
+            int32Cell ctx operation caller MessageHeaderField.socketAddressLen "SocketAddressLen" state
+
+        if socketAddressLen < 0 then
+            Error UnixError.EFAULT
+        else
+
+        let controlBufferLen =
+            int32Cell ctx operation caller MessageHeaderField.controlBufferLen "ControlBufferLen" state
+
+        if controlBufferLen < 0 then
+            Error UnixError.EFAULT
+        else
+
+        let vectorCount =
+            int32Cell ctx operation caller MessageHeaderField.vectorCount "IOVectorCount" state
+
+        if vectorCount < 0 then
+            Error UnixError.EFAULT
+        else
+
+        match SocketFlagsPal.toPlatform (SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform) palFlags with
+        | None -> Error UnixError.ENOTSUP
+        | Some flags ->
+
+        // IOV_MAX is 1024 on both flavours. Past it, the shim cuts the count
+        // to IOV_MAX for a stream socket, which it asks `getsockopt(SO_TYPE)`
+        // about: a socket's kind is what that reports, and a descriptor that
+        // is not a socket fails the query, so is not cut.
+        let vectorCount =
+            if vectorCount > 1024 then
+                match socketOf (fdArgument operation ctx.Instruction.Arguments.[0]) state.Kernel with
+                | Some description when description.Kind = SocketKind.Stream -> 1024
+                | Some _
+                | None -> vectorCount
+            else
+                vectorCount
+
+        let pointerAt (offset : int) (name : string) : UserBuffer<KernelAddress> =
+            pointerCell ctx operation caller offset name state |> BufferPointer.toUserBuffer
+
+        let header : MessageHeader<KernelAddress> =
+            {
+                MessageName = pointerAt 0 "SocketAddress"
+                MessageNameLength = uint32 socketAddressLen
+                MessageVectors = pointerAt 8 "IOVectors"
+                MessageVectorCount = uint64 vectorCount
+                MessageControl = pointerAt 16 "ControlBuffer"
+                MessageControlLength = uint64 (uint32 controlBufferLen)
+            }
+
+        Ok (flags, header)
+
     let private sendMessage (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -9279,14 +9378,6 @@ module NativeSystemNative =
                 with :? UnmodelledException as e ->
                     refusing fd finishing e
 
-            let int32At (structure : ManagedPointerSource) (offset : int) (name : string) : int =
-                match storageCell ctx operation structure offset (CliType.Numeric (CliNumericType.Int32 0)) state with
-                | CliType.Numeric (CliNumericType.Int32 value) -> value
-                | other -> failwith $"%s{operation}: `%s{name}` read as %O{other}, not an int32_t"
-
-            let pointerAt (structure : ManagedPointerSource) (offset : int) (name : string) : BufferPointer =
-                pointerCell ctx operation structure offset name state
-
             /// What `fate` leaves the guest with, as `SystemNative_Send`'s
             /// `finish` does, storing through `sent`. `header` is the shim's
             /// converted header, which a call made again after a signal, or a
@@ -9319,7 +9410,7 @@ module NativeSystemNative =
                         |> storeSent written
                         |> complete UnixErrorPal.palSuccess
 
-                let locals = Some (NativeLocals.SendMessageHeader header)
+                let locals = Some (NativeLocals.MessageHeader header)
 
                 match fate with
                 | ProcessFate.Continues (WriteOutcome.Interrupted, system) ->
@@ -9429,9 +9520,6 @@ module NativeSystemNative =
                     kernelCall fd false (fun () -> UnixReadWrite.sendmsgWithHeader header paused)
                     |> advance fd header
 
-            let flagsFor () : int option =
-                SocketFlagsPal.toPlatform (SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform) palFlags
-
             // A re-entry is told apart from a first entry by the record, as for
             // `SystemNative_Send`: the kernel finishes the call from the park,
             // from the iovecs it was made with.
@@ -9441,7 +9529,7 @@ module NativeSystemNative =
 
                 let header =
                     match ctx.Instruction.NativeLocals with
-                    | Some (NativeLocals.SendMessageHeader header) -> header
+                    | Some (NativeLocals.MessageHeader header) -> header
                     | other ->
                         failwith
                             $"%s{operation}: thread %O{ctx.Thread} re-entered a sleeping sendmsg whose frame keeps %A{other}, not the header it was made with (this is an interpreter bug)."
@@ -9469,10 +9557,10 @@ module NativeSystemNative =
             match ctx.Instruction.NativeLocals with
             // A signal ended a sleep: the shim calls `sendmsg` again with the
             // header it converted before its loop.
-            | Some (NativeLocals.SendMessageHeader header) ->
+            | Some (NativeLocals.MessageHeader header) ->
                 let fd = fdArgument operation instruction.Arguments.[0]
 
-                match flagsFor () with
+                match SocketFlagsPal.toPlatform (SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform) palFlags with
                 | Some flags -> send fd flags header
                 | None ->
                     failwith
@@ -9488,68 +9576,304 @@ module NativeSystemNative =
                     $"%s{operation}: thread %O{ctx.Thread}'s sendmsg frame keeps another call's locals (this is an interpreter bug)."
             | None ->
 
-            match headerArgument, sentArgument with
-            | BufferPointer.RawAddress 0UL, _
-            | _, BufferPointer.RawAddress 0UL -> complete (UnixErrorPal.toPal UnixError.EFAULT) state
-            | _ ->
-
-            // `MessageHeader`, as `pal_networking.h` lays it out: three pointers,
-            // then `SocketAddressLen`, `IOVectorCount`, `ControlBufferLen` and
-            // `Flags`, each an `int32_t`.
-            // The C's `||` reads each length only if those before it passed.
-            let caller = requireStorage operation "messageHeader" headerArgument
-            let socketAddressLen = int32At caller 24 "SocketAddressLen"
-
-            if socketAddressLen < 0 then
-                complete (UnixErrorPal.toPal UnixError.EFAULT) state
-            else
-
-            let controlBufferLen = int32At caller 32 "ControlBufferLen"
-
-            if controlBufferLen < 0 then
-                complete (UnixErrorPal.toPal UnixError.EFAULT) state
-            else
-
-            let vectorCount = int32At caller 28 "IOVectorCount"
-
-            if vectorCount < 0 then
-                complete (UnixErrorPal.toPal UnixError.EFAULT) state
-            else
-
-            match flagsFor () with
-            | None -> complete (UnixErrorPal.toPal UnixError.ENOTSUP) state
-            | Some flags ->
-
-            let fd = fdArgument operation instruction.Arguments.[0]
-
-            // IOV_MAX is 1024 on both flavours. Past it, the shim cuts the count
-            // to IOV_MAX for a stream socket, which it asks `getsockopt(SO_TYPE)`
-            // about: a socket's kind is what that reports, and a descriptor that
-            // is not a socket fails the query, so is not cut.
-            let vectorCount =
-                if vectorCount > 1024 then
-                    match socketOf fd state.Kernel with
-                    | Some description when description.Kind = SocketKind.Stream -> 1024
-                    | Some _
-                    | None -> vectorCount
-                else
-                    vectorCount
-
-            let header : MessageHeader<KernelAddress> =
-                {
-                    MessageName = pointerAt caller 0 "SocketAddress" |> BufferPointer.toUserBuffer
-                    MessageNameLength = uint32 socketAddressLen
-                    MessageVectors = pointerAt caller 8 "IOVectors" |> BufferPointer.toUserBuffer
-                    MessageVectorCount = uint64 vectorCount
-                    MessageControl = pointerAt caller 16 "ControlBuffer" |> BufferPointer.toUserBuffer
-                    MessageControlLength = uint64 (uint32 controlBufferLen)
-                }
-
-            send fd flags header
+            match convertMessageHeader ctx operation headerArgument sentArgument palFlags with
+            | Error error -> complete (UnixErrorPal.toPal error) state
+            | Ok (flags, header) -> send (fdArgument operation instruction.Arguments.[0]) flags header
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
                 "int (nint socket, MessageHeader* messageHeader, int flags, long* sent), which may return an enum over int, and where flags may be an enum over int"
+
+    let private receiveMessage (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_ReceiveMessage(intptr_t socket, MessageHeader*
+        // messageHeader, int32_t flags, int64_t* received)` (pal_networking.c):
+        // the screens and the conversion of `SystemNative_SendMessage`, then
+        //
+        //     while ((res = recvmsg(fd, &header, socketFlags)) < 0 && errno == EINTR);
+        //     messageHeader->SocketAddressLen = Min((int32_t)header.msg_namelen, messageHeader->SocketAddressLen);
+        //     messageHeader->ControlBufferLen = Min((int32_t)header.msg_controllen, messageHeader->ControlBufferLen);
+        //     messageHeader->Flags = ConvertSocketFlagsPlatformToPal(header.msg_flags);
+        //
+        // whatever `recvmsg` answered, and the count or 0 through `received`.
+        // The `struct msghdr` is the shim's own, so what the kernel writes to it
+        // reaches the caller only by these lines.
+        //
+        // CoreLib reaches this for a synchronous receive on a blocking socket,
+        // which sleeps in the kernel here, and for a receive of a list of
+        // buffers or one that reports its source.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
+            ConcretePointer _ ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            let operation = "SystemNative_ReceiveMessage"
+
+            let headerArgument =
+                bufferPointerArgument operation "messageHeader" instruction.Arguments.[1]
+
+            let palFlags = NativeCall.int32Argument operation instruction.Arguments.[2]
+
+            let receivedArgument =
+                bufferPointerArgument operation "received" instruction.Arguments.[3]
+
+            let flavour = SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform
+
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
+                state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            // The library says why no kernel answer exists; PawPrint says how a
+            // guest got there.
+            let kernelCall (fd : int) (call : unit -> 'a) : 'a =
+                try
+                    call ()
+                with :? UnmodelledException as e ->
+                    KernelRefusal.failAdvising
+                        $"%s{operation}: fd %d{fd}"
+                        (transferAdvice "Receive" fd headerArgument (Some palFlags) state.Kernel)
+                        e
+
+            // What the shim does once its loop ends, with `msg_namelen`,
+            // `msg_controllen` and `msg_flags` as its header holds them by then,
+            // and `recvmsg`'s count, or 0 for a call that failed.
+            let writeBack
+                (nameLength : uint32)
+                (controlLength : uint64)
+                (messageFlags : int)
+                (count : int64)
+                (state : IlMachineState)
+                : IlMachineState
+                =
+                let caller = requireStorage operation "messageHeader" headerArgument
+
+                let storeInt32 (offset : int) (value : int) (state : IlMachineState) : IlMachineState =
+                    let bytes = Array.zeroCreate<byte> 4
+                    BinaryPrimitives.WriteInt32LittleEndian (Span<byte> bytes, value)
+
+                    writeBytesThrough
+                        ctx
+                        operation
+                        (bufferFieldAt ctx operation caller offset state)
+                        (ImmutableArray.CreateRange bytes)
+                        state
+
+                // The caller's length is read again here: the bytes received may
+                // have landed on it.
+                let storeLesser (offset : int) (name : string) (length : int) (state : IlMachineState) =
+                    storeInt32 offset (min length (int32Cell ctx operation caller offset name state)) state
+
+                let received = Array.zeroCreate<byte> 8
+                BinaryPrimitives.WriteInt64LittleEndian (Span<byte> received, count)
+
+                state
+                |> storeLesser MessageHeaderField.socketAddressLen "SocketAddressLen" (int nameLength)
+                |> storeLesser MessageHeaderField.controlBufferLen "ControlBufferLen" (int controlLength)
+                |> storeInt32 MessageHeaderField.flags (SocketFlagsPal.ofPlatform flavour messageFlags)
+                |> writeBytesThrough
+                    ctx
+                    operation
+                    (requireStorage operation "received" receivedArgument)
+                    (ImmutableArray.CreateRange received)
+
+            /// What `outcome` leaves the guest with. `header` is the shim's
+            /// converted header, which a call made again after a signal, or a
+            /// sleep, keeps, and `vectors` the iovecs the call was made with.
+            let settle
+                (fd : int)
+                (header : MessageHeader<KernelAddress>)
+                (vectors : IoVector<KernelAddress> seq)
+                (
+                    outcome : RecvMsgOutcome<KernelAddress>,
+                    system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+                )
+                : NativeHandlerResult
+                =
+                // The bytes the kernel copied to storage `buffer`, which is not
+                // resolved for none.
+                let store
+                    (buffer : UserBuffer<KernelAddress>)
+                    (bytes : ImmutableArray<byte>)
+                    (state : IlMachineState)
+                    : IlMachineState
+                    =
+                    if bytes.IsEmpty then
+                        state
+                    else
+
+                    match buffer with
+                    | UserBuffer.Mapped (KernelAddress.Guest storage) ->
+                        writeBytesThrough ctx operation (ManagedPointerSource.Byref storage) bytes state
+                    | other ->
+                        failwith
+                            $"%s{operation}: fd %d{fd}: the kernel copied %d{bytes.Length} bytes to %O{other}, which names no storage. Every such copy is answered or refused before it is made (this is an interpreter bug)."
+
+                let scatter (filled : ImmutableArray<ImmutableArray<byte>>) (state : IlMachineState) : IlMachineState =
+                    let vectors = List.ofSeq vectors
+
+                    if filled.Length <> vectors.Length then
+                        failwith
+                            $"%s{operation}: fd %d{fd}: the kernel filled %d{filled.Length} iovecs of a call made with %d{vectors.Length} (this is an interpreter bug)."
+
+                    (state, vectors, filled)
+                    |||> Seq.fold2 (fun state vector bytes -> store vector.VectorBase bytes state)
+
+                let locals = Some (NativeLocals.MessageHeader header)
+
+                match outcome with
+                | RecvMsgOutcome.WouldBlock _ ->
+                    // Park re-entrantly, keeping the converted header for a call
+                    // a signal makes the shim issue again.
+                    withAnswered system state
+                    |> IlMachineState.mapFrame
+                        ctx.Thread
+                        state.ThreadState.[ctx.Thread].ActiveMethodState
+                        (MethodState.withNativeLocals locals)
+                    |> Scheduler.parkInSyscall ctx.Thread
+                    |> NativeHandlerResult.blockedRetainingFrame
+                | RecvMsgOutcome.Interrupted -> callAgainAfterSignal ctx operation locals system state
+                | RecvMsgOutcome.Answered (RecvMsgAnswer.Failed error) ->
+                    withErrno ctx error system state
+                    |> writeBack header.MessageNameLength header.MessageControlLength 0 0L
+                    |> complete (UnixErrorPal.toPal error)
+                | RecvMsgOutcome.Answered (RecvMsgAnswer.FailedAfterReceiving (error, filled, lengthOverwritten)) ->
+                    withErrno ctx error system state
+                    |> scatter filled
+                    |> writeBack
+                        (Option.defaultValue header.MessageNameLength lengthOverwritten)
+                        header.MessageControlLength
+                        0
+                        0L
+                    |> complete (UnixErrorPal.toPal error)
+                | RecvMsgOutcome.Answered (RecvMsgAnswer.Received (filled, returned, written)) ->
+                    let name, nameLength =
+                        match written.Name with
+                        | PeerAddressCopy.Written (copiedOut, reportedLength) -> copiedOut, uint32 reportedLength
+                        | PeerAddressCopy.NotRequested -> ImmutableArray.Empty, header.MessageNameLength
+
+                    let controlLength =
+                        if written.ControlLengthZeroed then
+                            0UL
+                        else
+                            header.MessageControlLength
+
+                    // The name lands after the bytes, and the shim's own header
+                    // takes the rest, so `Restored` has nothing to put back.
+                    withAnswered system state
+                    |> scatter filled
+                    |> store header.MessageName name
+                    |> writeBack nameLength controlLength written.Flags returned
+                    |> complete UnixErrorPal.palSuccess
+
+            // The kernel reads `msg_namelen` again once it has received, which
+            // is the shim's own, so nothing the call stores can have changed it.
+            let finish
+                (fd : int)
+                (header : MessageHeader<KernelAddress>)
+                (vectors : IoVector<KernelAddress> seq)
+                (progress :
+                    CallProgress<
+                        PausedRecvMsgNameLength<ThreadId, NativeSignalHandler, KernelAddress>,
+                        RecvMsgOutcome<KernelAddress> * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+                     >)
+                : NativeHandlerResult
+                =
+                match progress with
+                | CallProgress.Answered answered -> settle fd header vectors answered
+                | CallProgress.NeedsCopyIn paused ->
+                    kernelCall fd (fun () -> UnixReadWrite.recvmsgWithNameLength header.MessageNameLength paused)
+                    |> settle fd header vectors
+
+            // The shim's `recvmsg`, of its own converted header.
+            let receive (fd : int) (flags : int) (header : MessageHeader<KernelAddress>) : NativeHandlerResult =
+                match
+                    kernelCall
+                        fd
+                        (fun () ->
+                            UnixReadWrite.recvmsg
+                                (state.Kernel.Caller ctx.Thread)
+                                fd
+                                (UserBuffer.Mapped KernelAddress.ByValue)
+                                flags
+                                state.Kernel.System
+                        )
+                with
+                | CallProgress.Answered answered -> settle fd header Seq.empty answered
+                | CallProgress.NeedsCopyIn paused ->
+
+                match kernelCall fd (fun () -> UnixReadWrite.recvmsgWithHeader header paused) with
+                | CallProgress.Answered answered -> settle fd header Seq.empty answered
+                | CallProgress.NeedsCopyIn (RecvMsgCopy.NameLength paused) ->
+                    finish fd header Seq.empty (CallProgress.NeedsCopyIn paused)
+                | CallProgress.NeedsCopyIn (RecvMsgCopy.Vectors paused) ->
+                    let vectors =
+                        ioVectorsAt
+                            ctx
+                            operation
+                            "IOVectors"
+                            header.MessageVectors
+                            (PausedRecvMsgVectors.count paused)
+                            state
+
+                    kernelCall fd (fun () -> UnixReadWrite.recvmsgWithVectors vectors paused)
+                    |> finish fd header vectors
+
+            let keptHeader () : MessageHeader<KernelAddress> option =
+                match instruction.NativeLocals with
+                | None -> None
+                | Some (NativeLocals.MessageHeader header) -> Some header
+                | Some other ->
+                    failwith
+                        $"%s{operation}: thread %O{ctx.Thread}'s recvmsg frame keeps another call's locals, %A{other} (this is an interpreter bug)."
+
+            // A re-entry is told apart from a first entry by the record: the
+            // kernel finishes the call from the park, into the iovecs it was
+            // made with.
+            let resume (held : TransferBuffer<KernelAddress>) : NativeHandlerResult =
+                let fd = fdArgument operation instruction.Arguments.[0]
+
+                match keptHeader (), held with
+                | Some header, TransferBuffer.Vectors vectors ->
+                    kernelCall
+                        fd
+                        (fun () -> UnixReadWrite.finishRecvMsg (state.Kernel.Caller ctx.Thread) state.Kernel.System)
+                    |> finish fd header vectors
+                | header, held ->
+                    failwith
+                        $"%s{operation}: thread %O{ctx.Thread} re-entered a sleeping recvmsg whose frame keeps %A{header} and whose park holds %A{held}, not the header and the iovecs it was made with (this is an interpreter bug)."
+
+            match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
+            | Some (ParkedSyscall.ConnectionRead parked) when parked.Message.IsSome -> resume parked.Buffer
+            | Some (ParkedSyscall.DatagramReceive parked) when (ParkedDatagramReceive.message parked).IsSome ->
+                resume (ParkedDatagramReceive.buffer parked)
+            | Some other ->
+                failwith
+                    $"%s{operation}: thread %O{ctx.Thread} entered a recvmsg while its task is parked in %A{other}. A task blocks in one syscall at a time, so that call's completion failed to clear its record (this is an interpreter bug)."
+            | None ->
+
+            match keptHeader () with
+            // A signal ended a sleep: the shim calls `recvmsg` again with the
+            // header it converted before its loop.
+            | Some header ->
+                match SocketFlagsPal.toPlatform flavour palFlags with
+                | Some flags -> receive (fdArgument operation instruction.Arguments.[0]) flags header
+                | None ->
+                    failwith
+                        $"%s{operation}: SocketFlags 0x%x{palFlags} converted before the shim's loop, but not when it made the call again (this is an interpreter bug)."
+            | None ->
+
+            match convertMessageHeader ctx operation headerArgument receivedArgument palFlags with
+            | Error error -> complete (UnixErrorPal.toPal error) state
+            | Ok (flags, header) -> receive (fdArgument operation instruction.Arguments.[0]) flags header
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (nint socket, MessageHeader* messageHeader, int flags, long* received), which may return an enum over int, and where flags may be an enum over int"
 
     let private getBytesAvailable (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -11544,7 +11868,7 @@ module NativeSystemNative =
                                 system
                         ))
             | Some (NativeLocals.AcceptAddressLength _)
-            | Some (NativeLocals.SendMessageHeader _)
+            | Some (NativeLocals.MessageHeader _)
             | Some (NativeLocals.VectoredTransferLoop _)
             | Some NativeLocals.SocketEventWaitLoop
             | Some NativeLocals.AwaitingReturnToUser
@@ -12971,6 +13295,7 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Receive"), receive
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Send"), send
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SendFile"), sendFile
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReceiveMessage"), receiveMessage
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SendMessage"), sendMessage
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetBytesAvailable"), getBytesAvailable
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetSockOpt"), setSockOpt

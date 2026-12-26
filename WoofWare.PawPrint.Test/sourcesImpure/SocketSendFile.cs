@@ -71,8 +71,6 @@ unsafe class Program
         return (client, listener.Accept());
     }
 
-    // Socket.Receive of a blocking socket reaches SystemNative_ReceiveMessage,
-    // which PawPrint does not implement.
     static int Receive(Socket socket, byte[] into, int offset, int count)
     {
         fixed (byte* p = into) return Read(socket.Handle, p + offset, count);
