@@ -1,5 +1,18 @@
 namespace WoofWare.PawPrint
 
+/// Why a hash cannot be signed with an elliptic curve key.
+[<RequireQualifiedAccess>]
+type EcdsaSigningFailure =
+    /// There is less room for the signature than the longest needs, whatever this one would.
+    | BufferTooSmall
+    | NoPrivateKey
+
+/// Why two elliptic curve keys have no secret in common.
+[<RequireQualifiedAccess>]
+type EcAgreementFailure =
+    | DifferentCurves
+    | NoPrivateKey
+
 /// A failure that OpenSSL puts in its error queue. Only one that real .NET has been seen to report is a
 /// case.
 [<RequireQualifiedAccess>]
@@ -70,7 +83,7 @@ module OpenSslError =
             OpenSslError.RsaEncryption RsaEncryptionFailure.EvenModulus
             OpenSslError.InvalidEcKey EcKeyFault.PointNotOnCurve
             OpenSslError.InvalidEcKey EcKeyFault.CoordinatesNotReduced
-            OpenSslError.InvalidEcKey EcKeyFault.PrivateNumberTooLarge
+            OpenSslError.InvalidEcKey EcKeyFault.PrivateNumberOutOfRange
             OpenSslError.InvalidEcKey EcKeyFault.PrivateNumberNotOfPoint
             OpenSslError.InvalidEcKey EcKeyFault.PointAtInfinity
             OpenSslError.EcdsaSigning EcdsaSigningFailure.BufferTooSmall
@@ -247,7 +260,7 @@ module OpenSslError =
                 0x1012606Bu, "elliptic curve routines:EC_POINT_set_affine_coordinates:point is not on curve"
             | EcKeyFault.CoordinatesNotReduced ->
                 0x100E5092u, "elliptic curve routines:EC_KEY_set_public_key_affine_coordinates:coordinates out of range"
-            | EcKeyFault.PrivateNumberTooLarge ->
+            | EcKeyFault.PrivateNumberOutOfRange ->
                 0x10102082u, "elliptic curve routines:ec_key_simple_check_key:wrong order"
             | EcKeyFault.PrivateNumberNotOfPoint ->
                 0x1010207Bu, "elliptic curve routines:ec_key_simple_check_key:invalid private key"
@@ -260,7 +273,7 @@ module OpenSslError =
             match fault with
             | EcKeyFault.PointNotOnCurve -> 0x0800006Bu, "elliptic curve routines::point is not on curve"
             | EcKeyFault.CoordinatesNotReduced -> 0x08000092u, "elliptic curve routines::coordinates out of range"
-            | EcKeyFault.PrivateNumberTooLarge
+            | EcKeyFault.PrivateNumberOutOfRange
             | EcKeyFault.PrivateNumberNotOfPoint -> 0x0800007Bu, "elliptic curve routines::invalid private key"
             | EcKeyFault.PointAtInfinity -> 0x0800006Au, "elliptic curve routines::point at infinity"
 
