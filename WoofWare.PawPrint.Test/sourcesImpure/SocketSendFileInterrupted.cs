@@ -31,8 +31,12 @@ unsafe class Program
 
     const int SIGTERM = 15;
 
-    // `HostSendFile.incomparable`: the socket buffers are so large that a connection
-    // nobody reads took the whole of `large`.
+    // Interop.Error.EACCES and EPERM, as `pal_error_common.h` numbers them.
+    const int PalEACCES = 0x10002;
+    const int PalEPERM = 0x10042;
+
+    // `HostSendFile.incomparable`: a sandbox denies sendfile, or the socket buffers
+    // are so large that a connection nobody reads took the whole of `large`.
     const int Incomparable = 77;
 
     // The length of `large`, which is more than a connection nobody reads takes.
@@ -139,6 +143,7 @@ unsafe class Program
         else client.Dispose();
         reader.Join();
 
+        if (answer == PalEACCES || answer == PalEPERM) return Incomparable;
         if (ReturnedEarly) return sent == Large ? Incomparable : 8;
         if (Failed != 0) return Failed;
         if (answer != 0) return 3;
