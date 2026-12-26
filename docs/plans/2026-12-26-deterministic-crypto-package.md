@@ -123,8 +123,8 @@ argument.
 
 An RSA key stays a record that anyone can fill in, because PawPrint has to hold the bad ones that OpenSSL accepts. Its
 `check` finds faults in the order that it does now, which the package documents and tests as its own, and looks before
-all of them for a negative number, which it now trusts its caller not to have. `RsaKeyGenerationMethod` stays too: both of
-its methods, and the lengths they use, are published ones.
+all of them for a negative number, which it now trusts its caller not to have. `RsaKeyGenerationMethod` stays too: both
+of its methods, and the lengths they use, are published ones.
 
 ## Stages
 
@@ -144,7 +144,8 @@ tests of `NativeCryptoNative.fs`.
    and PKCS#1 ciphertexts that some seeds give, and the next random bytes after each. None of them may change. No seed
    that can be found makes P-256 or P-384 reject a number, and an ECDSA nonce is a hash of the bytes drawn, so the
    loops are tested over an attempt that fails and then succeeds: the second must get the state that the first left.
-   Whatever would loop for ever, such as an RSA key of a size that has none, is refused before anything is drawn.
+   Parameters that no bytes can satisfy, such as the size of an RSA key that there is none of, are refused before
+   anything is drawn. That the bytes are random is for the caller to see to: constant ones may be rejected for ever.
 6. **The new repository.** The files as they then are, under a new namespace. Stage 7's pull request shows by script
    that nothing else changed. The build, CI, analysers, API baseline and packaging are
    `WoofWare.CorrectlyRoundedMath`'s. In addition:
