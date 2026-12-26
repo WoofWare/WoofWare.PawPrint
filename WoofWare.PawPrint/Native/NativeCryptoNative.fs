@@ -2572,6 +2572,10 @@ module NativeCryptoNative =
             answerNewPkey (EvpPkeyContent.Rsa key) ctx state
         | _ -> NativeCall.refuseDeclaration ctx "nint (byte*, int, int)"
 
+    /// The generator that `CryptoNative_GetRandomBytes` uses, and that OpenSSL draws from whenever it wants randomness.
+    let private openSslRandom (operation : string) (ctx : NativeCallContext) : RandomSource<EmulatedKernel> =
+        fun length kernel -> LinuxGetRandom.fill operation ctx.Thread length 0u kernel
+
     let private rsaGenerateKey (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -2591,24 +2595,8 @@ module NativeCryptoNative =
 
             let method = OpenSslVersion.rsaKeyGeneration bits state.Kernel.OpenSslVersion
 
-            let rec prime (kernel : EmulatedKernel) : System.Numerics.BigInteger * EmulatedKernel =
-                let seed, kernel =
-                    LinuxGetRandom.fill operation ctx.Thread (RsaKeyGeneration.seedLength method bits) 0u kernel
-
-                match RsaKeyGeneration.tryPrime method bits seed with
-                | Some prime -> prime, kernel
-                | None -> prime kernel
-
-            let first, kernel = prime state.Kernel
-
-            let rec key (kernel : EmulatedKernel) : RsaPrivateKey * EmulatedKernel =
-                let second, kernel = prime kernel
-
-                match RsaKeyGeneration.tryKey method bits first second with
-                | Some key -> key, kernel
-                | None -> key kernel
-
-            let key, kernel = key kernel
+            let key, kernel =
+                RsaKeyGeneration.generate method bits (openSslRandom operation ctx) state.Kernel
 
             state.MapKernel (fun _ -> kernel)
             |> answerNewPkey (EvpPkeyContent.Rsa (RsaKeyContent.Private key)) ctx
@@ -2913,9 +2901,8 @@ module NativeCryptoNative =
             match call.Scheme with
             | RsaSignatureScheme.Pkcs1 -> RsaSignature.signPkcs1 call.Algorithm hash key, state
             | RsaSignatureScheme.Pss ->
-                // OpenSSL draws the salt from the generator that `CryptoNative_GetRandomBytes` uses.
                 let salt, kernel =
-                    LinuxGetRandom.fill operation ctx.Thread (DigestAlgorithm.digestSize call.Algorithm) 0u state.Kernel
+                    openSslRandom operation ctx (DigestAlgorithm.digestSize call.Algorithm) state.Kernel
 
                 RsaSignature.signPss call.Algorithm hash salt key, state.MapKernel (fun _ -> kernel)
 
@@ -3069,30 +3056,11 @@ module NativeCryptoNative =
         | Some failure -> state |> failedWith (OpenSslError.RsaEncryption failure) ctx |> pushInt32 -1 ctx
         | None ->
 
-        // OpenSSL draws from the generator that `CryptoNative_GetRandomBytes` uses.
-        let draw (length : int) (kernel : EmulatedKernel) : ImmutableArray<byte> * EmulatedKernel =
-            LinuxGetRandom.fill operation ctx.Thread length 0u kernel
-
-        /// Draws again in place of each byte that is 0.
-        let rec drawNonZero (length : int) (kernel : EmulatedKernel) : ImmutableArray<byte> * EmulatedKernel =
-            if length = 0 then
-                ImmutableArray<byte>.Empty, kernel
-            else
-
-            let bytes, kernel = draw length kernel
-            let bytes = bytes.RemoveAll (fun b -> b = 0uy)
-            let rest, kernel = drawNonZero (length - bytes.Length) kernel
-            bytes.AddRange rest, kernel
-
-        let randomLength = RsaEncryption.randomLength call.Scheme call.SourceLength key
-
-        let random, kernel =
-            match call.Scheme with
-            | RsaEncryptionScheme.Pkcs1 -> drawNonZero randomLength state.Kernel
-            | RsaEncryptionScheme.Oaep _ -> draw randomLength state.Kernel
+        let encrypted, kernel =
+            RsaEncryption.encrypt call.Scheme (call.Source ()) key (openSslRandom operation ctx) state.Kernel
 
         let encrypted =
-            match RsaEncryption.encrypt call.Scheme random (call.Source ()) key with
+            match encrypted with
             | Some encrypted -> encrypted
             | None -> failwith $"logic error: %s{operation}: the message passed for one that this key can encrypt"
 
@@ -3300,7 +3268,6 @@ module NativeCryptoNative =
         | GivenEcNumbers.OnlyPrivate d -> EcPrivateKey.ofNumber curve d |> Result.map EcKeyContent.Private
         | GivenEcNumbers.Nothing -> Ok (EcKeyContent.OnlyCurve curve)
 
-    /// A key whose private number is as likely to be any from 1 up to the curve's order.
     let private generateEcKey
         (operation : string)
         (curve : EcCurve)
@@ -3308,22 +3275,9 @@ module NativeCryptoNative =
         (state : IlMachineState)
         : EcPrivateKey * IlMachineState
         =
-        // The order has as many bits as a coordinate.
-        let bits = EcCurve.bits curve
+        let key, kernel =
+            EcPrivateKey.generate curve (openSslRandom operation ctx) state.Kernel
 
-        let mask =
-            (System.Numerics.BigInteger.One <<< bits) - System.Numerics.BigInteger.One
-
-        let rec generate (kernel : EmulatedKernel) : EcPrivateKey * EmulatedKernel =
-            let bytes, kernel =
-                LinuxGetRandom.fill operation ctx.Thread ((bits + 7) / 8) 0u kernel
-
-            match EcPrivateKey.ofNumber curve (unsignedBigEndian bytes &&& mask) with
-            | Ok key -> key, kernel
-            // It was 0, or not below the order.
-            | Error _ -> generate kernel
-
-        let key, kernel = generate state.Kernel
         key, state.MapKernel (fun _ -> kernel)
 
     let private ecKeyCreateByOid (ctx : NativeCallContext) : NativeHandlerResult =
@@ -4175,19 +4129,9 @@ module NativeCryptoNative =
 
         let hash = call.Hash ()
 
-        let rec sign (kernel : EmulatedKernel) : EcdsaSignature * EmulatedKernel =
-            let random, kernel =
-                LinuxGetRandom.fill operation ctx.Thread EcdsaSignature.nonceRandomLength 0u kernel
+        let signature, kernel =
+            EcdsaSignature.sign key hash (openSslRandom operation ctx) state.Kernel
 
-            let signature =
-                EcdsaSignature.tryNonce key hash random
-                |> Option.bind (fun nonce -> EcdsaSignature.trySign key nonce hash)
-
-            match signature with
-            | Some signature -> signature, kernel
-            | None -> sign kernel
-
-        let signature, kernel = sign state.Kernel
         let state = state.MapKernel (fun _ -> kernel)
         let signature = EcdsaSignature.toDer signature
 

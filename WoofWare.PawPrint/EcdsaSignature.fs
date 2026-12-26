@@ -79,12 +79,12 @@ module EcdsaSignature =
         BigInteger.ModPow (i, order - BigInteger 2, order)
 
     /// How many random bytes `tryNonce` wants.
-    let nonceRandomLength : int = 64
+    let internal nonceRandomLength : int = 64
 
     /// A nonce for signing `hash` with `key`. As long as `random` is random, it is as likely to be any key on that
     /// curve. If `random` has been used before, it is still a different one for a different `key`, or for a `hash`
     /// that has a different signature, and says nothing of `key`. `None` if other random bytes must be tried.
-    let tryNonce
+    let internal tryNonce
         (key : EcPrivateKey)
         (hash : ImmutableArray<byte>)
         (random : ImmutableArray<byte>)
@@ -118,7 +118,12 @@ module EcdsaSignature =
 
     /// The signature of `hash` by `key`. `nonce` must be on the same curve, random, and used once. `None` if that
     /// nonce will not do, as almost none will not.
-    let trySign (key : EcPrivateKey) (nonce : EcPrivateKey) (hash : ImmutableArray<byte>) : EcdsaSignature option =
+    let internal trySign
+        (key : EcPrivateKey)
+        (nonce : EcPrivateKey)
+        (hash : ImmutableArray<byte>)
+        : EcdsaSignature option
+        =
         let curve = EcPrivateKey.curve key
 
         if EcPrivateKey.curve nonce <> curve then
@@ -138,6 +143,25 @@ module EcdsaSignature =
                     R = r
                     S = s
                 }
+
+    /// A signature of `hash` by `key`. If `source` gives bytes that it has given before, the signature still says nothing
+    /// of `key`.
+    let sign
+        (key : EcPrivateKey)
+        (hash : ImmutableArray<byte>)
+        (source : RandomSource<'state>)
+        (state : 'state)
+        : EcdsaSignature * 'state
+        =
+        state
+        |> RandomSource.untilSome (fun state ->
+            let random, state = RandomSource.draw source nonceRandomLength state
+
+            let signature =
+                tryNonce key hash random |> Option.bind (fun nonce -> trySign key nonce hash)
+
+            signature, state
+        )
 
     /// Whether `signature` is one of `hash` by the private key of `key`.
     let verify (key : EcPublicKey) (hash : ImmutableArray<byte>) (signature : EcdsaSignature) : bool =

@@ -102,6 +102,22 @@ module EcPrivateKey =
         | Ok _
         | Error _ -> Error EcKeyFault.PrivateNumberNotOfPoint
 
+    /// A new key, which is as likely to be any on the curve.
+    let generate (curve : EcCurve) (source : RandomSource<'state>) (state : 'state) : EcPrivateKey * 'state =
+        // The order has as many bits as a coordinate.
+        let bits = EcCurve.bits curve
+        let mask = (BigInteger.One <<< bits) - BigInteger.One
+
+        state
+        |> RandomSource.untilSome (fun state ->
+            let bytes, state = RandomSource.draw source ((bits + 7) / 8) state
+
+            match ofNumber curve (RsaOctets.toInteger (Seq.toArray bytes) &&& mask) with
+            | Ok key -> Some key, state
+            // It was 0, or not below the order.
+            | Error _ -> None, state
+        )
+
     let publicKey (key : EcPrivateKey) : EcPublicKey = key.Public
 
     let curve (key : EcPrivateKey) : EcCurve = key.Public.Curve

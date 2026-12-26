@@ -29,18 +29,21 @@ module TestOpenSslRsa =
 
     /// A key of 1024 bits.
     let private key : RsaPrivateKey =
-        let seeds =
-            Seq.initInfinite (fun i ->
-                [ 2 * i ; 2 * i + 1 ]
-                |> Seq.collect (fun i -> SHA256.HashData (BitConverter.GetBytes i))
-                |> ImmutableArray.CreateRange
-            )
+        // Unlimited bytes that are the same on every run: SHA-256 of a counter.
+        let source : RandomSource<int> =
+            fun length count ->
+                let bytes =
+                    Seq.initInfinite (fun block ->
+                        SHA256.HashData (
+                            Array.append (BitConverter.GetBytes count) (BitConverter.GetBytes (block : int))
+                        )
+                    )
+                    |> Seq.concat
+                    |> Seq.truncate length
 
-        let primes =
-            seeds
-            |> Seq.choose (RsaKeyGeneration.tryPrime RsaKeyGenerationMethod.Traditional 1024)
+                ImmutableArray.CreateRange bytes, count + 1
 
-        Seq.pick (RsaKeyGeneration.tryKey RsaKeyGenerationMethod.Traditional 1024 (Seq.head primes)) (Seq.skip 1 primes)
+        fst (RsaKeyGeneration.generate RsaKeyGenerationMethod.Traditional 1024 source 0)
 
     let private publicKey (bits : int) (exponent : BigInteger) : RsaPublicKey =
         {
