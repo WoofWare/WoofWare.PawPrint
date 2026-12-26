@@ -1,5 +1,6 @@
 namespace WoofWare.PawPrint.Test.ImpureGuests
 
+open System.Collections.Immutable
 open WoofWare.PawPrint
 open WoofWare.PawPrint.Test
 open WoofWare.PosixKernel
@@ -8,8 +9,8 @@ open WoofWare.PosixKernel
 [<ImpureGuests>]
 module VectoredNonblockingTransfers =
 
-    /// `VectoredNonblockingTransfers.cs` under `platform`, whose checks are the ones that
-    /// the two flavours agree on.
+    /// `VectoredNonblockingTransfers.cs` under `platform`. On Darwin an empty file `darwin` tells the
+    /// guest so.
     let private registration (platform : SimulatedUnixPlatform) : ImpureRegistration =
         {
             Case =
@@ -17,6 +18,15 @@ module VectoredNonblockingTransfers =
                     KernelConfig =
                         { KernelConfig.Default with
                             UnixPlatform = platform
+                            FileSystem =
+                                match SimulatedUnixPlatform.flavour platform with
+                                | SimulatedUnixFlavour.Linux -> Map.empty
+                                | SimulatedUnixFlavour.Darwin ->
+                                    Map.ofList
+                                        [
+                                            DirectoryEntryName.parseOrFail "test seed" "darwin",
+                                            SeedEntry.file ImmutableArray.Empty
+                                        ]
                         }
                 }
             Parking =

@@ -54,6 +54,10 @@ unsafe class Program
     [DllImport("libSystem.Native")]
     static extern int SystemNative_ConvertErrorPlatformToPal(int platformErrno);
 
+    // Whether the kernel is Darwin's, which the harness says by the presence of a
+    // file. `OperatingSystem.IsMacOS` answers for the CoreLib the guest runs on.
+    static readonly bool Darwin = File.Exists("darwin");
+
     // Interop.Sys.PipeFlags.
     const int NonBlockRead = 0x0400;
     const int NonBlockWrite = 0x0800;
@@ -148,7 +152,7 @@ unsafe class Program
         other.Join();
 
         // No iovecs, and no room in any.
-        if (SystemNative_ReadV(reader, (IOVector*)Memory, 0) != (OperatingSystem.IsMacOS() ? -1 : 0)) return 6;
+        if (SystemNative_ReadV(reader, (IOVector*)Memory, 0) != (Darwin ? -1 : 0)) return 6;
         if (Read(reader, 0, 0) != 0) return 7;
 
         // The writer going while the reader waits, and once it has gone.
