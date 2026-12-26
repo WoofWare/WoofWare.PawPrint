@@ -139,8 +139,8 @@ tests of `NativeCryptoNative.fs`.
    instead.
 5. **The loops that draw randomness**, moved out of `NativeCryptoNative.fs`. A test first records the keys, signatures
    and PKCS#1 ciphertexts that some seeds give, and the next random bytes after each. None of them may change. No seed
-   that can be found makes P-256 or P-384 reject a number, so the tests of drawing again give each loop a function that
-   answers with chosen bytes.
+   that can be found makes P-256 or P-384 reject a number, and an ECDSA nonce is a hash of the bytes drawn, so the
+   loops are tested over an attempt that fails and then succeeds: the second must get the state that the first left.
 6. **The new repository.** The files as they then are, under a new namespace. Stage 7's pull request shows by script
    that nothing else changed. The build, CI, analysers, API baseline and packaging are
    `WoofWare.CorrectlyRoundedMath`'s. In addition:
