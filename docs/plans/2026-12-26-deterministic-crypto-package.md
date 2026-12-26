@@ -113,7 +113,7 @@ argument.
 | `EvpDigestAlgorithm`, `EvpDigestState`, `EvpCipherDirection` | `DigestAlgorithm`, `DigestState`, `CipherDirection` | the `Evp` types that remain are OpenSSL's |
 | The names of the algorithms are in `AbstractMachineDomain.fs` | beside the algorithms | `OpenSslPointer` refers to them |
 | `EcKey` may have no numbers, and anyone can make one from numbers that are not a key | `EcPublicKey` and `EcPrivateKey`, made only by functions that check | the `EC_KEY` that has no numbers yet |
-| `EcKey.agree` and `EcdsaSignature.verify` take coordinates that must be on the curve | they take those types | |
+| `EcKey.agree` and `EcdsaSignature.verify` take coordinates that must be on the curve | they take those types, and `agree` has no answer for keys on different curves | OpenSSL's error for that |
 | `EcdsaSigningFailure.BufferTooSmall` | gone, since there is no buffer | a case of the shim's error |
 | `RsaKey.publicOperation` applies OpenSSL's limits on public keys, so `verify` does too | the operation RFC 8017 defines | the limits, checked before the call |
 | `RsaSignature.verify` takes a PSS signature with leading zeros left out | the exact length, as RFC 8017 requires | the zeros put back before the call |
@@ -122,8 +122,9 @@ argument.
 | Some functions give `byte[]`, and some `ImmutableArray<byte>` | `ImmutableArray<byte>` throughout | |
 
 An RSA key stays a record that anyone can fill in, because PawPrint has to hold the bad ones that OpenSSL accepts. Its
-`check` finds faults in the order that it does now, which the package documents and tests as its own.
-`RsaKeyGenerationMethod` stays too: both of its methods, and the lengths they use, are published ones.
+`check` finds faults in the order that it does now, which the package documents and tests as its own, and looks before
+all of them for a negative number, which it now trusts its caller not to have. `RsaKeyGenerationMethod` stays too: both of
+its methods, and the lengths they use, are published ones.
 
 ## Stages
 
