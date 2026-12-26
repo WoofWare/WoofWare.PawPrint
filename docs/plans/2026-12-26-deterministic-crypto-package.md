@@ -22,7 +22,7 @@ and changed nothing in it but namespaces:
 be divided. So do four source files: `AbstractMachineDomain.fs`, `EvpDigestRegistry.fs`, `HmacRegistry.fs` and
 `EvpCipherRegistry.fs`. `TestAeadMessage` uses two internal functions, so the package needs an `InternalsVisibleTo`.
 
-The guest tests were not run against the split. Stage 6 does that.
+The guest tests were not run against the split. Stage 7 does that.
 
 ## What the package is
 
@@ -65,7 +65,7 @@ Some of what would move describes OpenSSL and not the algorithm, or trusts its c
 caller and not a public API. "What to clean up" below lists it.
 
 1. **Before, in this repository (chosen).** Each change is one pull request that the guest tests check along with
-   its only consumer, and the move is then a move, with nothing in it to review. It delays the package by four pull
+   its only consumer, and the move is then a move, with nothing in it to review. It delays the package by five pull
    requests.
 2. **After, in the package.** There is a package sooner, but its first version has an API that is about to change, and
    each change takes a pull request there, a release, and a pull request here.
@@ -83,8 +83,9 @@ caller and not a public API. "What to clean up" below lists it.
 
 ### How randomness gets in
 
-Making an RSA key, an EC key or an ECDSA signature draws bytes, and may have to reject them and draw again. Those
-loops are now in `NativeCryptoNative.fs`, so another user would have to write them.
+Making an RSA key, an EC key or an ECDSA signature draws bytes, and may have to reject them and draw again. So does
+PKCS#1 encryption, whose padding cannot have a zero in it. Those loops are now in `NativeCryptoNative.fs`, so another
+user would have to write them.
 
 1. **The caller's state, threaded through (chosen).** `generate` takes a state and a function from a state and a
    length to some bytes and the next state, and gives back the last state with the key. PawPrint's state is its
@@ -126,27 +127,33 @@ An RSA key stays a record that anyone can fill in, because PawPrint has to hold 
 
 ## Stages
 
-One pull request each. The first four are here, change no answer that a guest can see, and are checked by the guest
+One pull request each. The first five are here, change no answer that a guest can see, and are checked by the guest
 tests of `NativeCryptoNative.fs`.
 
 1. **Names and files.** The first two rows of the table, and the source and test files divided. Nothing but names and
    places changes.
 2. **Elliptic-curve keys that cannot be wrong.**
 3. **RSA without OpenSSL's habits.**
-4. **The loops that draw randomness**, moved out of `NativeCryptoNative.fs`. A test first records the keys and
-   signatures that some seeds give, and they must not change.
-5. **The new repository.** The files as they then are, under a new namespace. Stage 6's pull request shows by script that
-   nothing else changed. The build, CI, analysers, API baseline and packaging are
+4. **Bytes in one type.** Whatever public function still takes or gives a `byte[]` does so in `ImmutableArray<byte>`.
+   The functions on a single block of AES or triple DES, which nothing outside the algorithms calls, become internal
+   instead.
+5. **The loops that draw randomness**, moved out of `NativeCryptoNative.fs`. A test first records the keys, signatures
+   and PKCS#1 ciphertexts that some seeds give, among them seeds that make each loop draw again, and the next random
+   bytes after each. None of them may change.
+6. **The new repository.** The files as they then are, under a new namespace. Stage 7's pull request shows by script
+   that nothing else changed. The build, CI, analysers, API baseline and packaging are
    `WoofWare.CorrectlyRoundedMath`'s. In addition:
-   * a test that the library's IL refers only to a listed set of base library types, so that it cannot come to read
-     the host, or to call `System.Security.Cryptography`;
+   * a test that the library's IL refers only to listed members of the base library, so that it cannot come to read the
+     host, or to call `System.Security.Cryptography`. A list of types would not do: `CultureInfo.InvariantCulture` is
+     needed, and `CultureInfo.CurrentCulture` reads the host. `TestNoHostReads` is the model, and it stops covering this
+     code at stage 7;
    * CI on Linux, where the host has SHA-3, and on macOS;
    * tests in Debug and Release.
-6. **PawPrint takes the package**, and deletes its copy and the tests that moved. This needs the first version to be
+7. **PawPrint takes the package**, and deletes its copy and the tests that moved. This needs the first version to be
    on nuget.org. It touches the project file, `nix/deps.json`, `scripts/package-dependencies.json` and the footprint,
    and closes Decision A of the symmetric plan in favour of its second option. The tests here that run a guest stay.
 
-Between stages 5 and 6 there are two copies, so no algorithm changes here in that time.
+Between stages 6 and 7 there are two copies, so no algorithm changes here in that time.
 
 ## What only Patrick can do
 
