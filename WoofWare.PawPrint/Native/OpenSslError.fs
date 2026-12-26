@@ -26,13 +26,13 @@ type OpenSslError =
     /// `EVP_KDF_derive` for HKDF's extraction, asked for an output that is not the digest's length.
     | HkdfWrongOutputLength
     /// The shim's check of an RSA key it has decoded.
-    | InvalidRsaKey of RsaKeyFault
+    | InvalidRsaKey of OpenSslRsaKeyFault
     /// `EVP_PKEY_sign` for RSA, or the shim's check before it.
-    | RsaSigning of RsaSigningFailure
+    | RsaSigning of OpenSslRsaSigningFailure
     /// `EVP_PKEY_encrypt` for RSA.
-    | RsaEncryption of RsaEncryptionFailure
+    | RsaEncryption of OpenSslRsaEncryptionFailure
     /// `EVP_PKEY_decrypt` for RSA, or the shim's check before it.
-    | RsaDecryption of RsaDecryptionFailure
+    | RsaDecryption of OpenSslRsaDecryptionFailure
     /// An elliptic curve key with numbers that cannot be its own.
     | InvalidEcKey of EcKeyFault
     /// A hash that cannot be signed with an elliptic curve key.
@@ -65,22 +65,22 @@ module OpenSslError =
             OpenSslError.PassedNullParameter
             OpenSslError.HkdfNoOutput
             OpenSslError.HkdfWrongOutputLength
-            OpenSslError.InvalidRsaKey RsaKeyFault.OutOfRange
-            OpenSslError.InvalidRsaKey RsaKeyFault.ModulusTooLarge
-            OpenSslError.InvalidRsaKey RsaKeyFault.BadPublicExponent
-            OpenSslError.InvalidRsaKey RsaKeyFault.ModulusIsNotProduct
-            OpenSslError.InvalidRsaKey RsaKeyFault.PrimeIsOne
-            OpenSslError.InvalidRsaKey RsaKeyFault.ExponentsAreNotInverse
-            OpenSslError.InvalidRsaKey RsaKeyFault.BadDP
-            OpenSslError.InvalidRsaKey RsaKeyFault.BadDQ
-            OpenSslError.InvalidRsaKey RsaKeyFault.PrimesNotCoprime
-            OpenSslError.InvalidRsaKey RsaKeyFault.BadInverseQ
-            OpenSslError.RsaSigning RsaSigningFailure.NoPrivateKey
-            OpenSslError.RsaSigning RsaSigningFailure.WrongHashLength
-            OpenSslError.RsaSigning (RsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pkcs1)
-            OpenSslError.RsaSigning (RsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pss)
-            OpenSslError.RsaEncryption RsaEncryptionFailure.BadPublicExponent
-            OpenSslError.RsaEncryption RsaEncryptionFailure.EvenModulus
+            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.OutOfRange)
+            OpenSslError.InvalidRsaKey OpenSslRsaKeyFault.ModulusTooLarge
+            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.BadPublicExponent)
+            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.ModulusIsNotProduct)
+            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.PrimeIsOne)
+            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.ExponentsAreNotInverse)
+            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.BadDP)
+            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.BadDQ)
+            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.PrimesNotCoprime)
+            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.BadInverseQ)
+            OpenSslError.RsaSigning OpenSslRsaSigningFailure.NoPrivateKey
+            OpenSslError.RsaSigning OpenSslRsaSigningFailure.WrongHashLength
+            OpenSslError.RsaSigning (OpenSslRsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pkcs1)
+            OpenSslError.RsaSigning (OpenSslRsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pss)
+            OpenSslError.RsaEncryption OpenSslRsaEncryptionFailure.BadPublicExponent
+            OpenSslError.RsaEncryption OpenSslRsaEncryptionFailure.EvenModulus
             OpenSslError.InvalidEcKey EcKeyFault.PointNotOnCurve
             OpenSslError.InvalidEcKey EcKeyFault.CoordinatesNotReduced
             OpenSslError.InvalidEcKey EcKeyFault.PrivateNumberOutOfRange
@@ -91,15 +91,15 @@ module OpenSslError =
             OpenSslError.EcAgreement EcAgreementFailure.DifferentCurves
             OpenSslError.EcAgreement EcAgreementFailure.NoPrivateKey
             for padding in [ RsaEncryptionPadding.Pkcs1 ; RsaEncryptionPadding.Oaep ] do
-                OpenSslError.RsaEncryption (RsaEncryptionFailure.MessageTooLong padding)
-                OpenSslError.RsaDecryption (RsaDecryptionFailure.NoPrivateKey padding)
-                OpenSslError.RsaDecryption (RsaDecryptionFailure.CiphertextTooLarge padding)
-                OpenSslError.RsaDecryption (RsaDecryptionFailure.EvenModulus padding)
-                OpenSslError.RsaDecryption (RsaDecryptionFailure.BadPadding padding)
+                OpenSslError.RsaEncryption (OpenSslRsaEncryptionFailure.MessageTooLong padding)
+                OpenSslError.RsaDecryption (OpenSslRsaDecryptionFailure.NoPrivateKey padding)
+                OpenSslError.RsaDecryption (OpenSslRsaDecryptionFailure.CiphertextTooLarge padding)
+                OpenSslError.RsaDecryption (OpenSslRsaDecryptionFailure.EvenModulus padding)
+                OpenSslError.RsaDecryption (OpenSslRsaDecryptionFailure.BadPadding padding)
         ]
 
     /// The code and text of an error in an RSA key, the text without the code.
-    let private rsaKeyReport (version : OpenSslVersion) (fault : RsaKeyFault) : uint32 * string =
+    let private rsaKeyReport (version : OpenSslVersion) (fault : OpenSslRsaKeyFault) : uint32 * string =
         // On 1.1.1 the shim reports an error of its own under a function numbered 0, whose name OpenSSL gives
         // as the library's.
         let evp, rsa, bignum =
@@ -121,95 +121,101 @@ module OpenSslError =
                 (fun reason _ _ text -> 0x01800000u + reason, $"bignum routines::%s{text}")
 
         match fault with
-        | RsaKeyFault.OutOfRange -> evp 0x72u "decode error"
-        | RsaKeyFault.ModulusTooLarge -> rsa 0x69u "modulus too large"
-        | RsaKeyFault.BadPublicExponent -> rsa 0x65u "bad e value"
-        | RsaKeyFault.ModulusIsNotProduct -> rsa 0x7Fu "n does not equal p q"
-        | RsaKeyFault.PrimeIsOne -> bignum 0x67u "BN_div" 0x6Bu "div by zero"
-        | RsaKeyFault.ExponentsAreNotInverse -> rsa 0x7Bu "d e not congruent to 1"
-        | RsaKeyFault.BadDP -> rsa 0x7Cu "dmp1 not congruent to d"
-        | RsaKeyFault.BadDQ -> rsa 0x7Du "dmq1 not congruent to d"
-        | RsaKeyFault.PrimesNotCoprime -> bignum 0x6Cu "BN_mod_inverse" 0x6Eu "no inverse"
-        | RsaKeyFault.BadInverseQ -> rsa 0x7Eu "iqmp not inverse of q"
+        | OpenSslRsaKeyFault.Numbers RsaKeyFault.OutOfRange -> evp 0x72u "decode error"
+        | OpenSslRsaKeyFault.ModulusTooLarge -> rsa 0x69u "modulus too large"
+        | OpenSslRsaKeyFault.Numbers RsaKeyFault.BadPublicExponent -> rsa 0x65u "bad e value"
+        | OpenSslRsaKeyFault.Numbers RsaKeyFault.ModulusIsNotProduct -> rsa 0x7Fu "n does not equal p q"
+        | OpenSslRsaKeyFault.Numbers RsaKeyFault.PrimeIsOne -> bignum 0x67u "BN_div" 0x6Bu "div by zero"
+        | OpenSslRsaKeyFault.Numbers RsaKeyFault.ExponentsAreNotInverse -> rsa 0x7Bu "d e not congruent to 1"
+        | OpenSslRsaKeyFault.Numbers RsaKeyFault.BadDP -> rsa 0x7Cu "dmp1 not congruent to d"
+        | OpenSslRsaKeyFault.Numbers RsaKeyFault.BadDQ -> rsa 0x7Du "dmq1 not congruent to d"
+        | OpenSslRsaKeyFault.Numbers RsaKeyFault.PrimesNotCoprime -> bignum 0x6Cu "BN_mod_inverse" 0x6Eu "no inverse"
+        | OpenSslRsaKeyFault.Numbers RsaKeyFault.BadInverseQ -> rsa 0x7Eu "iqmp not inverse of q"
 
     /// The code and text of a failure to sign, the text without the code.
-    let private rsaSigningReport (version : OpenSslVersion) (failure : RsaSigningFailure) : uint32 * string =
+    let private rsaSigningReport (version : OpenSslVersion) (failure : OpenSslRsaSigningFailure) : uint32 * string =
         match version with
         | OpenSslVersion.V1_1_1w ->
             match failure with
             // The shim's own, under a function that OpenSSL has no name for.
-            | RsaSigningFailure.NoPrivateKey -> 0x04084093u, "rsa routines::value missing"
-            | RsaSigningFailure.WrongHashLength -> 0x0408E08Fu, "rsa routines:pkey_rsa_sign:invalid digest length"
-            | RsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pkcs1 ->
+            | OpenSslRsaSigningFailure.NoPrivateKey -> 0x04084093u, "rsa routines::value missing"
+            | OpenSslRsaSigningFailure.WrongHashLength ->
+                0x0408E08Fu, "rsa routines:pkey_rsa_sign:invalid digest length"
+            | OpenSslRsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pkcs1 ->
                 0x04075070u, "rsa routines:RSA_sign:digest too big for rsa key"
-            | RsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pss ->
+            | OpenSslRsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pss ->
                 0x0409806Eu, "rsa routines:RSA_padding_add_PKCS1_PSS_mgf1:data too large for key size"
         | OpenSslVersion.V3_0_2
         | OpenSslVersion.V3_0_22 ->
             match failure with
-            | RsaSigningFailure.WrongHashLength -> 0x1C8000A6u, "Provider routines::invalid digest length"
-            | RsaSigningFailure.NoPrivateKey
-            | RsaSigningFailure.KeyTooSmall _ -> 0x1C880004u, "Provider routines::RSA lib"
+            | OpenSslRsaSigningFailure.WrongHashLength -> 0x1C8000A6u, "Provider routines::invalid digest length"
+            | OpenSslRsaSigningFailure.NoPrivateKey
+            | OpenSslRsaSigningFailure.KeyTooSmall _ -> 0x1C880004u, "Provider routines::RSA lib"
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 -> 0x030000EAu, "digital envelope routines::provider signature failure"
 
     /// The code and text of a failure to encrypt, the text without the code.
-    let private rsaEncryptionReport (version : OpenSslVersion) (failure : RsaEncryptionFailure) : uint32 * string =
+    let private rsaEncryptionReport
+        (version : OpenSslVersion)
+        (failure : OpenSslRsaEncryptionFailure)
+        : uint32 * string
+        =
         match version with
         | OpenSslVersion.V1_1_1w ->
             match failure with
-            | RsaEncryptionFailure.BadPublicExponent -> 0x04068065u, "rsa routines:rsa_ossl_public_encrypt:bad e value"
-            | RsaEncryptionFailure.MessageTooLong RsaEncryptionPadding.Pkcs1 ->
+            | OpenSslRsaEncryptionFailure.BadPublicExponent ->
+                0x04068065u, "rsa routines:rsa_ossl_public_encrypt:bad e value"
+            | OpenSslRsaEncryptionFailure.MessageTooLong RsaEncryptionPadding.Pkcs1 ->
                 0x0406D06Eu, "rsa routines:RSA_padding_add_PKCS1_type_2:data too large for key size"
-            | RsaEncryptionFailure.MessageTooLong RsaEncryptionPadding.Oaep ->
+            | OpenSslRsaEncryptionFailure.MessageTooLong RsaEncryptionPadding.Oaep ->
                 0x0409A06Eu, "rsa routines:RSA_padding_add_PKCS1_OAEP_mgf1:data too large for key size"
-            | RsaEncryptionFailure.EvenModulus -> 0x0306E06Cu, "bignum routines:BN_mod_inverse:no inverse"
+            | OpenSslRsaEncryptionFailure.EvenModulus -> 0x0306E06Cu, "bignum routines:BN_mod_inverse:no inverse"
         | OpenSslVersion.V3_0_2
         | OpenSslVersion.V3_0_22
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 ->
             match failure with
-            | RsaEncryptionFailure.BadPublicExponent -> 0x02000065u, "rsa routines::bad e value"
-            | RsaEncryptionFailure.MessageTooLong _ -> 0x0200006Eu, "rsa routines::data too large for key size"
-            | RsaEncryptionFailure.EvenModulus -> 0x0180006Cu, "bignum routines::no inverse"
+            | OpenSslRsaEncryptionFailure.BadPublicExponent -> 0x02000065u, "rsa routines::bad e value"
+            | OpenSslRsaEncryptionFailure.MessageTooLong _ -> 0x0200006Eu, "rsa routines::data too large for key size"
+            | OpenSslRsaEncryptionFailure.EvenModulus -> 0x0180006Cu, "bignum routines::no inverse"
 
     /// The code and text of a failure to decrypt, the text without the code. `None` if `version` has not been
     /// seen to report it.
     let private rsaDecryptionReport
         (version : OpenSslVersion)
-        (failure : RsaDecryptionFailure)
+        (failure : OpenSslRsaDecryptionFailure)
         : (uint32 * string) option
         =
         match version with
         | OpenSslVersion.V1_1_1w ->
             match failure with
-            | RsaDecryptionFailure.NoPrivateKey _ -> Some (0x04084093u, "rsa routines::value missing")
-            | RsaDecryptionFailure.CiphertextTooLarge _ ->
+            | OpenSslRsaDecryptionFailure.NoPrivateKey _ -> Some (0x04084093u, "rsa routines::value missing")
+            | OpenSslRsaDecryptionFailure.CiphertextTooLarge _ ->
                 Some (0x04065084u, "rsa routines:rsa_ossl_private_decrypt:data too large for modulus")
             // The shim has looked for the private key first.
-            | RsaDecryptionFailure.EvenModulus _ -> None
-            | RsaDecryptionFailure.BadPadding RsaEncryptionPadding.Pkcs1 ->
+            | OpenSslRsaDecryptionFailure.EvenModulus _ -> None
+            | OpenSslRsaDecryptionFailure.BadPadding RsaEncryptionPadding.Pkcs1 ->
                 Some (0x04065072u, "rsa routines:rsa_ossl_private_decrypt:padding check failed")
-            | RsaDecryptionFailure.BadPadding RsaEncryptionPadding.Oaep ->
+            | OpenSslRsaDecryptionFailure.BadPadding RsaEncryptionPadding.Oaep ->
                 Some (0x04099079u, "rsa routines:RSA_padding_check_PKCS1_OAEP_mgf1:oaep decoding error")
         | OpenSslVersion.V3_0_2
         | OpenSslVersion.V3_0_22
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 ->
             match failure with
-            | RsaDecryptionFailure.NoPrivateKey RsaEncryptionPadding.Pkcs1 ->
+            | OpenSslRsaDecryptionFailure.NoPrivateKey RsaEncryptionPadding.Pkcs1 ->
                 Some (0x020000B3u, "rsa routines::missing private key")
-            | RsaDecryptionFailure.CiphertextTooLarge RsaEncryptionPadding.Pkcs1 ->
+            | OpenSslRsaDecryptionFailure.CiphertextTooLarge RsaEncryptionPadding.Pkcs1 ->
                 Some (0x02000084u, "rsa routines::data too large for modulus")
-            | RsaDecryptionFailure.EvenModulus RsaEncryptionPadding.Pkcs1 ->
+            | OpenSslRsaDecryptionFailure.EvenModulus RsaEncryptionPadding.Pkcs1 ->
                 Some (0x0180006Cu, "bignum routines::no inverse")
-            | RsaDecryptionFailure.BadPadding RsaEncryptionPadding.Pkcs1 ->
+            | OpenSslRsaDecryptionFailure.BadPadding RsaEncryptionPadding.Pkcs1 ->
                 Some (0x02000072u, "rsa routines::padding check failed")
-            | RsaDecryptionFailure.NoPrivateKey RsaEncryptionPadding.Oaep
-            | RsaDecryptionFailure.CiphertextTooLarge RsaEncryptionPadding.Oaep
-            | RsaDecryptionFailure.EvenModulus RsaEncryptionPadding.Oaep ->
+            | OpenSslRsaDecryptionFailure.NoPrivateKey RsaEncryptionPadding.Oaep
+            | OpenSslRsaDecryptionFailure.CiphertextTooLarge RsaEncryptionPadding.Oaep
+            | OpenSslRsaDecryptionFailure.EvenModulus RsaEncryptionPadding.Oaep ->
                 Some (0x1C8000A2u, "Provider routines::failed to decrypt")
-            | RsaDecryptionFailure.BadPadding RsaEncryptionPadding.Oaep ->
+            | OpenSslRsaDecryptionFailure.BadPadding RsaEncryptionPadding.Oaep ->
                 Some (0x02000079u, "rsa routines::oaep decoding error")
 
     /// The code and text of a failure to sign with an elliptic curve key, the text without the code. `None` where

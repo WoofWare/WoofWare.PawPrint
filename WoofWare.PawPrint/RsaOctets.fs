@@ -7,7 +7,7 @@ open System.Numerics
 
 /// What the encodings of PKCS#1 (RFC 8017) are made with, for signatures and for encryption alike.
 [<RequireQualifiedAccess>]
-module RsaOctets =
+module internal RsaOctets =
     /// The number that `bytes` make, the greatest first.
     let toInteger (bytes : byte[]) : BigInteger =
         BigInteger (ReadOnlySpan<byte> bytes, isUnsigned = true, isBigEndian = true)

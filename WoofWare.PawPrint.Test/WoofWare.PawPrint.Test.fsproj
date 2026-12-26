@@ -656,6 +656,7 @@
     <Compile Include="TestRsaEncryption.fs" />
     <Compile Include="TestRsaEncryptionNatives.fs" />
     <Compile Include="TestRsaKeyGeneration.fs" />
+    <Compile Include="TestOpenSslRsa.fs" />
     <Compile Include="TestRsaKeyGenerationNatives.fs" />
     <Compile Include="TestEcCurve.fs" />
     <Compile Include="TestEcKey.fs" />

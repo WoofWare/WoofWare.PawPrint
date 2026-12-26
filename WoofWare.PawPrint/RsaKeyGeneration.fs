@@ -3,7 +3,7 @@ namespace WoofWare.PawPrint
 open System.Collections.Immutable
 open System.Numerics
 
-/// How OpenSSL makes an RSA key, in what a caller can tell from the key. The public exponent is always 65537.
+/// How an RSA key is made. The public exponent is always 65537.
 [<RequireQualifiedAccess>]
 type RsaKeyGenerationMethod =
     /// Both primes have their top two bits set, P is the greater, and the private exponent is the public one's
@@ -66,7 +66,8 @@ module RsaKeyGeneration =
     /// How many bits each prime of a key of `bits` bits has. `bits` must be even.
     let private primeBits (bits : int) : int = bits / 2
 
-    /// How many bits OpenSSL gives the prime factors that SP 800-56B wants in `p - 1` and `p + 1`.
+    /// How many bits the prime factors have that SP 800-56B wants in `p - 1` and `p + 1`: the fewest that FIPS 186-5
+    /// allows.
     let private auxiliaryBits (bits : int) : int =
         if bits >= 4096 then
             201
@@ -75,7 +76,7 @@ module RsaKeyGeneration =
         elif bits >= 2048 then
             141
         else
-            failwith $"OpenSSL makes no key of %d{bits} bits by SP 800-56B, which takes at least 2048."
+            invalidArg (nameof bits) $"SP 800-56B makes no key of %d{bits} bits, but only of 2048 or more"
 
     let private bytesFor (bits : int) : int = (bits + 7) / 8
 
@@ -137,13 +138,13 @@ module RsaKeyGeneration =
         | _ -> None
 
     /// The key of `bits` bits with the primes `first` and `second`, each from `tryPrime` with the same `method`
-    /// and `bits`. `None` if OpenSSL would not take them together, and `second` has to be found again.
+    /// and `bits`. `None` if they do not go together, and `second` has to be found again.
     let tryKey
         (method : RsaKeyGenerationMethod)
         (bits : int)
         (first : BigInteger)
         (second : BigInteger)
-        : RsaKey option
+        : RsaPrivateKey option
         =
         let areFarApart =
             match method with
@@ -186,17 +187,16 @@ module RsaKeyGeneration =
         else
 
         {
-            Modulus = p * q
-            PublicExponent = publicExponent
-            Private =
-                Some
-                    {
-                        Exponent = exponent
-                        P = p
-                        Q = q
-                        DP = exponent % pLess1
-                        DQ = exponent % qLess1
-                        InverseQ = inverse p q
-                    }
+            Public =
+                {
+                    Modulus = p * q
+                    PublicExponent = publicExponent
+                }
+            Exponent = exponent
+            P = p
+            Q = q
+            DP = exponent % pLess1
+            DQ = exponent % qLess1
+            InverseQ = inverse p q
         }
         |> Some
