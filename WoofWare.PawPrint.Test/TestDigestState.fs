@@ -10,7 +10,7 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// Every modelled digest against the host's implementation of the same algorithm, which is the
+/// Every digest against the host's implementation of the same algorithm, which is the
 /// oracle throughout: an implementation is never compared with itself.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
@@ -159,7 +159,7 @@ module TestDigestState =
                     ]
             }
 
-    /// Every case of the union, so that an algorithm cannot be modelled without being tested.
+    /// Every case of the union, so that none can be added without being tested.
     let private algorithms : DigestAlgorithm list =
         FSharpType.GetUnionCases typeof<DigestAlgorithm>
         |> Seq.map (fun case -> FSharpValue.MakeUnion (case, [||]) |> unbox<DigestAlgorithm>)
@@ -233,8 +233,7 @@ module TestDigestState =
 
     /// A chunking of `total` bytes. The chunk-size ceiling is itself drawn, so that the runs
     /// cover byte-at-a-time feeding, a handful of bytes, block-sized-ish chunks and one big
-    /// chunk; and an empty chunk is thrown in now and then, since `ReadOnlySpan.IsEmpty` guards
-    /// in CoreLib are the only thing keeping those away from the real implementation.
+    /// chunk; and an empty chunk is thrown in now and then.
     let private genChunks (total : int) : Gen<int list> =
         gen {
             let! maxChunk =
@@ -327,8 +326,7 @@ module TestDigestState =
 
     /// `digest` is a pure function of the state: taking it after any prefix of the chunks gives
     /// the host's digest of that prefix, and the same state then continues to the whole
-    /// message. This is what lets `EvpDigestCurrent` be answered from the live context without a
-    /// copy.
+    /// message.
     [<TestCaseSource(nameof algorithms)>]
     let ``taking the digest of a prefix does not disturb the computation`` (algorithm : DigestAlgorithm) : unit =
         HostDigest.require algorithm

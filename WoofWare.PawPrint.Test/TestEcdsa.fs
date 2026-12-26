@@ -12,8 +12,8 @@ open NUnit.Framework
 open WoofWare.PawPrint
 
 /// ECDSA against the host's. The host's verifier need not read a malformed signature as OpenSSL does, so what
-/// OpenSSL makes of those was measured on real .NET 10 and 11 over every OpenSSL that `OpenSslVersion` names, which
-/// agree.
+/// OpenSSL makes of those was measured on real .NET 10 and 11 over OpenSSL 1.1.1w, 3.0.2, 3.0.22, 3.5.10 and 3.6.5,
+/// which agree.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestEcdsa =
@@ -81,7 +81,7 @@ module TestEcdsa =
         key.Host.VerifyHash (hash, signature, DSASignatureFormat.Rfc3279DerSequence)
 
     [<TestCaseSource(nameof curves)>]
-    let ``the host and PawPrint accept each other's signatures, and not of another hash`` (curve : EcCurve) : unit =
+    let ``the host accepts our signatures, and we the host's, and not of another hash`` (curve : EcCurve) : unit =
         use key = makeKey curve
 
         let bytes (count : int) : Gen<byte[]> =

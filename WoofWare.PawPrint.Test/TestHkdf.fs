@@ -29,7 +29,7 @@ module TestHkdf =
         | DigestAlgorithm.Sha3_384 -> HashAlgorithmName.SHA3_384
         | DigestAlgorithm.Sha3_512 -> HashAlgorithmName.SHA3_512
 
-    /// Every case of the union, so that a digest cannot be modelled without its HKDF being tested.
+    /// Every case of the union, so that a digest cannot be added without its HKDF being tested.
     let private algorithms : DigestAlgorithm list =
         FSharpType.GetUnionCases typeof<DigestAlgorithm>
         |> Seq.map (fun case -> FSharpValue.MakeUnion (case, [||]) |> unbox<DigestAlgorithm>)

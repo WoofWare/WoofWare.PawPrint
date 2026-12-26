@@ -9,7 +9,7 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// AES and triple DES in every modelled mode, against the host's implementations.
+/// AES and triple DES in every mode, against the host's implementations.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestBlockCipherState =

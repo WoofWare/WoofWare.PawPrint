@@ -4,7 +4,7 @@ open System
 open System.Buffers.Binary
 open System.Collections.Immutable
 
-/// KBKDF in counter mode (NIST SP 800-108), over HMAC with a modelled digest, and with the counter and the
+/// KBKDF in counter mode (NIST SP 800-108), over HMAC, and with the counter and the
 /// output's length each encoded in 32 bits.
 [<RequireQualifiedAccess>]
 module Kbkdf =
