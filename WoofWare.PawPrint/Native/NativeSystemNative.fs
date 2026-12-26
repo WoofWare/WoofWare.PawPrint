@@ -5693,6 +5693,7 @@ module NativeSystemNative =
                 failwith
                     $"%s{operation}: thread %O{ctx.Thread} entered an flock while its task is parked in an accept. A task blocks in one syscall at a time, so the accept's completion failed to clear its record (this is an interpreter bug)."
             | Some (ParkedSyscall.PipeRead _ as other)
+            | Some (ParkedSyscall.SendFile _ as other)
             | Some (ParkedSyscall.PipeWrite _ as other)
             | Some (ParkedSyscall.SigSuspend as other)
             | Some (ParkedSyscall.Sleep _ as other)
@@ -8135,6 +8136,7 @@ module NativeSystemNative =
             | Some (ParkedSyscall.Poll _)
             | Some (ParkedSyscall.KqueuePoll _)
             | Some (ParkedSyscall.PipeRead _)
+            | Some (ParkedSyscall.SendFile _)
             | Some (ParkedSyscall.PipeWrite _)
             | Some ParkedSyscall.SigSuspend
             | Some (ParkedSyscall.Sleep _)
@@ -9005,6 +9007,180 @@ module NativeSystemNative =
             NativeCall.refuseDeclaration
                 ctx
                 "int (nint socket, byte* buffer, int bufferLen, int flags, int* sent), which may return an enum over int, and where flags may be an enum over int"
+
+    let private sendFile (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_SendFile(intptr_t out_fd, intptr_t in_fd, int64_t offset, int64_t
+        // count, int64_t* sent)` (pal_networking.c), which returns the PAL's error. Built for
+        // Linux it is
+        //
+        //     while ((res = sendfile(outfd, infd, &offtOffset, (size_t)count)) < 0 && errno == EINTR);
+        //
+        // storing the count, or 0 for a failure, through `sent`. Built for Darwin it stores 0
+        // there first, and then loops, each call given what is left of `count` in a cell of the
+        // shim's own, `len`, and every one of them the offset it was itself given:
+        //
+        //     off_t len = count;
+        //     ssize_t res = sendfile(infd, outfd, offtOffset, &len, NULL, 0);
+        //     if (res != -1) { *sent += len; return Error_SUCCESS; }
+        //     if (errno == EAGAIN || errno == EINTR)
+        //     {
+        //         *sent += len; offset += len; count -= len;
+        //         if (count == 0) return Error_SUCCESS;
+        //         if (errno == EINTR) continue;
+        //     }
+        //     return SystemNative_ConvertErrorPlatformToPal(errno);
+        //
+        // So a call made again after EINTR sends the file's first bytes a second time. And one the
+        // kernel restarts reads its count from `len`, by then how many bytes it had sent, so it
+        // sends that many from the first offset, or the rest of the file if it had sent none:
+        // https://github.com/dotnet/runtime/issues/139898. That is a bug of the shim's, and
+        // PawPrint refuses a call that a signal interrupts on Darwin.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64
+            ConcretePointer _ ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            let operation = "SystemNative_SendFile"
+            let outFd = fdArgument operation instruction.Arguments.[0]
+            let inFd = fdArgument operation instruction.Arguments.[1]
+            let offset = NativeCall.int64Argument operation instruction.Arguments.[2]
+            let count = NativeCall.int64Argument operation instruction.Arguments.[3]
+            let sentArgument = bufferPointerArgument operation "sent" instruction.Arguments.[4]
+            let flavour = SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform
+
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
+                state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            let storeSent (count : int64) (state : IlMachineState) : IlMachineState =
+                let bytes = Array.zeroCreate<byte> 8
+                BinaryPrimitives.WriteInt64LittleEndian (Span<byte> bytes, count)
+
+                writeBytesThrough
+                    ctx
+                    operation
+                    (requireUnscreenedStorage operation "sent" sentArgument)
+                    (ImmutableArray.CreateRange bytes)
+                    state
+
+            // `*sent += len`, of whatever the caller's cell holds by then.
+            let addSent (count : int64) (state : IlMachineState) : IlMachineState =
+                let held =
+                    readBytesThrough ctx operation (requireUnscreenedStorage operation "sent" sentArgument) 8 state
+
+                storeSent (BinaryPrimitives.ReadInt64LittleEndian (held.AsSpan ()) + count) state
+
+            let kernelCall
+                (call : unit -> ProcessFate<SendFileOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>)
+                =
+                try
+                    call ()
+                with :? UnmodelledException as e ->
+                    KernelRefusal.fail $"%s{operation}: from fd %d{inFd} to fd %d{outFd}" e
+
+            /// What `fate` leaves the guest with, of a call made in `state`.
+            let finish
+                (state : IlMachineState)
+                (fate : ProcessFate<SendFileOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>)
+                : NativeHandlerResult
+                =
+                let answered
+                    (answer : SendFileAnswer)
+                    (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+                    : NativeHandlerResult
+                    =
+                    match flavour, answer with
+                    | SimulatedUnixFlavour.Linux, SendFileAnswer.Completed sent ->
+                        withAnswered system state |> storeSent sent |> complete UnixErrorPal.palSuccess
+                    | SimulatedUnixFlavour.Linux, SendFileAnswer.Failed (error, _) ->
+                        withErrno ctx error system state
+                        |> storeSent 0L
+                        |> complete (UnixErrorPal.toPal error)
+                    | SimulatedUnixFlavour.Darwin, SendFileAnswer.Completed sent ->
+                        withAnswered system state |> addSent sent |> complete UnixErrorPal.palSuccess
+                    | SimulatedUnixFlavour.Darwin, SendFileAnswer.Failed (UnixError.EAGAIN, sent) ->
+                        let state = withErrno ctx UnixError.EAGAIN system state |> addSent sent
+
+                        if count = sent then
+                            complete UnixErrorPal.palSuccess state
+                        else
+                            complete (UnixErrorPal.toPal UnixError.EAGAIN) state
+                    | SimulatedUnixFlavour.Darwin, SendFileAnswer.Failed (error, _) ->
+                        withErrno ctx error system state |> complete (UnixErrorPal.toPal error)
+
+                match fate with
+                | ProcessFate.Continues (SendFileOutcome.Interrupted sent, system) ->
+                    match flavour with
+                    | SimulatedUnixFlavour.Linux -> callAgainAfterSignal ctx operation None system state
+                    | SimulatedUnixFlavour.Darwin ->
+                        failwith
+                            $"%s{operation}: from fd %d{inFd} to fd %d{outFd}: a signal interrupted the call when it had sent %d{sent} of %d{count} bytes. On macOS, .NET then sends the wrong bytes of the file, which is a known bug (https://github.com/dotnet/runtime/issues/139898) that PawPrint does not reproduce."
+                | ProcessFate.Continues (SendFileOutcome.WouldBlock _, system) ->
+                    // Park re-entrantly, as `SystemNative_Send` does: the kernel holds the file and
+                    // the rest of the call.
+                    state.MapKernel (EmulatedKernel.withUnix system)
+                    |> Scheduler.parkInSyscall ctx.Thread
+                    |> NativeHandlerResult.blockedRetainingFrame
+                | ProcessFate.Continues (SendFileOutcome.Returns answer, system) -> answered answer system
+                | ProcessFate.Continues (SendFileOutcome.ReturnsRaising (answer, raised), system) ->
+                    // Delivered as a send's is.
+                    match
+                        NativeLibc.screenRaisedSignal
+                            state.Kernel.UnixPlatform
+                            (state.Kernel.Caller ctx.Thread)
+                            state.Kernel.Leader
+                            state.Kernel.PosixSignalShim
+                            state.Kernel.System
+                            raised
+                            system
+                    with
+                    | Some refusal ->
+                        failwith
+                            $"%s{operation}: from fd %d{inFd} to fd %d{outFd}: the call raised %O{raised.Signal}, which is not modelled: %s{UnmodelledSelfSignal.describe refusal}"
+                    | None -> answered answer system
+                | ProcessFate.ProcessEnded (ended, remaining) ->
+                    match EndedProcess.termination ended with
+                    | ProcessTermination.Signaled _ ->
+                        ExecutionResult.SignalTerminated (
+                            state,
+                            {
+                                Ended = ended
+                                Remaining = remaining
+                            }
+                        )
+                        |> NativeHandlerResult.ofExecutionResult
+                    | ProcessTermination.Exited _ ->
+                        failwith
+                            $"%s{operation}: from fd %d{inFd} to fd %d{outFd}: a sendfile ended the process with an exit status (%O{EndedProcess.termination ended}), which only an exit can"
+
+            match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
+            | Some (ParkedSyscall.SendFile _) ->
+                kernelCall (fun () -> UnixReadWrite.finishSendFile (state.Kernel.Caller ctx.Thread) state.Kernel.System)
+                |> finish state
+            | None ->
+                let state =
+                    match flavour with
+                    | SimulatedUnixFlavour.Linux -> state
+                    | SimulatedUnixFlavour.Darwin -> storeSent 0L state
+
+                kernelCall (fun () ->
+                    UnixReadWrite.sendfile (state.Kernel.Caller ctx.Thread) outFd inFd offset count state.Kernel.System
+                )
+                |> finish state
+            | Some other ->
+                failwith
+                    $"%s{operation}: thread %O{ctx.Thread} entered it with its task parked in %A{other}, which no path through it leaves (this is an interpreter bug)."
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (nint out_fd, nint in_fd, long offset, long count, long* sent), which may return an enum over int"
 
     let private sendMessage (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -10962,6 +11138,7 @@ module NativeSystemNative =
                 failwith
                     $"%s{operation}: thread %O{ctx.Thread} entered a socket wait while its task is parked in an accept. A task blocks in one syscall at a time, so the accept's completion failed to clear its record (this is an interpreter bug)."
             | Some (ParkedSyscall.PipeRead _ as other)
+            | Some (ParkedSyscall.SendFile _ as other)
             | Some (ParkedSyscall.PipeWrite _ as other)
             | Some (ParkedSyscall.SigSuspend as other)
             | Some (ParkedSyscall.Sleep _ as other)
@@ -11308,6 +11485,7 @@ module NativeSystemNative =
             | Some (ParkedSyscall.Flock _)
             | Some (ParkedSyscall.Accept _)
             | Some (ParkedSyscall.PipeRead _)
+            | Some (ParkedSyscall.SendFile _)
             | Some (ParkedSyscall.PipeWrite _)
             | Some ParkedSyscall.SigSuspend
             | Some (ParkedSyscall.Sleep _)
@@ -12462,6 +12640,7 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Disconnect"), disconnect
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Receive"), receive
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Send"), send
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SendFile"), sendFile
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SendMessage"), sendMessage
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetBytesAvailable"), getBytesAvailable
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetSockOpt"), setSockOpt
