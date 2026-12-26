@@ -126,6 +126,8 @@ unsafe class Program
         return LastError() == EAGAIN ? total : -1;
     }
 
+    // A background thread, so that a check which fails while it waits still ends the
+    // process.
     static Thread Later(int milliseconds, Action action)
     {
         var thread = new Thread(() =>
@@ -133,6 +135,7 @@ unsafe class Program
             Thread.Sleep(milliseconds);
             action();
         });
+        thread.IsBackground = true;
         thread.Start();
         return thread;
     }
@@ -187,8 +190,9 @@ unsafe class Program
             vectors[1].Base = Memory + 300;
             WriteBytes(writer, 1, 2, 3);
         });
-        if (SystemNative_ReadV(reader, vectors, 2) != 3) return 1;
-        other.Join();
+        long answer = SystemNative_ReadV(reader, vectors, 2);
+        other.Join(); // It writes to this frame's `vectors`.
+        if (answer != 3) return 1;
         int start = blocking ? 0 : 200;
         int untouched = blocking ? 200 : 0;
         if (Memory[start] != 1 || Memory[start + 100] != 2 || Memory[start + 101] != 3) return 2;
@@ -261,11 +265,13 @@ unsafe class Program
                 }
             }
         });
-        if (SystemNative_WriteV(writer, vectors, 2) != 2 * half) return 1;
+        long written = SystemNative_WriteV(writer, vectors, 2);
+        int closed = SystemNative_Close(writer); // So that the reader ends, whatever was written.
         other.Join();
-        if (came[2 * half - 1] != 7) return 2;
         NativeMemory.Free(bytes);
-        if (SystemNative_Close(reader) != 0 || SystemNative_Close(writer) != 0) return 3;
+        if (written != 2 * half) return 1;
+        if (came[2 * half - 1] != 7) return 2;
+        if (closed != 0 || SystemNative_Close(reader) != 0) return 3;
         return 0;
     }
 
