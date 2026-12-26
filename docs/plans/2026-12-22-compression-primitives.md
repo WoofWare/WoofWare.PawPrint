@@ -1,6 +1,6 @@
 # Implement the compression primitives behind System.IO.Compression
 
-Status: stages 1, 2, 3, 6 and 7 done, and the first two parts of 4.
+Status: stages 1, 2, 3, 5, 6 and 7 done, and all of 4 but level 9.
 
 Written 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
 pins (v10.0.15 and v11.0.0). Neither the shim's C nor the vendored libraries are in the pinned sparse checkout, so they
@@ -166,7 +166,12 @@ One PR each, unless a stage says otherwise.
       they stop at each literal if there is no room for output, where the others stop only at the end of a block. That shows only
       if the stream's header took all the room.
    5. Level 9, which has a search and a hash of its own. `CompressionLevel.SmallestSize` is this one.
-5. **.NET 11's `DeflateReset` and `CompressBound`.**
+5. **.NET 11's `DeflateReset`** (done), which `DeflateEncoder.Reset` calls, and those of `ZLibEncoder` and `GZipEncoder`. *Read and
+   measured*: a stream made after a reset need not be the one that a new compressor would make of the same data, for two reasons.
+   The bytes that the compressor held are still in its window, where its searches look at some of those just after the input
+   (dotnet/runtime#137354). And at level 1, zlib-ng 2.2.5 forgets that it is in the middle of a block only in `deflateInit2`, so
+   if the stream before was left there then the next one lacks its first block's header, and cannot be read (zlib-ng/zlib-ng#2530).
+   PawPrint does both. `CompressBound` refuses by name: .NET 11 declares it, but nothing there calls it (*read*).
 6. **The Brotli decoder**, with its 122,784-byte static dictionary. *Read and measured*: the decoder of the devshell's
    1.2.1 differs from the runtime's 1.1.0 in one case, a metablock with only one type of block that has more elements
    than a block can hold. 1.2.1 answers that with an error, and 1.1.0 can loop for ever, or carry on, depending on how
@@ -187,8 +192,9 @@ One PR each, unless a stage says otherwise.
   parameters and call boundaries, with coverage bounds on the paths that matter (every block type, every refill
   boundary, every error). A decoder is also given corrupted streams, and must fail where the host does with the same
   input consumed.
-* **.NET 11's library is loaded from its own directory** to test Zstandard, because the test process runs on .NET 10, which has
-  none. *Measured*: nixpkgs' .NET 11 has the runtime's own Zstandard linked in, so it is an oracle for both directions.
+* **.NET 11's library is loaded from its own directory** to test Zstandard and `DeflateReset`, because the test process runs on
+  .NET 10, which has neither. *Measured*: nixpkgs' .NET 11 has the runtime's own Zstandard linked in, so it is an oracle for both
+  directions.
 * **The Brotli encoder needs another oracle than the devshell's .NET**, which links a different Brotli (above).
   Microsoft's runtime packs, which `flake.nix` already fetches for their managed assemblies, carry the native library
   too.

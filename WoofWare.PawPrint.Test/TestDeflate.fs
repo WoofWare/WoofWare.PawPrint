@@ -15,7 +15,8 @@ type DeflateLevels =
     | OneToSix = 1
     | SevenAndEight = 2
 
-/// `Deflate` against the `deflate` of the framework this test process runs on, call by call.
+/// `Deflate` against the `deflate` of the framework this test process runs on, or of .NET 11 where only that has what is
+/// needed, call by call.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestDeflate =
@@ -82,88 +83,106 @@ module TestDeflate =
         | DeflateArguments.Valid parameters -> parameters
         | other -> failwith $"expected %A{arguments} to be valid, got %A{other}"
 
-    /// Runs `calls` over `data` on the host and on `Deflate`, comparing each call, and how the stream is then ended. What
-    /// each call showed.
-    let private compare (arguments : Arguments) (data : byte[]) (calls : Call list) : Observed list =
+    /// Runs each of `streams`, which is data and the calls that compress it, on `host` and on `Deflate`, resetting the
+    /// compressor between one and the next. Compares each call, and how the last stream is then ended. What each call showed.
+    let private compareReset
+        (host : HostZlib.Compressor)
+        (arguments : Arguments)
+        (streams : (byte[] * Call list) list)
+        : Observed list list
+        =
         let mutable stream = HostZlib.ZStream ()
 
-        HostZlib.deflateInit2 (
-            &stream,
-            arguments.Level,
-            8,
-            arguments.WindowBits,
-            arguments.MemLevel,
-            arguments.Strategy
-        )
+        host.Init.Invoke (&stream, arguments.Level, 8, arguments.WindowBits, arguments.MemLevel, arguments.Strategy)
         |> shouldEqual 0
 
         let mutable state = parameters arguments |> Deflate.start build
-        let observed = ResizeArray<Observed> ()
-        // Neither is of length 0, so that no pointer passed is null.
-        let input = GCHandle.Alloc (Array.append data [| 0uy |], GCHandleType.Pinned)
+        let all = ResizeArray<Observed list> ()
 
         let output =
-            Array.zeroCreate<byte> ((calls |> Seq.map _.OfferedOut |> Seq.append [ 0 ] |> Seq.max) + 1)
+            let room = streams |> Seq.collect snd |> Seq.map _.OfferedOut |> Seq.append [ 0 ]
+            // Not of length 0, so that no pointer passed is null.
+            Array.zeroCreate<byte> (Seq.max room + 1)
 
         let pinned = GCHandle.Alloc (output, GCHandleType.Pinned)
 
+        let hostMessage (stream : HostZlib.ZStream) : string option =
+            if stream.Msg = 0n then
+                None
+            else
+                Some (Marshal.PtrToStringUTF8 stream.Msg)
+
         try
-            let mutable offset = 0
+            for index, (data, calls) in List.indexed streams do
+                if index > 0 then
+                    host.Reset.Invoke &stream |> shouldEqual 0
+                    state <- Deflate.reset state
+                    Deflate.message state |> shouldEqual (hostMessage stream)
 
-            for call in calls do
-                let offered = min call.OfferedIn (data.Length - offset)
-                stream.NextIn <- input.AddrOfPinnedObject () + nativeint<int> offset
-                stream.AvailIn <- uint32<int> offered
-                stream.NextOut <- pinned.AddrOfPinnedObject ()
-                stream.AvailOut <- uint32<int> call.OfferedOut
-                let code = HostZlib.deflate (&stream, flushNumber call.Flush)
+                let observed = ResizeArray<Observed> ()
+                // Not of length 0 either.
+                let input = GCHandle.Alloc (Array.append data [| 0uy |], GCHandleType.Pinned)
 
-                let host =
-                    {
-                        Code = code
-                        Consumed = offered - int<uint32> stream.AvailIn
-                        Output = Convert.ToHexString (output, 0, call.OfferedOut - int<uint32> stream.AvailOut)
-                        Message =
-                            if stream.Msg = 0n then
-                                None
-                            else
-                                Some (Marshal.PtrToStringUTF8 stream.Msg)
-                    }
+                try
+                    let mutable offset = 0
 
-                let mutable nextRead = 0L
+                    for call in calls do
+                        let offered = min call.OfferedIn (data.Length - offset)
+                        stream.NextIn <- input.AddrOfPinnedObject () + nativeint<int> offset
+                        stream.AvailIn <- uint32<int> offered
+                        stream.NextOut <- pinned.AddrOfPinnedObject ()
+                        stream.AvailOut <- uint32<int> call.OfferedOut
+                        let code = host.Deflate.Invoke (&stream, flushNumber call.Flush)
 
-                let read (from : int64) (count : int) : ImmutableArray<byte> =
-                    from |> shouldEqual nextRead
-                    count |> shouldBeGreaterThan 0
-                    nextRead <- nextRead + int64<int> count
-                    ImmutableArray.Create<byte> (data, offset + int<int64> from, count)
+                        let expected =
+                            {
+                                Code = code
+                                Consumed = offered - int<uint32> stream.AvailIn
+                                Output = Convert.ToHexString (output, 0, call.OfferedOut - int<uint32> stream.AvailOut)
+                                Message = hostMessage stream
+                            }
 
-                let before = state
+                        let mutable nextRead = 0L
 
-                let outcome =
-                    Deflate.run call.Flush read (uint32<int> offered) (uint32<int> call.OfferedOut) before
+                        let read (from : int64) (count : int) : ImmutableArray<byte> =
+                            from |> shouldEqual nextRead
+                            count |> shouldBeGreaterThan 0
+                            nextRead <- nextRead + int64<int> count
+                            ImmutableArray.Create<byte> (data, offset + int<int64> from, count)
 
-                nextRead |> shouldEqual outcome.Consumed
+                        let before = state
 
-                {
-                    Code = codeNumber outcome.Code
-                    Consumed = int<int64> outcome.Consumed
-                    Output = Convert.ToHexString (outcome.Output.AsSpan ())
-                    Message = Deflate.message outcome.State
-                }
-                |> shouldEqual host
+                        let outcome =
+                            Deflate.run call.Flush read (uint32<int> offered) (uint32<int> call.OfferedOut) before
 
-                state <- outcome.State
-                offset <- offset + host.Consumed
-                observed.Add host
+                        nextRead |> shouldEqual outcome.Consumed
+
+                        {
+                            Code = codeNumber outcome.Code
+                            Consumed = int<int64> outcome.Consumed
+                            Output = Convert.ToHexString (outcome.Output.AsSpan ())
+                            Message = Deflate.message outcome.State
+                        }
+                        |> shouldEqual expected
+
+                        state <- outcome.State
+                        offset <- offset + expected.Consumed
+                        observed.Add expected
+                finally
+                    input.Free ()
+
+                all.Add (List.ofSeq observed)
         finally
-            input.Free ()
             pinned.Free ()
 
-        HostZlib.deflateEnd &stream
+        host.End.Invoke &stream
         |> shouldEqual (if Deflate.isUnfinished state then -3 else 0)
 
-        List.ofSeq observed
+        List.ofSeq all
+
+    /// The same of one stream, which is `data`.
+    let private compare (arguments : Arguments) (data : byte[]) (calls : Call list) : Observed list =
+        compareReset HostZlib.compressor arguments [ data, calls ] |> List.exactlyOne
 
     let private genByte : Gen<byte> = Gen.choose (0, 255) |> Gen.map byte<int>
 
@@ -751,6 +770,131 @@ module TestDeflate =
                     [ call 300 header flush ; call next 1000 flush ] @ ending
                     |> compare arguments (if next = 0 then Array.truncate 300 data else data)
                     |> ignore<Observed list>
+
+    /// What `calls` over `data` output from a compressor that has made nothing else.
+    let private outputAfresh (arguments : Arguments) (data : byte[]) (calls : Call list) : string list =
+        let mutable state = parameters arguments |> Deflate.start build
+        let mutable offset = 0
+
+        [
+            for call in calls do
+                let start = offset
+
+                let read (from : int64) (count : int) : ImmutableArray<byte> =
+                    ImmutableArray.Create<byte> (data, start + int<int64> from, count)
+
+                let offered = min call.OfferedIn (data.Length - offset)
+
+                let outcome =
+                    Deflate.run call.Flush read (uint32<int> offered) (uint32<int> call.OfferedOut) state
+
+                state <- outcome.State
+                offset <- offset + int<int64> outcome.Consumed
+                Convert.ToHexString (outcome.Output.AsSpan ())
+        ]
+
+    /// A compressor that is reset makes another stream, which what it made before can affect: the bytes that it held are still
+    /// in its window, and it compares some of those just after the input. The streams here are alike, so that those bytes often
+    /// go on as the input's repeats do.
+    [<TestCase(DeflateLevels.Zero, 150)>]
+    [<TestCase(DeflateLevels.OneToSix, 1500)>]
+    [<TestCase(DeflateLevels.SevenAndEight, 500)>]
+    let ``a stream made after a reset is as on the host`` (levels : DeflateLevels, cases : int) : unit =
+        // Words of two symbols, so that there are several repeats of whatever the input ends with.
+        let genRepetitive (length : int) : Gen<byte[]> =
+            gen {
+                let! seed = Gen.choose (0, Int32.MaxValue)
+                let random = Random seed
+
+                let words =
+                    Array.init
+                        (random.Next (2, 6))
+                        (fun _ -> Array.init (random.Next (1, 9)) (fun _ -> byte<int> (random.Next 2)))
+
+                return
+                    Seq.initInfinite (fun _ -> words.[random.Next words.Length])
+                    |> Seq.collect id
+                    |> Seq.take length
+                    |> Array.ofSeq
+            }
+
+        // Each flush ends the input for a time.
+        let genFlushed : Gen<Call list> =
+            gen {
+                let! offeredIn = Gen.choose (0, 60)
+                let! flush = genFlush |> Gen.filter (fun flush -> flush <> DeflateFlush.Finish)
+                return call offeredIn 1000 flush
+            }
+            |> Gen.listOfLength 6
+
+        let genStream (data : byte[]) : Gen<byte[] * Call list> =
+            gen {
+                let! start = Gen.frequency [ 3, Gen.constant 0 ; 1, Gen.choose (0, data.Length) ]
+                let! length = Gen.choose (0, data.Length - start)
+                let! calls = Gen.oneof [ genCalls ; genFlushed ]
+                let! taken = Gen.choose (0, 6)
+                let! room = Gen.choose (1, 1000)
+
+                // One that is not ended is reset wherever it has got to, which may be part of the way through ending.
+                let! ended =
+                    Gen.frequency
+                        [
+                            4, Gen.constant ending
+                            1, Gen.constant []
+                            1, Gen.constant [ call Int32.MaxValue room DeflateFlush.Finish ]
+                        ]
+
+                return data.[start .. start + length - 1], List.take taken calls @ ended
+            }
+
+        let genCase : Gen<Arguments * (byte[] * Call list) list> =
+            gen {
+                let! arguments = genArguments levels
+                let! windowBits = Gen.frequency [ 3, Gen.constant -9 ; 1, Gen.constant arguments.WindowBits ]
+                let! length = Gen.elements [ 60 ; 700 ; 5000 ]
+                let! data = Gen.oneof [ genTexture length ; genRepetitive length ]
+                let! count = Gen.choose (2, 4)
+                let! streams = Gen.listOfLength count (genStream data)
+
+                return
+                    { arguments with
+                        WindowBits = windowBits
+                    },
+                    streams
+            }
+
+        let property (cover : string -> unit) (arguments : Arguments, streams : (byte[] * Call list) list) : unit =
+            let observed = compareReset HostZlib.net11Compressor.Value arguments streams
+
+            for (_, before), ((data, calls), after) in List.zip streams observed |> List.pairwise do
+                let ended = before |> List.exists (fun call -> call.Code = 1)
+                let wrote = before |> List.exists (fun call -> call.Output <> "")
+
+                if wrote then
+                    cover (
+                        if ended then
+                            "after an ended stream"
+                        else
+                            "after an unfinished stream"
+                    )
+
+                if List.map _.Output after <> outputAfresh arguments data calls then
+                    cover "affected by an earlier stream"
+                    cover $"level %d{arguments.Level} affected"
+
+        let coverage =
+            CoverageSample.check (Config.QuickThrowOnFailure.WithMaxTest cases) (Arb.fromGen genCase) property
+
+        coverage.Count "after an ended stream" |> shouldBeGreaterThan 50
+        coverage.Count "after an unfinished stream" |> shouldBeGreaterThan 20
+
+        match levels with
+        | DeflateLevels.Zero -> coverage.Count "affected by an earlier stream" |> shouldEqual 0
+        | _ -> coverage.Count "affected by an earlier stream" |> shouldBeGreaterThan 20
+
+        // The one that can be left in the middle of a block, and go on with it.
+        if levels = DeflateLevels.OneToSix then
+            coverage.Count "level 1 affected" |> shouldBeGreaterThan 5
 
     /// `None` for arguments that only the host implements.
     let private isAccepted (arguments : Arguments) (method : int) : bool option =
