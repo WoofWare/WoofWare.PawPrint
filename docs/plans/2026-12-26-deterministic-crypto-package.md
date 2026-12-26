@@ -62,7 +62,7 @@ Patrick chose the first of these.
 Patrick chose the first of these.
 
 Some of what would move describes OpenSSL and not the algorithm, or trusts its caller in a way that suits one careful
-caller and not a public API. The section after this lists it.
+caller and not a public API. "What to clean up" below lists it.
 
 1. **Before, in this repository (chosen).** Each change is one pull request that the guest tests check along with
    its only consumer, and the move is then a move, with nothing in it to review. It delays the package by four pull
