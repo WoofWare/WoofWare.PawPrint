@@ -8752,7 +8752,8 @@ module NativeSystemNative =
             // `SystemNative_Read`: the kernel finishes the call from the park,
             // into the buffer it was made with.
             match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
-            | Some (ParkedSyscall.ConnectionRead _) ->
+            | Some (ParkedSyscall.ConnectionRead _)
+            | Some (ParkedSyscall.DatagramReceive _) ->
                 let fd = fdArgument operation instruction.Arguments.[0]
 
                 let outcome =
