@@ -665,6 +665,7 @@
     <Compile Include="TestEcdsaNatives.fs" />
     <Compile Include="TestEcdhNatives.fs" />
     <Compile Include="TestCryptoNativeRandom.fs" />
+    <Compile Include="TestReplayedCrypto.fs" />
     <Compile Include="TestInlineArrayLayout.fs" />
     <Compile Include="TestReinterpretCellAccess.fs" />
     <Compile Include="TestBulkMoveCellAccess.fs" />
