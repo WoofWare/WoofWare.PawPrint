@@ -8,8 +8,8 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// RSA keys made without a guest. What they must be like was measured on real .NET 10 and 11 over every OpenSSL
-/// that `OpenSslVersion` names, from the keys each made.
+/// RSA keys as they are made. What those that OpenSSL makes are like was measured from many that 1.1.1w, 3.0.2, 3.0.22,
+/// 3.5.10 and 3.6.5 made.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestRsaKeyGeneration =
@@ -23,7 +23,7 @@ module TestRsaKeyGeneration =
             |> ImmutableArray.CreateRange
         )
 
-    let private generate (method : RsaKeyGenerationMethod) (bits : int) (name : string) : RsaKey =
+    let private generate (method : RsaKeyGenerationMethod) (bits : int) (name : string) : RsaPrivateKey =
         let primes =
             seeds name (RsaKeyGeneration.seedLength method bits)
             |> Seq.choose (RsaKeyGeneration.tryPrime method bits)
@@ -54,16 +54,15 @@ module TestRsaKeyGeneration =
             ]
 
         for key in keys do
-            RsaKey.check key |> shouldEqual (Ok ())
-            RsaKey.bits key |> shouldEqual bits
-            key.PublicExponent |> shouldEqual (BigInteger 65537)
-            let priv = key.Private.Value
-            let pLess1 = priv.P - BigInteger.One
-            let qLess1 = priv.Q - BigInteger.One
+            RsaPrivateKey.check key |> shouldEqual (Ok ())
+            RsaPublicKey.bits key.Public |> shouldEqual bits
+            key.Public.PublicExponent |> shouldEqual (BigInteger 65537)
+            let pLess1 = key.P - BigInteger.One
+            let qLess1 = key.Q - BigInteger.One
             let phi = pLess1 * qLess1
             let lambda = phi / BigInteger.GreatestCommonDivisor (pLess1, qLess1)
 
-            for prime in [ priv.P ; priv.Q ] do
+            for prime in [ key.P ; key.Q ] do
                 Primality.isPrime prime |> shouldEqual true
                 prime.GetBitLength () |> shouldEqual (int64<int> half)
 
@@ -72,19 +71,16 @@ module TestRsaKeyGeneration =
                 | RsaKeyGenerationMethod.Sp80056B _ ->
                     prime * prime |> shouldBeGreaterThan (BigInteger.Pow (two, 2 * half - 1))
 
-            // `RsaKey.check` has seen that it is an inverse modulo the smaller of these.
+            // `RsaPrivateKey.check` has seen that it is an inverse modulo the smaller of these.
             match method with
             | RsaKeyGenerationMethod.Traditional ->
-                priv.Exponent * key.PublicExponent % phi |> shouldEqual BigInteger.One
-                priv.Exponent |> shouldBeSmallerThan phi
+                key.Exponent * key.Public.PublicExponent % phi |> shouldEqual BigInteger.One
+                key.Exponent |> shouldBeSmallerThan phi
             | RsaKeyGenerationMethod.Sp80056B _ ->
-                priv.Exponent |> shouldBeSmallerThan lambda
-                priv.Exponent.GetBitLength () |> shouldBeGreaterThan (int64<int> half)
+                key.Exponent |> shouldBeSmallerThan lambda
+                key.Exponent.GetBitLength () |> shouldBeGreaterThan (int64<int> half)
 
-        let ordered =
-            keys
-            |> List.filter (fun key -> key.Private.Value.P > key.Private.Value.Q)
-            |> List.length
+        let ordered = keys |> List.filter (fun key -> key.P > key.Q) |> List.length
 
         match method with
         | RsaKeyGenerationMethod.Traditional
@@ -232,7 +228,7 @@ module TestRsaKeyGeneration =
             let key = generate method bits "for the host"
             use rsa = RSA.Create ()
             let mutable read = 0
-            rsa.ImportPkcs8PrivateKey (ReadOnlySpan<byte> (RsaKey.toPkcs8 key), &read)
+            rsa.ImportPkcs8PrivateKey ((RsaPrivateKey.toPkcs8 key).AsSpan (), &read)
             let message = [| 1uy ; 2uy ; 3uy |]
 
             rsa.VerifyData (
@@ -242,3 +238,11 @@ module TestRsaKeyGeneration =
                 RSASignaturePadding.Pkcs1
             )
             |> shouldEqual true
+
+    [<Test>]
+    let ``SP 800-56B makes no key below 2048 bits`` () : unit =
+        Assert.Throws<ArgumentException> (fun () ->
+            RsaKeyGeneration.seedLength (RsaKeyGenerationMethod.Sp80056B true) 2046
+            |> ignore<int>
+        )
+        |> ignore<ArgumentException>

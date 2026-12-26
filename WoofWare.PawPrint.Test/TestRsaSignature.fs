@@ -12,9 +12,8 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// RSA signatures without a guest. The host's `RSA` is one oracle. The other is what the OpenSSL shim was
-/// measured to answer, on real .NET 10 and 11 over every OpenSSL that `OpenSslVersion` names, which all gave
-/// the same signatures and the same verdicts.
+/// RSA signatures. The host's `RSA` is one oracle. The other is what real .NET 10 and 11 were measured to answer on Linux
+/// over OpenSSL 1.1.1w, 3.0.2, 3.0.22, 3.5.10 and 3.6.5, which all gave the same signatures and the same verdicts.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestRsaSignature =
@@ -23,7 +22,7 @@ module TestRsaSignature =
         BigInteger.Parse ("0" + hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture)
 
     /// The private key with these primes and the public exponent `e`.
-    let private ofPrimes (p : BigInteger) (q : BigInteger) (e : BigInteger) : RsaKey =
+    let private ofPrimes (p : BigInteger) (q : BigInteger) (e : BigInteger) : RsaPrivateKey =
         let one = BigInteger.One
 
         let rec inverse (a : BigInteger, x : BigInteger) (b : BigInteger, y : BigInteger) : BigInteger =
@@ -42,19 +41,23 @@ module TestRsaSignature =
         let d = inverseMod lambda e
 
         {
-            Modulus = p * q
-            PublicExponent = e
-            Private =
-                Some
-                    {
-                        Exponent = d
-                        P = p
-                        Q = q
-                        DP = d % (p - one)
-                        DQ = d % (q - one)
-                        InverseQ = inverseMod p q
-                    }
+            Public =
+                {
+                    Modulus = p * q
+                    PublicExponent = e
+                }
+            Exponent = d
+            P = p
+            Q = q
+            DP = d % (p - one)
+            DQ = d % (q - one)
+            InverseQ = inverseMod p q
         }
+
+    let private get (result : Result<ImmutableArray<byte>, RsaSigningFailure>) : ImmutableArray<byte> =
+        match result with
+        | Ok signature -> signature
+        | Error failure -> failwith $"No signature: %O{failure}"
 
     let private f4 = BigInteger 65537
 
@@ -76,11 +79,11 @@ module TestRsaSignature =
              "368cfc43619bdff519d43e1177c30b145c41a9590d913a30abdec6964cec6404")
         ]
 
-    let private keyOf (bits : int) : RsaKey =
+    let private keyOf (bits : int) : RsaPrivateKey =
         let p, q, _ = keys |> List.find (fst >> (=) bits) |> snd
         ofPrimes (parse p) (parse q) f4
 
-    let private key : RsaKey = keyOf 1024
+    let private key : RsaPrivateKey = keyOf 1024
 
     let private ofBytes (bytes : byte[]) : ImmutableArray<byte> = ImmutableArray.CreateRange bytes
 
@@ -115,10 +118,10 @@ module TestRsaSignature =
     [<TestCaseSource(nameof recorded)>]
     let ``PKCS#1 signatures are the recorded ones`` (algorithm : DigestAlgorithm, expected : string) : unit =
         let hash = hashOf algorithm message
-        let signature = RsaSignature.signPkcs1 algorithm hash key |> Option.get
+        let signature = RsaSignature.signPkcs1 algorithm hash key |> get
         sha256 signature |> shouldEqual expected
 
-        RsaSignature.verify algorithm RsaSignatureScheme.Pkcs1 hash signature key
+        RsaSignature.verify algorithm RsaSignatureScheme.Pkcs1 hash signature key.Public
         |> shouldEqual true
 
     let private bitLengths : int list = List.map fst keys
@@ -127,17 +130,16 @@ module TestRsaSignature =
     [<TestCaseSource(nameof bitLengths)>]
     let ``PSS signatures are the recorded ones`` (bits : int) : unit =
         let key = keyOf bits
-        RsaKey.bits key |> shouldEqual bits
+        RsaPublicKey.bits key.Public |> shouldEqual bits
         let hash = hashOf DigestAlgorithm.Sha256 message
         let salt = ofBytes (Array.create 32 (byte<char> 's'))
 
-        let signature =
-            RsaSignature.signPss DigestAlgorithm.Sha256 hash salt key |> Option.get
+        let signature = RsaSignature.signPss DigestAlgorithm.Sha256 hash salt key |> get
 
         let _, _, expected = keys |> List.find (fst >> (=) bits) |> snd
         sha256 signature |> shouldEqual expected
 
-        RsaSignature.verify DigestAlgorithm.Sha256 RsaSignatureScheme.Pss hash signature key
+        RsaSignature.verify DigestAlgorithm.Sha256 RsaSignatureScheme.Pss hash signature key.Public
         |> shouldEqual true
 
     let private config : Config = Config.QuickThrowOnFailure.WithMaxTest 40
@@ -154,7 +156,12 @@ module TestRsaSignature =
     [<Test>]
     let ``the host and PawPrint accept each other's signatures`` () : unit =
         use rsa = RSA.Create 2048
-        let key = rsa.ExportPkcs8PrivateKey () |> RsaKey.tryOfPkcs8 |> Option.get
+
+        let key =
+            rsa.ExportPkcs8PrivateKey ()
+            |> ofBytes
+            |> RsaPrivateKey.tryOfPkcs8
+            |> Option.get
 
         let property ((algorithm : DigestAlgorithm, name : HashAlgorithmName), seed : byte[]) : unit =
             let size = DigestAlgorithm.digestSize algorithm
@@ -163,19 +170,19 @@ module TestRsaSignature =
             let salt = hashOf algorithm (Array.append seed [| 1uy |])
             salt.Length |> shouldEqual size
 
-            let pkcs1 = RsaSignature.signPkcs1 algorithm hash key |> Option.get
+            let pkcs1 = RsaSignature.signPkcs1 algorithm hash key |> get
 
             Seq.toArray pkcs1
             |> shouldEqual (rsa.SignHash (hostHash, name, RSASignaturePadding.Pkcs1))
 
-            let pss = RsaSignature.signPss algorithm hash salt key |> Option.get
+            let pss = RsaSignature.signPss algorithm hash salt key |> get
 
             rsa.VerifyHash (hostHash, Seq.toArray pss, name, RSASignaturePadding.Pss)
             |> shouldEqual true
 
             let hostPss = rsa.SignHash (hostHash, name, RSASignaturePadding.Pss)
 
-            RsaSignature.verify algorithm RsaSignatureScheme.Pss hash (ofBytes hostPss) key
+            RsaSignature.verify algorithm RsaSignatureScheme.Pss hash (ofBytes hostPss) key.Public
             |> shouldEqual true
 
             // One bit wrong, in the signature or in the hash.
@@ -188,9 +195,10 @@ module TestRsaSignature =
                     RsaSignatureScheme.Pkcs1, Seq.toArray pkcs1
                     RsaSignatureScheme.Pss, hostPss
                 ] do
-                RsaSignature.verify algorithm scheme hash (flip good) key |> shouldEqual false
+                RsaSignature.verify algorithm scheme hash (flip good) key.Public
+                |> shouldEqual false
 
-                RsaSignature.verify algorithm scheme (flip hostHash) (ofBytes good) key
+                RsaSignature.verify algorithm scheme (flip hostHash) (ofBytes good) key.Public
                 |> shouldEqual false
 
         let gen =
@@ -206,7 +214,7 @@ module TestRsaSignature =
             BigInteger (ReadOnlySpan<byte> encoded, isUnsigned = true, isBigEndian = true)
 
         let signed =
-            (RsaKey.privateOperation key i |> Option.get).ToByteArray (isUnsigned = true, isBigEndian = true)
+            (RsaPrivateKey.operation key i |> Option.get).ToByteArray (isUnsigned = true, isBigEndian = true)
 
         Array.append (Array.zeroCreate (128 - signed.Length)) signed
 
@@ -253,13 +261,13 @@ module TestRsaSignature =
         let salt = Array.create 32 7uy
         let goodPss = signRaw (pss (pssPadding 32) salt 0xBCuy hash)
 
-        let modulus = key.Modulus.ToByteArray (isUnsigned = true, isBigEndian = true)
+        let modulus = key.Public.Modulus.ToByteArray (isUnsigned = true, isBigEndian = true)
 
         let plusModulus (signature : byte[]) : byte[] =
             let i =
                 BigInteger (ReadOnlySpan<byte> signature, isUnsigned = true, isBigEndian = true)
 
-            (i + key.Modulus).ToByteArray (isUnsigned = true, isBigEndian = true)
+            (i + key.Public.Modulus).ToByteArray (isUnsigned = true, isBigEndian = true)
 
         let pkcs1Cases =
             [
@@ -326,7 +334,7 @@ module TestRsaSignature =
         )
 
     [<TestCaseSource(nameof measured)>]
-    let ``a signature is accepted when OpenSSL accepts it``
+    let ``a signature is accepted when it is encoded as it should be``
         (scheme : RsaSignatureScheme, signature : byte[], accepted : bool)
         : unit
         =
@@ -335,45 +343,32 @@ module TestRsaSignature =
             scheme
             (hashOf DigestAlgorithm.Sha256 message)
             (ofBytes signature)
-            key
+            key.Public
         |> shouldEqual accepted
 
-    /// Signs with one salt after another until a signature starts with a zero, which OpenSSL lets a PSS signature
-    /// leave out and a PKCS#1 one not.
+    /// Signs one hash after another until a signature starts with a zero.
     [<Test>]
-    let ``only a PSS signature can leave out a zero that it starts with`` () : unit =
+    let ``a zero that a signature starts with cannot be left out`` () : unit =
         let algorithm = DigestAlgorithm.Sha256
+        let salt = ofBytes (Array.create 32 7uy)
 
-        let startsWithZero (sign : int -> ImmutableArray<byte> * ImmutableArray<byte>) =
-            Seq.initInfinite sign |> Seq.find (fun (_, signature) -> signature.[0] = 0uy)
+        for scheme, sign in
+            [
+                RsaSignatureScheme.Pkcs1, (fun hash -> RsaSignature.signPkcs1 algorithm hash key)
+                RsaSignatureScheme.Pss, (fun hash -> RsaSignature.signPss algorithm hash salt key)
+            ] do
+            let hash, signature =
+                Seq.initInfinite (fun i ->
+                    let hash = hashOf algorithm (BitConverter.GetBytes i)
+                    hash, get (sign hash)
+                )
+                |> Seq.find (fun (_, signature) -> signature.[0] = 0uy)
 
-        let check
-            (scheme : RsaSignatureScheme)
-            (hash : ImmutableArray<byte>, signature : ImmutableArray<byte>)
-            (accepted : bool)
-            =
-            RsaSignature.verify algorithm scheme hash signature key |> shouldEqual true
+            RsaSignature.verify algorithm scheme hash signature key.Public
+            |> shouldEqual true
 
-            RsaSignature.verify algorithm scheme hash (signature.RemoveAt 0) key
-            |> shouldEqual accepted
-
-        let hash = hashOf algorithm message
-
-        let pss =
-            startsWithZero (fun i ->
-                let salt = hashOf algorithm (BitConverter.GetBytes i)
-                hash, RsaSignature.signPss algorithm hash salt key |> Option.get
-            )
-
-        check RsaSignatureScheme.Pss pss true
-
-        let pkcs1 =
-            startsWithZero (fun i ->
-                let hash = hashOf algorithm (BitConverter.GetBytes i)
-                hash, RsaSignature.signPkcs1 algorithm hash key |> Option.get
-            )
-
-        check RsaSignatureScheme.Pkcs1 pkcs1 false
+            RsaSignature.verify algorithm scheme hash (signature.RemoveAt 0) key.Public
+            |> shouldEqual false
 
     /// Takes a PSS signature apart, sets a bit of the encoding that must be zero, and signs that.
     [<TestCase(1024, 0x80uy)>]
@@ -389,18 +384,18 @@ module TestRsaSignature =
 
         let toBytes (i : BigInteger) : byte[] =
             let bytes = i.ToByteArray (isUnsigned = true, isBigEndian = true)
-            Array.append (Array.zeroCreate (RsaKey.size key - bytes.Length)) bytes
+            Array.append (Array.zeroCreate (RsaPublicKey.size key.Public - bytes.Length)) bytes
 
         let changed =
             Seq.initInfinite (fun i ->
                 let salt = hashOf algorithm (BitConverter.GetBytes i)
-                let signature = RsaSignature.signPss algorithm hash salt key |> Option.get
+                let signature = RsaSignature.signPss algorithm hash salt key |> get
 
                 let encoded =
                     signature
                     |> Seq.toArray
                     |> toInteger
-                    |> RsaKey.publicOperation key
+                    |> RsaPublicKey.operation key.Public
                     |> Option.get
                     |> toBytes
 
@@ -408,24 +403,17 @@ module TestRsaSignature =
                 Array.updateAt 0 (encoded.[0] ||| bit) encoded |> toInteger
             )
             // It has to be a number that can be signed.
-            |> Seq.find (fun encoded -> encoded < key.Modulus)
+            |> Seq.find (fun encoded -> encoded < key.Public.Modulus)
 
         let signature =
-            RsaKey.privateOperation key changed |> Option.get |> toBytes |> ofBytes
+            RsaPrivateKey.operation key changed |> Option.get |> toBytes |> ofBytes
 
-        RsaSignature.verify algorithm RsaSignatureScheme.Pss hash signature key
+        RsaSignature.verify algorithm RsaSignatureScheme.Pss hash signature key.Public
         |> shouldEqual false
 
-    let private publicKey (bits : int) (exponent : BigInteger) : RsaKey =
-        {
-            Modulus = BigInteger.Pow (BigInteger 2, bits - 1) + BigInteger.One
-            PublicExponent = exponent
-            Private = None
-        }
-
-    /// The least modulus that each digest can be signed with, in bits, and one that was too small.
+    /// The least modulus that each digest can be signed with, in bits, and one that is too small.
     [<Test>]
-    let ``a key is too small when OpenSSL says so`` () : unit =
+    let ``a key can be too small`` () : unit =
         for scheme, algorithm, tooSmall, enough in
             [
                 RsaSignatureScheme.Pkcs1, DigestAlgorithm.Sha256, 488, 496
@@ -434,57 +422,55 @@ module TestRsaSignature =
                 RsaSignatureScheme.Pss, DigestAlgorithm.Sha512, 1033, 1040
                 RsaSignatureScheme.Pss, DigestAlgorithm.Sha3_512, 1031, 2048
             ] do
-            let size = DigestAlgorithm.digestSize algorithm
+            for bits, expected in [ tooSmall, false ; enough, true ] do
+                let key =
+                    {
+                        Modulus = BigInteger.Pow (BigInteger 2, bits - 1) + BigInteger.One
+                        PublicExponent = f4
+                    }
 
-            let failures (bits : int) =
-                RsaSignature.failures algorithm scheme size (publicKey bits f4)
-
-            failures tooSmall
-            |> shouldEqual (Set.ofList [ RsaSigningFailure.NoPrivateKey ; RsaSigningFailure.KeyTooSmall scheme ])
-
-            failures enough |> shouldEqual (Set.singleton RsaSigningFailure.NoPrivateKey)
-
-        RsaSignature.failures DigestAlgorithm.Sha256 RsaSignatureScheme.Pss 31 key
-        |> shouldEqual (Set.singleton RsaSigningFailure.WrongHashLength)
-
-        RsaSignature.failures DigestAlgorithm.Sha256 RsaSignatureScheme.Pss 32 key
-        |> shouldEqual Set.empty
+                RsaSignature.hasRoom algorithm scheme key |> shouldEqual expected
+                let hash = hashOf algorithm message
+                let signature = ofBytes (Array.zeroCreate<byte> (RsaPublicKey.size key))
+                RsaSignature.verify algorithm scheme hash signature key |> shouldEqual false
 
     [<Test>]
-    let ``OpenSSL uses a public key within limits that it does not check on import`` () : unit =
-        let two = BigInteger 2
-        let e65 = BigInteger.Pow (two, 64) + BigInteger.One
-        let e64 = BigInteger.Pow (two, 63) + BigInteger.One
-        let works (key : RsaKey) (i : BigInteger) : bool = (RsaKey.publicOperation key i).IsSome
+    let ``what cannot be signed is refused`` () : unit =
+        let hash = hashOf DigestAlgorithm.Sha512 message
+        let sha256 = DigestAlgorithm.Sha256
+        let salt (length : int) : ImmutableArray<byte> = ofBytes (Array.create length 7uy)
+        let short = hash.RemoveRange (31, 33)
 
-        works (publicKey 3072 e65) two |> shouldEqual true
-        works (publicKey 3101 e64) two |> shouldEqual true
-        works (publicKey 3101 e65) two |> shouldEqual false
+        for hash in [ short ; hash.RemoveRange (33, 31) ; ImmutableArray<byte>.Empty ] do
+            RsaSignature.signPkcs1 sha256 hash key
+            |> shouldEqual (Error RsaSigningFailure.WrongHashLength)
 
-        let key = publicKey 1024 f4
-        works key (key.Modulus - BigInteger.One) |> shouldEqual true
-        works key key.Modulus |> shouldEqual false
+            RsaSignature.signPss sha256 hash (salt 32) key
+            |> shouldEqual (Error RsaSigningFailure.WrongHashLength)
 
-        works
-            { key with
-                PublicExponent = key.Modulus - two
-            }
-            two
-        |> shouldEqual true
+        // 1024 bits are too few for PSS with SHA-512, and enough for PKCS#1.
+        RsaSignature.signPss DigestAlgorithm.Sha512 hash (salt 64) key
+        |> shouldEqual (Error RsaSigningFailure.KeyTooSmall)
 
-        works
-            { key with
-                PublicExponent = key.Modulus
-            }
-            two
-        |> shouldEqual false
+        (RsaSignature.signPkcs1 DigestAlgorithm.Sha512 hash key |> get).Length
+        |> shouldEqual 128
 
-        works
-            { key with
-                Modulus = key.Modulus + BigInteger.One
-            }
-            two
-        |> shouldEqual false
+        // A salt of another length would make a signature that is not accepted.
+        for length in [ 0 ; 31 ; 33 ] do
+            Assert.Throws<ArgumentException> (fun () ->
+                RsaSignature.signPss sha256 (hash.Slice (0, 32)) (salt length) key
+                |> ignore<Result<ImmutableArray<byte>, RsaSigningFailure>>
+            )
+            |> ignore<ArgumentException>
+
+    [<Test>]
+    let ``the public operation takes numbers below the modulus`` () : unit =
+        let key = key.Public
+        let operation (i : BigInteger) : bool = (RsaPublicKey.operation key i).IsSome
+        operation BigInteger.Zero |> shouldEqual true
+        operation (key.Modulus - BigInteger.One) |> shouldEqual true
+        operation key.Modulus |> shouldEqual false
+        operation BigInteger.MinusOne |> shouldEqual false
 
     let private smallPrimes : int list =
         [ 3..2..2000 ]
@@ -514,15 +500,15 @@ module TestRsaSignature =
 
         let property (p : BigInteger, q : BigInteger, e : BigInteger, i : BigInteger) : unit =
             let key = ofPrimes p q e
-            RsaKey.check key |> shouldEqual (Ok ())
+            RsaPrivateKey.check key |> shouldEqual (Ok ())
 
             let expected =
                 if isPrime p && isPrime q then
-                    Some (BigInteger.ModPow (i, key.Private.Value.Exponent, key.Modulus))
+                    Some (BigInteger.ModPow (i, key.Exponent, key.Public.Modulus))
                 else
                     None
 
-            RsaKey.privateOperation key i |> shouldEqual expected
+            RsaPrivateKey.operation key i |> shouldEqual expected
 
         Check.One (config.WithMaxTest 1000, Prop.forAll (Arb.fromGen gen) property)
 
@@ -530,10 +516,15 @@ module TestRsaSignature =
         // a prime power of 2.
         let mersenne = BigInteger.Pow (BigInteger 2, 509) - BigInteger.One
         let withMersenne = ofPrimes mersenne (BigInteger 7919) f4
-        RsaKey.check withMersenne |> shouldEqual (Ok ())
-        RsaKey.privateOperation withMersenne (BigInteger 3) |> shouldEqual None
+        RsaPrivateKey.check withMersenne |> shouldEqual (Ok ())
+        RsaPrivateKey.operation withMersenne (BigInteger 3) |> shouldEqual None
 
         // An even prime, and with it an even modulus.
         let withTwo = ofPrimes (BigInteger 7) (BigInteger 2) (BigInteger 5)
-        RsaKey.check withTwo |> shouldEqual (Ok ())
-        RsaKey.privateOperation withTwo (BigInteger 3) |> shouldEqual None
+        RsaPrivateKey.check withTwo |> shouldEqual (Ok ())
+        RsaPrivateKey.operation withTwo (BigInteger 3) |> shouldEqual None
+
+        // Nor is either signed with.
+        for key in [ withMersenne ; ofPrimes mersenne (BigInteger 2) (BigInteger 5) ] do
+            RsaSignature.signPkcs1 DigestAlgorithm.Sha256 (hashOf DigestAlgorithm.Sha256 message) key
+            |> shouldEqual (Error RsaSigningFailure.PrimesNotOddPrimes)

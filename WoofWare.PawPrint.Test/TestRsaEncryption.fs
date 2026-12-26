@@ -9,15 +9,14 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// RSA encryption without a guest. The host's `RSA` is one oracle. The other is what the OpenSSL shim was
-/// measured to answer, on real .NET 10 and 11 over every OpenSSL that `OpenSslVersion` names, whose verdicts
-/// were all the same.
+/// RSA encryption. The host's `RSA` is one oracle. The other is what real .NET 10 and 11 were measured to answer on Linux
+/// over OpenSSL 1.1.1w, 3.0.2, 3.0.22, 3.5.10 and 3.6.5, whose verdicts were all the same.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestRsaEncryption =
 
     /// A key of 1024 bits.
-    let private key : RsaKey =
+    let private key : RsaPrivateKey =
         "30820276020100300D06092A864886F70D0101010500048202603082025C0201000281810095925060D3B3A25B28F142"
         + "BE5554AEEB0C88BD454089074CC058DA8328900BED1605035CBF74AF4B581BD5B7ED6A15C446E8C5314BAD6AEE61B2CF"
         + "CF65D8E3D4EB83E228E5F567A4B18D74AE068BFD936255D301FC716110B72DC36D743CB669268A407228C89D2AFA5F18"
@@ -33,17 +32,19 @@ module TestRsaEncryption =
         + "612D96AC7F0C266BB418FB7B1B7FE18E826A44F86032DC00C97DC30DEE284034BEFE2D92F092DBFCA96D8AC2F1F39B38"
         + "8F0F534D43215E8E2D23"
         |> Convert.FromHexString
-        |> RsaKey.tryOfPkcs8
+        |> ImmutableArray.CreateRange
+        |> RsaPrivateKey.tryOfPkcs8
         |> Option.get
 
     let private ofBytes (bytes : byte[]) : ImmutableArray<byte> = ImmutableArray.CreateRange bytes
 
-    let private decrypt (scheme : RsaEncryptionScheme) (key : RsaKey) (ciphertext : byte[]) : byte[] option =
-        RsaOctets.toInteger ciphertext
-        |> RsaKey.privateOperation key
-        |> Option.get
-        |> RsaEncryption.decode scheme key
-        |> Option.map Seq.toArray
+    let private decrypt
+        (scheme : RsaEncryptionScheme)
+        (key : RsaPrivateKey)
+        (ciphertext : byte[])
+        : Result<byte[], RsaDecryptionFailure>
+        =
+        RsaEncryption.decrypt scheme (ofBytes ciphertext) key |> Result.map Seq.toArray
 
     /// The longest message each scheme takes with that key, but for PKCS#1 one of a byte, and the SHA-256 of
     /// what real OpenSSL decrypted to it. Every byte of the message is 1, and the random ones are 0x55 for
@@ -77,12 +78,11 @@ module TestRsaEncryption =
             match scheme with
             | RsaEncryptionScheme.Pkcs1 -> 0x55uy
             | RsaEncryptionScheme.Oaep _ -> 0x33uy
-            |> Array.create (RsaEncryption.randomLength scheme length key)
-
-        RsaEncryption.failure scheme length key |> shouldEqual None
+            |> Array.create (RsaEncryption.randomLength scheme length key.Public)
 
         let ciphertext =
-            RsaEncryption.encrypt scheme (ofBytes random) (ofBytes message) key
+            RsaEncryption.encrypt scheme (ofBytes random) (ofBytes message) key.Public
+            |> Option.get
             |> Seq.toArray
 
         ciphertext
@@ -90,13 +90,11 @@ module TestRsaEncryption =
         |> Convert.ToHexString
         |> shouldEqual (expected.ToUpperInvariant ())
 
-        decrypt scheme key ciphertext |> shouldEqual (Some message)
+        decrypt scheme key ciphertext |> shouldEqual (Ok message)
 
         match scheme with
         | RsaEncryptionScheme.Pkcs1 -> ()
-        | RsaEncryptionScheme.Oaep _ ->
-            RsaEncryption.failure scheme (length + 1) key
-            |> shouldEqual (Some (RsaEncryptionFailure.MessageTooLong RsaEncryptionPadding.Oaep))
+        | RsaEncryptionScheme.Oaep _ -> RsaEncryption.maxMessageLength scheme key.Public |> shouldEqual length
 
     let private schemes : (RsaEncryptionScheme * RSAEncryptionPadding) list =
         [
@@ -113,21 +111,26 @@ module TestRsaEncryption =
     [<Test>]
     let ``the host and PawPrint decrypt each other's messages`` () : unit =
         use rsa = RSA.Create 2048
-        let key = rsa.ExportPkcs8PrivateKey () |> RsaKey.tryOfPkcs8 |> Option.get
+
+        let key =
+            rsa.ExportPkcs8PrivateKey ()
+            |> ofBytes
+            |> RsaPrivateKey.tryOfPkcs8
+            |> Option.get
 
         let property
             ((scheme : RsaEncryptionScheme, padding : RSAEncryptionPadding), message : byte[], random : byte[])
             =
             let random =
-                Array.truncate (RsaEncryption.randomLength scheme message.Length key) random
+                Array.truncate (RsaEncryption.randomLength scheme message.Length key.Public) random
 
-            let ciphertext = RsaEncryption.encrypt scheme (ofBytes random) (ofBytes message) key
+            let ciphertext =
+                RsaEncryption.encrypt scheme (ofBytes random) (ofBytes message) key.Public
+                |> Option.get
 
             rsa.Decrypt (Seq.toArray ciphertext, padding) |> shouldEqual message
 
-            rsa.Encrypt (message, padding)
-            |> decrypt scheme key
-            |> shouldEqual (Some message)
+            rsa.Encrypt (message, padding) |> decrypt scheme key |> shouldEqual (Ok message)
 
         let gen =
             gen {
@@ -223,70 +226,113 @@ module TestRsaEncryption =
             None
         ]
         |> List.map (fun (name, scheme, encoded, expected) ->
-            TestCaseData(scheme, encoded, expected).SetArgDisplayNames ($"%O{RsaEncryption.padding scheme}, %s{name}")
+            TestCaseData(scheme, encoded, expected).SetArgDisplayNames ($"%O{scheme}, %s{name}")
         )
 
     [<TestCaseSource(nameof measured)>]
-    let ``padding is good when OpenSSL says so``
+    let ``only what is padded as it should be is decrypted``
         (scheme : RsaEncryptionScheme, encoded : byte[], expected : byte[] option)
         : unit
         =
         encoded.Length |> shouldEqual 128
 
-        RsaEncryption.decode scheme key (RsaOctets.toInteger encoded)
-        |> Option.map Seq.toArray
-        |> shouldEqual expected
+        let ciphertext =
+            RsaOctets.toInteger encoded
+            |> RsaPublicKey.operation key.Public
+            |> Option.get
+            |> RsaOctets.ofInteger 128
 
-    let private publicKey (bits : int) (exponent : bigint) : RsaKey =
-        {
-            Modulus = bigint.Pow (2I, bits - 1) + 1I
-            PublicExponent = exponent
-            Private = None
-        }
+        decrypt scheme key ciphertext
+        |> shouldEqual (
+            match expected with
+            | Some message -> Ok message
+            | None -> Error RsaDecryptionFailure.BadPadding
+        )
 
     [<Test>]
-    let ``a message cannot be encrypted when OpenSSL says so`` () : unit =
-        let f4 = 65537I
-        let pkcs1 = RsaEncryptionScheme.Pkcs1
-        let tooLong = Some (RsaEncryptionFailure.MessageTooLong RsaEncryptionPadding.Pkcs1)
-
-        let oaepTooLong =
-            Some (RsaEncryptionFailure.MessageTooLong RsaEncryptionPadding.Oaep)
-
-        let badExponent = Some RsaEncryptionFailure.BadPublicExponent
+    let ``the longest message depends on the modulus`` () : unit =
         let sha1 = RsaEncryptionScheme.Oaep DigestAlgorithm.Sha1
 
-        let even =
-            { key with
-                Modulus = key.Modulus + 1I
-                PublicExponent = 3I
-            }
-
-        let noExponent =
-            { key with
-                PublicExponent = key.Modulus
-            }
-
-        for scheme, length, key, expected in
+        for scheme, bits, expected in
             [
-                pkcs1, 117, key, None
-                pkcs1, 118, key, tooLong
-                pkcs1, 129, key, tooLong
-                pkcs1, 0, publicKey 88 f4, None
-                pkcs1, 0, publicKey 80 f4, tooLong
-                sha1, 0, publicKey 336 f4, None
-                sha1, 0, publicKey 328 f4, oaepTooLong
-                sha256, 0, publicKey 512 f4, oaepTooLong
-                pkcs1, 1, even, Some RsaEncryptionFailure.EvenModulus
-                pkcs1, 128, even, tooLong
-                pkcs1, 1, noExponent, badExponent
-                sha1, 1, noExponent, badExponent
-                // PKCS#1 looks at the exponent before the length, and OAEP after it.
-                pkcs1, 128, noExponent, badExponent
-                sha1, 128, noExponent, oaepTooLong
-                sha1, 1, even, Some RsaEncryptionFailure.EvenModulus
-                sha1, 128, even, oaepTooLong
-                pkcs1, 1, publicKey 3101 (bigint.Pow (2I, 64) + 1I), badExponent
-                pkcs1, 1, publicKey 3101 (bigint.Pow (2I, 63) + 1I), None
+                RsaEncryptionScheme.Pkcs1, 1024, 117
+                RsaEncryptionScheme.Pkcs1, 1025, 118
+                RsaEncryptionScheme.Pkcs1, 88, 0
+                RsaEncryptionScheme.Pkcs1, 80, -1
+                sha1, 336, 0
+                sha1, 328, -1
+                sha256, 512, -2
             ] do
-            RsaEncryption.failure scheme length key |> shouldEqual expected
+            let key : RsaPublicKey =
+                {
+                    Modulus = bigint.Pow (2I, bits - 1) + 1I
+                    PublicExponent = 65537I
+                }
+
+            RsaEncryption.maxMessageLength scheme key |> shouldEqual expected
+
+            // Whatever the random bytes, a message that is too long is not encrypted.
+            let tooLong = ofBytes (Array.zeroCreate<byte> (max 0 (expected + 1)))
+
+            RsaEncryption.encrypt scheme ImmutableArray<byte>.Empty tooLong key
+            |> shouldEqual None
+
+    [<Test>]
+    let ``random bytes that the scheme cannot use are refused`` () : unit =
+        let message = ofBytes [| 1uy ; 2uy |]
+
+        for scheme, random in
+            [
+                RsaEncryptionScheme.Pkcs1, Array.create 122 1uy
+                RsaEncryptionScheme.Pkcs1, Array.create 124 1uy
+                RsaEncryptionScheme.Pkcs1, Array.updateAt 122 0uy (Array.create 123 1uy)
+                RsaEncryptionScheme.Pkcs1, Array.updateAt 0 0uy (Array.create 123 1uy)
+                sha256, Array.create 31 1uy
+                sha256, Array.create 33 1uy
+            ] do
+            Assert.Throws<ArgumentException> (fun () ->
+                RsaEncryption.encrypt scheme (ofBytes random) message key.Public
+                |> ignore<ImmutableArray<byte> option>
+            )
+            |> ignore<ArgumentException>
+
+    [<Test>]
+    let ``what is not a ciphertext is not decrypted`` () : unit =
+        let modulus = RsaOctets.ofInteger 128 key.Public.Modulus
+        let outOfRange : Result<byte[], _> = Error RsaDecryptionFailure.CiphertextOutOfRange
+
+        for scheme in [ RsaEncryptionScheme.Pkcs1 ; sha256 ] do
+            for ciphertext in
+                [
+                    [||]
+                    Array.zeroCreate 127
+                    Array.zeroCreate 129
+                    modulus
+                    Array.create 128 0xFFuy
+                ] do
+                decrypt scheme key ciphertext |> shouldEqual outOfRange
+
+            // The greatest that there is.
+            decrypt scheme key (RsaOctets.ofInteger 128 (key.Public.Modulus - 1I))
+            |> shouldEqual (Error RsaDecryptionFailure.BadPadding)
+
+            // 15 is not prime, though `check` does not say so.
+            let composite =
+                {
+                    Public =
+                        {
+                            Modulus = 255I
+                            PublicExponent = 5I
+                        }
+                    Exponent = 45I
+                    P = 15I
+                    Q = 17I
+                    DP = 3I
+                    DQ = 13I
+                    InverseQ = 8I
+                }
+
+            RsaPrivateKey.check composite |> shouldEqual (Ok ())
+
+            decrypt scheme composite [| 7uy |]
+            |> shouldEqual (Error RsaDecryptionFailure.PrimesNotOddPrimes)

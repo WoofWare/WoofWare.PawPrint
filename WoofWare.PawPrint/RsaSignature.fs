@@ -11,14 +11,15 @@ type RsaSignatureScheme =
     /// RSASSA-PSS with MGF1, one digest throughout, and a salt as long as the digest.
     | Pss
 
-/// Why a hash cannot be signed.
+/// Why there is no signature.
 [<RequireQualifiedAccess>]
 type RsaSigningFailure =
-    | NoPrivateKey
     /// The hash is not as long as the digest it is said to be of.
     | WrongHashLength
     /// There is no room in the modulus for the encoded hash.
-    | KeyTooSmall of RsaSignatureScheme
+    | KeyTooSmall
+    /// The primes of the key are not two odd primes.
+    | PrimesNotOddPrimes
 
 [<RequireQualifiedAccess>]
 module RsaSignature =
@@ -41,45 +42,27 @@ module RsaSignature =
 
     /// How many bytes PSS encodes into, which is one fewer than the modulus has if that has one bit more than
     /// a whole number of bytes.
-    let private pssLength (key : RsaKey) : int = (RsaKey.bits key - 1 + 7) / 8
+    let private pssLength (key : RsaPublicKey) : int = (RsaPublicKey.bits key - 1 + 7) / 8
 
-    /// Whether the modulus of `key` has room for a hash by `algorithm`.
-    let private hasRoom (algorithm : DigestAlgorithm) (scheme : RsaSignatureScheme) (key : RsaKey) : bool =
+    /// Whether the modulus of `key` has room for the encoding of a hash by `algorithm`.
+    let hasRoom (algorithm : DigestAlgorithm) (scheme : RsaSignatureScheme) (key : RsaPublicKey) : bool =
         let digestSize = DigestAlgorithm.digestSize algorithm
 
         match scheme with
         | RsaSignatureScheme.Pkcs1 ->
             // At least eight bytes of padding, and three that are fixed.
-            RsaKey.size key
+            RsaPublicKey.size key
             >= (digestInfo algorithm (Array.zeroCreate digestSize)).Length + 11
         | RsaSignatureScheme.Pss -> pssLength key >= 2 * digestSize + 2
 
-    /// Everything that stops `key` from signing a hash by `algorithm` of `hashLength` bytes.
-    let failures
-        (algorithm : DigestAlgorithm)
-        (scheme : RsaSignatureScheme)
-        (hashLength : int)
-        (key : RsaKey)
-        : RsaSigningFailure Set
-        =
-        [
-            if key.Private.IsNone then
-                RsaSigningFailure.NoPrivateKey
-            if hashLength <> DigestAlgorithm.digestSize algorithm then
-                RsaSigningFailure.WrongHashLength
-            if not (hasRoom algorithm scheme key) then
-                RsaSigningFailure.KeyTooSmall scheme
-        ]
-        |> Set.ofList
-
     /// EMSA-PKCS1-v1_5, as long as the modulus.
-    let private encodePkcs1 (algorithm : DigestAlgorithm) (hash : byte[]) (key : RsaKey) : byte[] =
+    let private encodePkcs1 (algorithm : DigestAlgorithm) (hash : byte[]) (key : RsaPublicKey) : byte[] =
         let info = digestInfo algorithm hash
 
         Array.concat
             [
                 [| 0uy ; 1uy |]
-                Array.create (RsaKey.size key - info.Length - 3) 0xFFuy
+                Array.create (RsaPublicKey.size key - info.Length - 3) 0xFFuy
                 [| 0uy |]
                 info
             ]
@@ -88,15 +71,15 @@ module RsaSignature =
         RsaOctets.digest algorithm [ Array.zeroCreate 8 ; hash ; salt ]
 
     /// The bits of the first byte of a PSS encoding that the modulus has room for.
-    let private pssFirstByte (key : RsaKey) : byte =
-        0xFFuy >>> (8 * pssLength key - (RsaKey.bits key - 1))
+    let private pssFirstByte (key : RsaPublicKey) : byte =
+        0xFFuy >>> (8 * pssLength key - (RsaPublicKey.bits key - 1))
 
     /// EMSA-PSS, `pssLength` bytes long.
     let private encodePss
         (algorithm : DigestAlgorithm)
         (hash : byte[])
         (salt : ImmutableArray<byte>)
-        (key : RsaKey)
+        (key : RsaPublicKey)
         : byte[]
         =
         let salt = Seq.toArray salt
@@ -114,33 +97,54 @@ module RsaSignature =
         masked.[0] <- masked.[0] &&& pssFirstByte key
         Array.concat [ masked ; inner ; [| 0xBCuy |] ]
 
-    let private signEncoded (key : RsaKey) (encoded : byte[]) : ImmutableArray<byte> option =
-        RsaOctets.toInteger encoded
-        |> RsaKey.privateOperation key
-        |> Option.map (RsaOctets.ofInteger (RsaKey.size key) >> ImmutableArray.CreateRange)
+    /// `encode` is given the hash.
+    let private sign
+        (algorithm : DigestAlgorithm)
+        (scheme : RsaSignatureScheme)
+        (encode : byte[] -> byte[])
+        (hash : ImmutableArray<byte>)
+        (key : RsaPrivateKey)
+        : Result<ImmutableArray<byte>, RsaSigningFailure>
+        =
+        if hash.Length <> DigestAlgorithm.digestSize algorithm then
+            Error RsaSigningFailure.WrongHashLength
+        elif not (hasRoom algorithm scheme key.Public) then
+            Error RsaSigningFailure.KeyTooSmall
+        else
 
-    /// The PKCS#1 signature of `hash`. There must be no `failures`. `None` if `RsaKey.privateOperation` has no
-    /// answer for `key`.
+        match RsaPrivateKey.operation key (RsaOctets.toInteger (encode (Seq.toArray hash))) with
+        | None -> Error RsaSigningFailure.PrimesNotOddPrimes
+        | Some signature ->
+            RsaOctets.ofInteger (RsaPublicKey.size key.Public) signature
+            |> ImmutableArray.CreateRange
+            |> Ok
+
+    /// The PKCS#1 signature of `hash`, which is as long as the modulus. The key must pass `RsaPrivateKey.check`.
     let signPkcs1
         (algorithm : DigestAlgorithm)
         (hash : ImmutableArray<byte>)
-        (key : RsaKey)
-        : ImmutableArray<byte> option
+        (key : RsaPrivateKey)
+        : Result<ImmutableArray<byte>, RsaSigningFailure>
         =
-        encodePkcs1 algorithm (Seq.toArray hash) key |> signEncoded key
+        sign algorithm RsaSignatureScheme.Pkcs1 (fun hash -> encodePkcs1 algorithm hash key.Public) hash key
 
-    /// The PSS signature of `hash` with `salt`, which must be as long as the digest. There must be no
-    /// `failures`. `None` if `RsaKey.privateOperation` has no answer for `key`.
+    /// The PSS signature of `hash` with `salt`, which must be random, and as long as the digest. It is as long as the
+    /// modulus. The key must pass `RsaPrivateKey.check`.
     let signPss
         (algorithm : DigestAlgorithm)
         (hash : ImmutableArray<byte>)
         (salt : ImmutableArray<byte>)
-        (key : RsaKey)
-        : ImmutableArray<byte> option
+        (key : RsaPrivateKey)
+        : Result<ImmutableArray<byte>, RsaSigningFailure>
         =
-        encodePss algorithm (Seq.toArray hash) salt key |> signEncoded key
+        let digestSize = DigestAlgorithm.digestSize algorithm
 
-    let private isPssOf (algorithm : DigestAlgorithm) (hash : byte[]) (key : RsaKey) (encoded : byte[]) : bool =
+        if salt.Length <> digestSize then
+            invalidArg (nameof salt) $"the salt for %O{algorithm} is %d{digestSize} bytes, not %d{salt.Length}"
+
+        sign algorithm RsaSignatureScheme.Pss (fun hash -> encodePss algorithm hash salt key.Public) hash key
+
+    let private isPssOf (algorithm : DigestAlgorithm) (hash : byte[]) (key : RsaPublicKey) (encoded : byte[]) : bool =
         let digestSize = DigestAlgorithm.digestSize algorithm
         let masked = Array.truncate (encoded.Length - digestSize - 1) encoded
         let inner = Array.sub encoded masked.Length digestSize
@@ -157,33 +161,26 @@ module RsaSignature =
         && Array.forall (fun b -> b = 0uy) (Array.truncate (padding.Length - 1) padding)
         && pssDigest algorithm hash salt = inner
 
-    /// Whether a signature by `key` can have `signatureLength` bytes. OpenSSL takes a PSS signature with fewer
-    /// bytes than the modulus as the number they make, so that zeros at its start can be left out.
-    let canHaveLength (scheme : RsaSignatureScheme) (signatureLength : int) (key : RsaKey) : bool =
-        match scheme with
-        | RsaSignatureScheme.Pkcs1 -> signatureLength = RsaKey.size key
-        | RsaSignatureScheme.Pss -> signatureLength > 0 && signatureLength <= RsaKey.size key
-
-    /// Whether `signature` is one of `hash` by `key`, as OpenSSL answers.
+    /// Whether `signature` is one of `hash` by the private key of `key`, which must pass `RsaPublicKey.check`.
     let verify
         (algorithm : DigestAlgorithm)
         (scheme : RsaSignatureScheme)
         (hash : ImmutableArray<byte>)
         (signature : ImmutableArray<byte>)
-        (key : RsaKey)
+        (key : RsaPublicKey)
         : bool
         =
-        let length = RsaKey.size key
+        let length = RsaPublicKey.size key
 
         if
-            not (canHaveLength scheme signature.Length key)
+            signature.Length <> length
             || hash.Length <> DigestAlgorithm.digestSize algorithm
             || not (hasRoom algorithm scheme key)
         then
             false
         else
 
-        match RsaKey.publicOperation key (RsaOctets.toInteger (Seq.toArray signature)) with
+        match RsaPublicKey.operation key (RsaOctets.toInteger (Seq.toArray signature)) with
         | None -> false
         | Some encoded ->
 

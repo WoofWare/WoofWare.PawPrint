@@ -27,12 +27,27 @@ type EcKeyObject =
 
 type EcKeyRegistry = OpenSslObjectTable<EcKeyHandle, EcKeyObject>
 
+/// An RSA key, which OpenSSL holds in the same structure whether or not there is a private half.
+[<RequireQualifiedAccess>]
+type RsaKeyContent =
+    | Public of RsaPublicKey
+    | Private of RsaPrivateKey
+
+[<RequireQualifiedAccess>]
+[<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
+module RsaKeyContent =
+    /// The public half.
+    let publicKey (key : RsaKeyContent) : RsaPublicKey =
+        match key with
+        | RsaKeyContent.Public key -> key
+        | RsaKeyContent.Private key -> key.Public
+
 /// The key that an `EVP_PKEY` has.
 [<RequireQualifiedAccess>]
 type EvpPkeyContent =
     /// `EVP_PKEY_new` makes one without a key.
     | Empty
-    | Rsa of RsaKey
+    | Rsa of RsaKeyContent
     /// This `EC_KEY`, to which the `EVP_PKEY` has one reference of its own.
     | Ec of EcKeyHandle
 
