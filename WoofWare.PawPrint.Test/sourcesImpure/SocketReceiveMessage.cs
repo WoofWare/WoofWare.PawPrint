@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -9,9 +10,6 @@ using System.Threading;
 // for every synchronous receive on a blocking socket and for every receive that
 // reports its source, and from hand-rolled P/Invokes, which reach the shim's own
 // screens and see what it writes back to the caller's `MessageHeader`.
-//
-// The guest runs on the CoreLib of its kernel's flavour, so CoreLib's platform
-// names the kernel's.
 //
 // The exit code is the index of the first check that failed; 0 means all
 // passed.
@@ -53,7 +51,9 @@ class Program
     const int Truncated = 0x100;
     const int DontWait = 0x1000;
 
-    static readonly bool Darwin = OperatingSystem.IsMacOS();
+    // Whether the kernel is Darwin's, which the harness says by the presence of a
+    // file: `OperatingSystem.IsMacOS()` answers for the CoreLib in use.
+    static readonly bool Darwin = File.Exists("darwin");
 
     // Run `act` on another thread once this one has had time to go to sleep.
     static Thread Soon(Action act)
