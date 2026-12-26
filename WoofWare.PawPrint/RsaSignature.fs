@@ -36,9 +36,16 @@ module RsaSignature =
             | DigestAlgorithm.Sha3_384 -> "0609608648016503040209"
             | DigestAlgorithm.Sha3_512 -> "060960864801650304020A"
             |> Convert.FromHexString
+            |> ImmutableArray.CreateRange
 
-        let parameters = Der.value Der.NullTag [||]
-        Der.sequence [ Der.sequence [ identifier ; parameters ] ; Der.value Der.OctetStringTag hash ]
+        let parameters = Der.value Der.NullTag ImmutableArray<byte>.Empty
+
+        Der.sequence
+            [
+                Der.sequence [ identifier ; parameters ]
+                Der.value Der.OctetStringTag (ImmutableArray.CreateRange hash)
+            ]
+        |> Seq.toArray
 
     /// How many bytes PSS encodes into, which is one fewer than the modulus has if that has one bit more than
     /// a whole number of bytes.

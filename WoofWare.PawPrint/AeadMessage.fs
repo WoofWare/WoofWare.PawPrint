@@ -36,6 +36,7 @@ module AeadCipher =
 /// A key for an `AeadCipher`, prepared for use.
 [<RequireQualifiedAccess>]
 type AeadKey =
+    private
     | AesGcm of AesKey
     | ChaCha20Poly1305 of ChaCha20Poly1305Key
 
@@ -57,6 +58,7 @@ module AeadKey =
 /// text.
 [<RequireQualifiedAccess>]
 type AeadMessage =
+    private
     | AesGcm of AesGcmState
     | ChaCha20Poly1305 of ChaCha20Poly1305State
 

@@ -607,10 +607,15 @@ module TestRsaKey =
         for modulus in [ [| 0uy ; 0x7Fuy |] ; [| 0x81uy |] ] do
             Der.sequence
                 [
-                    Convert.FromHexString "300D06092A864886F70D0101010500"
-                    Der.bitString (Der.sequence [ Der.value Der.IntegerTag modulus ; Der.integer (BigInteger 3) ])
+                    ImmutableArray.CreateRange (Convert.FromHexString "300D06092A864886F70D0101010500")
+                    Der.bitString (
+                        Der.sequence
+                            [
+                                Der.value Der.IntegerTag (ImmutableArray.CreateRange modulus)
+                                Der.integer (BigInteger 3)
+                            ]
+                    )
                 ]
-            |> ImmutableArray.CreateRange
             |> RsaPublicKey.tryOfSubjectPublicKeyInfo
             |> shouldEqual None
 
@@ -618,8 +623,10 @@ module TestRsaKey =
         let contents, _ =
             Der.tryRead Der.SequenceTag (ReadOnlyMemory<byte> good) |> Option.get
 
-        Der.value Der.SequenceTag (Array.append (contents.ToArray ()) [| 0xA0uy ; 0uy |])
-        |> tryRead
+        Array.append (contents.ToArray ()) [| 0xA0uy ; 0uy |]
+        |> ImmutableArray.CreateRange
+        |> Der.value Der.SequenceTag
+        |> RsaPrivateKey.tryOfPkcs8
         |> shouldEqual None
 
     [<TestCase 1024>]

@@ -22,7 +22,7 @@ type private GHash =
 
 /// A running AES-GCM computation (NIST SP 800-38D) under one nonce: the associated data is fed first,
 /// then the text.
-type AesGcmState =
+type internal AesGcmState =
     private
         {
             Key : AesKey
@@ -38,7 +38,7 @@ type AesGcmState =
         }
 
 [<RequireQualifiedAccess>]
-module AesGcmState =
+module internal AesGcmState =
     /// Bytes in a nonce. GCM defines other lengths, which this does not take.
     [<Literal>]
     let NonceSize = 12

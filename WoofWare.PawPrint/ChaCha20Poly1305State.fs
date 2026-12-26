@@ -6,11 +6,11 @@ open System.Collections.Immutable
 open System.Numerics
 
 /// A key for ChaCha20-Poly1305.
-type ChaCha20Poly1305Key = private | ChaCha20Poly1305Key of ImmutableArray<byte>
+type internal ChaCha20Poly1305Key = private | ChaCha20Poly1305Key of ImmutableArray<byte>
 
 /// A running ChaCha20-Poly1305 computation (RFC 8439) under one nonce: the associated data is fed first,
 /// then the text.
-type ChaCha20Poly1305State =
+type internal ChaCha20Poly1305State =
     private
         {
             Key : ChaCha20Poly1305Key
@@ -29,7 +29,7 @@ type ChaCha20Poly1305State =
         }
 
 [<RequireQualifiedAccess>]
-module ChaCha20Poly1305State =
+module internal ChaCha20Poly1305State =
     [<Literal>]
     let KeySize = 32
 
