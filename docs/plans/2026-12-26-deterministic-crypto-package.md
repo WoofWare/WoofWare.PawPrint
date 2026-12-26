@@ -134,7 +134,9 @@ tests of `NativeCryptoNative.fs`.
 1. **Names and files.** The first two rows of the table, and the source and test files divided. Nothing but names and
    places changes.
 2. **Elliptic-curve keys that cannot be wrong.**
-3. **RSA without OpenSSL's habits.**
+3. **RSA without OpenSSL's habits.** `TestRsaSignature` and `TestRsaEncryption` assert some of them: shortened PSS
+   signatures, the limits on public keys, and which error comes first. Those assertions stay here, against the shim's
+   checks, and the algorithms get tests of what RFC 8017 says.
 4. **Bytes in one type.** Whatever public function still takes or gives a `byte[]` does so in `ImmutableArray<byte>`.
    The functions on a single block of AES or triple DES, which nothing outside the algorithms calls, become internal
    instead.
