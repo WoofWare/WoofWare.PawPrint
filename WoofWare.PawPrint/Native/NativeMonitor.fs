@@ -148,7 +148,6 @@ module NativeMonitor =
             | Some (NativeLocals.AcceptAddressLength _)
             | Some (NativeLocals.PollEntries _)
             | Some (NativeLocals.SendMessageHeader _)
-            | Some (NativeLocals.SendFileLoop _)
             | Some NativeLocals.SocketEventWaitLoop
             | Some NativeLocals.AwaitingReturnToUser
             | Some (NativeLocals.ReturnedToUser _) ->

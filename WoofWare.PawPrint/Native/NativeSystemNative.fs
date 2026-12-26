@@ -8177,7 +8177,6 @@ module NativeSystemNative =
                 | Some (NativeLocals.AcceptAddressLength declaredLength) -> declaredLength
                 | Some (NativeLocals.PollEntries _)
                 | Some (NativeLocals.SendMessageHeader _)
-                | Some (NativeLocals.SendFileLoop _)
                 | Some NativeLocals.SocketEventWaitLoop
                 | Some NativeLocals.AwaitingReturnToUser
                 | Some (NativeLocals.ReturnedToUser _)
@@ -9036,9 +9035,11 @@ module NativeSystemNative =
         //     }
         //     return SystemNative_ConvertErrorPlatformToPal(errno);
         //
-        // So a call made again after EINTR sends the file's first bytes a second time, and so does
-        // one the kernel restarts, which reads its count from `len` again. Sockets reach this for
-        // `Socket.SendFile`.
+        // So a call made again after EINTR sends the file's first bytes a second time. And one the
+        // kernel restarts reads its count from `len`, by then how many bytes it had sent, so it
+        // sends that many from the first offset, or the rest of the file if it had sent none:
+        // https://github.com/dotnet/runtime/issues/139898. That is a bug of the shim's, and
+        // PawPrint refuses a call that a signal interrupts on Darwin.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64
@@ -9049,6 +9050,7 @@ module NativeSystemNative =
             let outFd = fdArgument operation instruction.Arguments.[0]
             let inFd = fdArgument operation instruction.Arguments.[1]
             let offset = NativeCall.int64Argument operation instruction.Arguments.[2]
+            let count = NativeCall.int64Argument operation instruction.Arguments.[3]
             let sentArgument = bufferPointerArgument operation "sent" instruction.Arguments.[4]
             let flavour = SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform
 
@@ -9083,10 +9085,8 @@ module NativeSystemNative =
                 with :? UnmodelledException as e ->
                     KernelRefusal.fail $"%s{operation}: from fd %d{inFd} to fd %d{outFd}" e
 
-            /// What `fate` leaves the guest with, of a call made when the C function's `count` was
-            /// `count`, and `state` when the call was made.
+            /// What `fate` leaves the guest with, of a call made in `state`.
             let finish
-                (count : int64)
                 (state : IlMachineState)
                 (fate : ProcessFate<SendFileOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>)
                 : NativeHandlerResult
@@ -9117,40 +9117,15 @@ module NativeSystemNative =
 
                 match fate with
                 | ProcessFate.Continues (SendFileOutcome.Interrupted sent, system) ->
-                    let locals =
-                        match flavour with
-                        // The call left its offset alone, so it is made again as it was.
-                        | SimulatedUnixFlavour.Linux -> None
-                        | SimulatedUnixFlavour.Darwin ->
-                            {
-                                Count = count
-                                Interrupted =
-                                    Some
-                                        {
-                                            Sent = sent
-                                            Ended = None
-                                        }
-                            }
-                            |> NativeLocals.SendFileLoop
-                            |> Some
-
-                    callAgainAfterSignal ctx operation locals system state
+                    match flavour with
+                    | SimulatedUnixFlavour.Linux -> callAgainAfterSignal ctx operation None system state
+                    | SimulatedUnixFlavour.Darwin ->
+                        failwith
+                            $"%s{operation}: from fd %d{inFd} to fd %d{outFd}: a signal interrupted the call when it had sent %d{sent} of %d{count} bytes. On macOS, .NET then sends the wrong bytes of the file, which is a known bug (https://github.com/dotnet/runtime/issues/139898) that PawPrint does not reproduce."
                 | ProcessFate.Continues (SendFileOutcome.WouldBlock _, system) ->
                     // Park re-entrantly, as `SystemNative_Send` does: the kernel holds the file and
-                    // the rest of the call, and the frame how far the shim's loop has got.
+                    // the rest of the call.
                     state.MapKernel (EmulatedKernel.withUnix system)
-                    |> IlMachineState.mapFrame
-                        ctx.Thread
-                        state.ThreadState.[ctx.Thread].ActiveMethodState
-                        (MethodState.withNativeLocals (
-                            Some (
-                                NativeLocals.SendFileLoop
-                                    {
-                                        Count = count
-                                        Interrupted = None
-                                    }
-                            )
-                        ))
                     |> Scheduler.parkInSyscall ctx.Thread
                     |> NativeHandlerResult.blockedRetainingFrame
                 | ProcessFate.Continues (SendFileOutcome.Returns answer, system) -> answered answer system
@@ -9185,57 +9160,23 @@ module NativeSystemNative =
                         failwith
                             $"%s{operation}: from fd %d{inFd} to fd %d{outFd}: a sendfile ended the process with an exit status (%O{EndedProcess.termination ended}), which only an exit can"
 
-            /// `sendfile(2)`, made when the C function's `count` was `count`, for `asked` bytes.
-            let call (count : int64) (asked : int64) (state : IlMachineState) : NativeHandlerResult =
-                kernelCall (fun () ->
-                    UnixReadWrite.sendfile (state.Kernel.Caller ctx.Thread) outFd inFd offset asked state.Kernel.System
-                )
-                |> finish count state
-
-            let loop =
-                match instruction.NativeLocals with
-                | None -> None
-                | Some (NativeLocals.SendFileLoop loop) -> Some loop
-                | Some other ->
-                    failwith
-                        $"%s{operation}: the frame holds %A{other}, which another native function keeps (this is an interpreter bug)."
-
-            match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks), loop with
-            | Some (ParkedSyscall.SendFile _),
-              Some {
-                       Count = count
-                       Interrupted = None
-                   } ->
+            match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
+            | Some (ParkedSyscall.SendFile _) ->
                 kernelCall (fun () -> UnixReadWrite.finishSendFile (state.Kernel.Caller ctx.Thread) state.Kernel.System)
-                |> finish count state
-            | None,
-              Some {
-                       Count = count
-                       Interrupted = Some {
-                                              Sent = sent
-                                              Ended = Some ended
-                                          }
-                   } ->
-                match ended with
-                | InterruptedCall.Restarts -> call count sent state
-                | InterruptedCall.FailsWithEintr ->
-                    let state = addSent sent state
-                    let count = count - sent
+                |> finish state
+            | None ->
+                let state =
+                    match flavour with
+                    | SimulatedUnixFlavour.Linux -> state
+                    | SimulatedUnixFlavour.Darwin -> storeSent 0L state
 
-                    if count = 0L then
-                        complete UnixErrorPal.palSuccess state
-                    else
-                        call count count state
-            | None, None ->
-                let count = NativeCall.int64Argument operation instruction.Arguments.[3]
-
-                match flavour with
-                | SimulatedUnixFlavour.Linux -> state
-                | SimulatedUnixFlavour.Darwin -> storeSent 0L state
-                |> call count count
-            | parked, loop ->
+                kernelCall (fun () ->
+                    UnixReadWrite.sendfile (state.Kernel.Caller ctx.Thread) outFd inFd offset count state.Kernel.System
+                )
+                |> finish state
+            | Some other ->
                 failwith
-                    $"%s{operation}: thread %O{ctx.Thread} entered it with its task parked in %A{parked} and its loop at %A{loop}, which no path through it leaves (this is an interpreter bug)."
+                    $"%s{operation}: thread %O{ctx.Thread} entered it with its task parked in %A{other}, which no path through it leaves (this is an interpreter bug)."
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
@@ -9520,7 +9461,6 @@ module NativeSystemNative =
                         $"%s{operation}: SocketFlags 0x%x{palFlags} converted before the shim's loop, but not when it made the call again (this is an interpreter bug)."
             | Some (NativeLocals.AcceptAddressLength _)
             | Some (NativeLocals.PollEntries _)
-            | Some (NativeLocals.SendFileLoop _)
             | Some NativeLocals.SocketEventWaitLoop
             | Some NativeLocals.AwaitingReturnToUser
             | Some (NativeLocals.ReturnedToUser _)
@@ -11586,7 +11526,6 @@ module NativeSystemNative =
                         ))
             | Some (NativeLocals.AcceptAddressLength _)
             | Some (NativeLocals.SendMessageHeader _)
-            | Some (NativeLocals.SendFileLoop _)
             | Some NativeLocals.SocketEventWaitLoop
             | Some NativeLocals.AwaitingReturnToUser
             | Some (NativeLocals.ReturnedToUser _)

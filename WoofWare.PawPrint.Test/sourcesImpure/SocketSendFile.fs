@@ -48,20 +48,22 @@ module SocketSendFile =
                 }
         }
 
-    /// `SocketSendFileInterrupted.cs` under `platform`: 0 on Linux and 100 on Darwin.
-    let private interruptedCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
-        { case platform with
+    /// `SocketSendFileInterrupted.cs`, on Linux.
+    let private interrupted : EndToEndTestCase =
+        { case SimulatedUnixPlatform.linuxX64 with
             FileName = "SocketSendFileInterrupted.cs"
-            ExpectedReturnCode =
-                match SimulatedUnixPlatform.flavour platform with
-                | SimulatedUnixFlavour.Linux -> 0
-                | SimulatedUnixFlavour.Darwin -> 100
+        }
+
+    /// `SocketSendFileInterrupted.cs` on macOS, where PawPrint refuses the interrupted call.
+    let interruptedOnDarwin : EndToEndTestCase =
+        { case SimulatedUnixPlatform.macOsArm64 with
+            FileName = "SocketSendFileInterrupted.cs"
+            Oracle = OraclePolicy.Never
         }
 
     let registrations () : ImpureRegistration list =
         [
             ImpureRegistration.runs (case SimulatedUnixPlatform.linuxX64)
             ImpureRegistration.runs (case SimulatedUnixPlatform.macOsArm64)
-            ImpureRegistration.runs (interruptedCase SimulatedUnixPlatform.linuxX64)
-            ImpureRegistration.runs (interruptedCase SimulatedUnixPlatform.macOsArm64)
+            ImpureRegistration.runs interrupted
         ]

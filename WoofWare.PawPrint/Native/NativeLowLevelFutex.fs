@@ -121,7 +121,6 @@ module NativeLowLevelFutex =
             | Some (NativeLocals.AcceptAddressLength _)
             | Some (NativeLocals.PollEntries _)
             | Some (NativeLocals.SendMessageHeader _)
-            | Some (NativeLocals.SendFileLoop _)
             | Some NativeLocals.SocketEventWaitLoop
             | Some (NativeLocals.MonitorSleep _) ->
                 failwith

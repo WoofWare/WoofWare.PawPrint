@@ -388,27 +388,6 @@ type ExceptionEscape =
     /// cannot.
     | SynchronizedMethodHelper
 
-/// Where `SystemNative_SendFile` is in the loop its Darwin build makes `sendfile(2)` in. The
-/// call says how many bytes it sent through a cell of the C function's own, which it is given
-/// the count in.
-type SendFileLoop =
-    {
-        /// The C function's `count`: how many bytes the loop has yet to send.
-        Count : int64
-        /// A signal interrupted the last call, which had put `Sent` in the cell.
-        Interrupted : InterruptedSendFile option
-    }
-
-/// A Darwin `sendfile(2)` that a signal interrupted.
-and InterruptedSendFile =
-    {
-        /// How many bytes the call had sent, which it stored in its count cell.
-        Sent : int64
-        /// How the call ended, once its thread has returned to user mode: with `EINTR`, or
-        /// restarted by the kernel, which reads the count from the cell again.
-        Ended : WoofWare.PosixKernel.InterruptedCall option
-    }
-
 /// What a native frame PawPrint implements keeps between its entries: what a C function
 /// in the runtime's native shim read from guest memory once, before a loop that makes a
 /// syscall again, which a call made again must use, where reading the guest's memory
@@ -442,8 +421,6 @@ type NativeLocals =
     /// sleep on an object's monitor, and carries on from `sleep` when the thread next runs
     /// (`SyncBlockMonitor.resume`).
     | MonitorSleep of sleep : MonitorSleep
-    /// `SystemNative_SendFile` is inside its Darwin build's loop.
-    | SendFileLoop of loop : SendFileLoop
 
 /// What happens when a frame with runtime async's calling convention leaves by suspension, which
 /// whatever made the call decided when it made it (decision 18 of

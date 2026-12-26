@@ -679,6 +679,7 @@
     <Compile Include="TestOraclePolicy.fs" />
     <Compile Include="TestHostSocketFilter.fs" />
     <Compile Include="TestHostSendFile.fs" />
+    <Compile Include="TestSendFileInterrupted.fs" />
     <Compile Include="TestGuestParking.fs" />
     <Compile Include="TestScheduleFork.fs" />
     <Compile Include="TestRaces.fs" />

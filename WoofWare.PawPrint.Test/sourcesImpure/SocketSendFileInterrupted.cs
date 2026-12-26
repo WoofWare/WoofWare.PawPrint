@@ -9,18 +9,15 @@ using Microsoft.Win32.SafeHandles;
 // A signal interrupts the main thread's blocking SystemNative_SendFile once it
 // has sent some of a file and filled the connection.
 //
-// Linux's sendfile returns the count it had sent. macOS's fails or, as
-// System.Native installs its handler with SA_RESTART, is restarted by the
-// kernel, which reads the count it is to send from where the call had just
-// stored how many bytes it had sent, and the offset it was first given: so it
-// sends those same bytes a second time, and answers their count once.
+// Linux's sendfile returns the count it had sent. PawPrint refuses to answer as
+// macOS's does (`TestSendFileInterrupted.fs`), so this guest is only for Linux.
 //
 // The signal is sent once the peer has stopped receiving more, so that the main
 // thread is asleep in the call; and the peer reads nothing until the handler has
 // run, by when the call has been interrupted.
 //
-// Exits 0 for Linux's answers, and 100 for macOS's, where the peer read twice what
-// the call said it sent; any other code is the index of the check that failed.
+// The exit code is the index of the first check that failed; 0 means all passed,
+// and `Incomparable` that this host cannot make them.
 unsafe class Program
 {
     [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
@@ -34,16 +31,9 @@ unsafe class Program
 
     const int SIGTERM = 15;
 
-    // Interop.Error.EPERM, as `pal_error_common.h` numbers it.
-    const int PalEPERM = 0x10042;
-
-    // `HostSendFile.incomparable`: a sandbox denies sendfile, or the socket buffers
-    // are so large that a connection nobody reads took the whole of `large`.
+    // `HostSendFile.incomparable`: the socket buffers are so large that a connection
+    // nobody reads took the whole of `large`.
     const int Incomparable = 77;
-
-    // Whether the kernel is Darwin's, which the harness says by the presence of a
-    // file. `OperatingSystem.IsMacOS` answers for the CoreLib the guest runs on.
-    static readonly bool Darwin = File.Exists("darwin");
 
     // The length of `large`, which is more than a connection nobody reads takes.
     // Its harness puts a byte in each `Stride` that says where in the file it is,
@@ -61,10 +51,9 @@ unsafe class Program
     static long Received;
     static int Failed;
 
-    // What the peer read: on Linux, where the call returns as soon as it is
-    // interrupted, only the start of it, as PawPrint copies each byte into the
-    // guest one at a time.
-    static byte[] Bytes;
+    // The start of what the peer read: not all of it, as PawPrint copies each byte
+    // into the guest one at a time.
+    static readonly byte[] Bytes = new byte[200_000];
 
     // Socket.Receive of a blocking socket reaches SystemNative_ReceiveMessage,
     // which PawPrint does not implement.
@@ -98,7 +87,7 @@ unsafe class Program
 
         Received = total;
 
-        // On Linux the signal has ended the call; if it has not, this does.
+        // The signal has ended the call; if it has not, this does.
         for (int i = 0; i < 500 && !Volatile.Read(ref Returned); i++) Thread.Sleep(20);
         if (!Volatile.Read(ref Returned))
         {
@@ -107,11 +96,11 @@ unsafe class Program
         }
     }
 
-    static bool IsStart(long from, long count)
+    static bool IsStart(long count)
     {
         for (long i = 0; i < count; i += Stride)
         {
-            if (Bytes[from + i] != Mark(i)) return false;
+            if (Bytes[i] != Mark(i)) return false;
         }
 
         return true;
@@ -121,7 +110,6 @@ unsafe class Program
     {
         using SafeFileHandle file = File.OpenHandle("large");
         Large = (int)RandomAccess.GetLength(file);
-        Bytes = new byte[Darwin ? 2 * Large : 200_000];
 
         using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
@@ -146,20 +134,16 @@ unsafe class Program
         int error = Marshal.GetLastPInvokeError();
         Volatile.Write(ref Returned, true);
 
-        // Either way the peer reads to the end.
         if (answer == 0) client.Shutdown(SocketShutdown.Send);
         else client.Dispose();
         reader.Join();
 
-        if (answer == PalEPERM || (sent == Large && ReturnedUnread)) return Incomparable;
+        if (sent == Large && ReturnedUnread) return Incomparable;
         if (Failed != 0) return Failed;
         if (answer != 0) return 3;
         if (error != 0) return 4;
         if (sent <= 0 || sent >= Large) return 5;
-        if (!IsStart(0, Math.Min(sent, Received))) return 6;
-        if (!Darwin) return Received == Math.Min(sent, Bytes.Length) ? 0 : 9;
-        if (Received == sent) return 10;
-        if (Received != 2 * sent) return 7;
-        return IsStart(sent, sent) ? 100 : 8;
+        if (Received != Math.Min(sent, Bytes.Length)) return 6;
+        return IsStart(Received) ? 0 : 7;
     }
 }
