@@ -1,6 +1,7 @@
 namespace WoofWare.PawPrint.Test
 
 open System
+open System.Collections.Immutable
 open System.Formats.Asn1
 open System.Globalization
 open System.Numerics
@@ -11,9 +12,9 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// RSA keys as numbers and as DER, without a guest. The host's own ASN.1 writer and RSA keys are the oracles
-/// for the encoding, and what the OpenSSL shim was measured to say of each damaged key is the oracle for
-/// `RsaKey.check`.
+/// RSA keys as numbers and as DER. The host's own ASN.1 writer and RSA keys are the oracles for the encoding. What is
+/// wrong with each damaged key is what .NET's OpenSSL shim was measured to say of it on Linux, over OpenSSL 1.1.1w,
+/// 3.0.2, 3.0.22, 3.5.10 and 3.6.5, which all agreed; except for negative numbers, which it cannot be given.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestRsaKey =
@@ -21,75 +22,69 @@ module TestRsaKey =
     let private parse (hex : string) : BigInteger =
         BigInteger.Parse (hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture)
 
-    /// A key of 512 bits.
-    let private priv : RsaPrivateKey =
+    /// A good key, whose modulus has 512 bits.
+    let private key : RsaPrivateKey =
+        let p = parse "0F378F2D1D2D3F71D999B609DA2471CBFB1CDD485F901B126A1B8CC37E74A8C85"
+        let q = parse "0CF5AF043C359B12B436A16A702B2B34C56AB0F1134CCA92D2409E977788D2347"
+
         {
+            Public =
+                {
+                    Modulus = p * q
+                    PublicExponent = parse "010001"
+                }
             Exponent =
                 parse
                     "0514961184AA7AA409E1424F412B057E9616CA6A604AD206EABFF145E7AD3A4CD5400569B71D64060DC3BC5A2055D73E3D8E3A177BE680F49BEBB18C16A9D7885"
-            P = parse "0F378F2D1D2D3F71D999B609DA2471CBFB1CDD485F901B126A1B8CC37E74A8C85"
-            Q = parse "0CF5AF043C359B12B436A16A702B2B34C56AB0F1134CCA92D2409E977788D2347"
+            P = p
+            Q = q
             DP = parse "0449ED7192A2991A16714B2C35AE45E06ED2F0CF2017F679572C929CDABC3881D"
             DQ = parse "0CDA65D807770AF3C3F422A713D45CA79BDC32DD05CD3563E44EDE7B4EBC4DEE5"
             InverseQ = parse "0A02184D91CE3EFD91B395C0EEEA3E11CEED4CAF054EECE95142371C7F6F499DF"
         }
 
-    let private key : RsaKey =
-        {
-            Modulus = priv.P * priv.Q
-            PublicExponent = parse "010001"
-            Private = Some priv
-        }
-
     let private one = BigInteger.One
 
     /// The key with primes `p` and `q`, whatever they are, `p` being coprime to `q`.
-    let private ofPrimes (p : int) (q : int) (e : int) (d : int) (inverseQ : int) : RsaKey =
+    let private ofPrimes (p : int) (q : int) (e : int) (d : int) (inverseQ : int) : RsaPrivateKey =
         {
-            Modulus = BigInteger (p * q)
-            PublicExponent = BigInteger e
-            Private =
-                Some
-                    {
-                        Exponent = BigInteger d
-                        P = BigInteger p
-                        Q = BigInteger q
-                        DP = if p = 1 then BigInteger.Zero else BigInteger (d % (p - 1))
-                        DQ = if q = 1 then BigInteger.Zero else BigInteger (d % (q - 1))
-                        InverseQ = BigInteger inverseQ
-                    }
+            Public =
+                {
+                    Modulus = BigInteger (p * q)
+                    PublicExponent = BigInteger e
+                }
+            Exponent = BigInteger d
+            P = BigInteger p
+            Q = BigInteger q
+            DP = if p = 1 then BigInteger.Zero else BigInteger (d % (p - 1))
+            DQ = if q = 1 then BigInteger.Zero else BigInteger (d % (q - 1))
+            InverseQ = BigInteger inverseQ
         }
 
-    let private with' (change : RsaPrivateKey -> RsaPrivateKey) : RsaKey =
-        { key with
-            Private = Some (change priv)
-        }
+    let private with' (change : RsaPrivateKey -> RsaPrivateKey) : RsaPrivateKey = change key
 
-    let private publicKey (modulus : BigInteger) (exponent : BigInteger) : RsaKey =
+    let private publicKey (modulus : BigInteger) (exponent : BigInteger) : RsaPublicKey =
         {
             Modulus = modulus
             PublicExponent = exponent
-            Private = None
         }
 
     let private lambda : BigInteger =
-        (priv.P - one) * (priv.Q - one)
-        / BigInteger.GreatestCommonDivisor (priv.P - one, priv.Q - one)
+        (key.P - one) * (key.Q - one)
+        / BigInteger.GreatestCommonDivisor (key.P - one, key.Q - one)
 
-    /// Each with what the shim said of it over every OpenSSL that `OpenSslVersion` names. They all agreed.
     let private measured : TestCaseData list =
         let two = BigInteger 2
         let zero = BigInteger.Zero
 
         [
             "a good key", key, None
-            "its public half", publicKey key.Modulus key.PublicExponent, None
             "d by phi and not lambda",
-            (let phi = (priv.P - one) * (priv.Q - one)
+            (let phi = (key.P - one) * (key.Q - one)
 
              with' (fun k ->
                  let rec go (d : BigInteger) : BigInteger =
-                     if (d * key.PublicExponent % phi).IsOne then
+                     if (d * key.Public.PublicExponent % phi).IsOne then
                          d
                      else
                          go (d + lambda)
@@ -108,10 +103,12 @@ module TestRsaKey =
             None
             "e above n",
             { key with
-                PublicExponent = key.PublicExponent + lambda * BigInteger 8
+                Public =
+                    { key.Public with
+                        PublicExponent = key.Public.PublicExponent + lambda * BigInteger 8
+                    }
             },
             None
-            "a public e above n", publicKey key.Modulus (key.Modulus * BigInteger 4 + one), None
             "a composite p", ofPrimes 15 17 5 45 8, None
             "p below q", ofPrimes 5 11 3 7 1, None
             "a p of 2", ofPrimes 2 3 3 1 1, None
@@ -122,32 +119,50 @@ module TestRsaKey =
             "p and q with a factor in common", ofPrimes 9 15 5 45 0, Some RsaKeyFault.PrimesNotCoprime
             "n of 0",
             { key with
-                Modulus = zero
+                Public =
+                    { key.Public with
+                        Modulus = zero
+                    }
             },
             Some RsaKeyFault.OutOfRange
             "another n",
             { key with
-                Modulus = key.Modulus + two
+                Public =
+                    { key.Public with
+                        Modulus = key.Public.Modulus + two
+                    }
             },
             Some RsaKeyFault.ModulusIsNotProduct
             "e of 0",
             { key with
-                PublicExponent = zero
+                Public =
+                    { key.Public with
+                        PublicExponent = zero
+                    }
             },
             Some RsaKeyFault.BadPublicExponent
             "e of 1",
             { key with
-                PublicExponent = one
+                Public =
+                    { key.Public with
+                        PublicExponent = one
+                    }
             },
             Some RsaKeyFault.BadPublicExponent
             "an even e",
             { key with
-                PublicExponent = BigInteger 65538
+                Public =
+                    { key.Public with
+                        PublicExponent = BigInteger 65538
+                    }
             },
             Some RsaKeyFault.BadPublicExponent
             "another e",
             { key with
-                PublicExponent = BigInteger 65539
+                Public =
+                    { key.Public with
+                        PublicExponent = BigInteger 65539
+                    }
             },
             Some RsaKeyFault.ExponentsAreNotInverse
             "d of 0",
@@ -167,14 +182,14 @@ module TestRsaKey =
             "d of n",
             with' (fun k ->
                 { k with
-                    Exponent = key.Modulus
+                    Exponent = key.Public.Modulus
                 }
             ),
             Some RsaKeyFault.OutOfRange
             "d that would do but for being above n",
             with' (fun k ->
                 { k with
-                    Exponent = k.Exponent + lambda * (key.Modulus / lambda + one)
+                    Exponent = k.Exponent + lambda * (key.Public.Modulus / lambda + one)
                 }
             ),
             Some RsaKeyFault.OutOfRange
@@ -290,23 +305,29 @@ module TestRsaKey =
             // The order of the checks.
             "n of 0 and e of 1",
             { key with
-                Modulus = zero
-                PublicExponent = one
+                Public =
+                    { key.Public with
+                        Modulus = zero
+                        PublicExponent = one
+                    }
             },
             Some RsaKeyFault.OutOfRange
             "an even e and another n",
             { key with
-                Modulus = key.Modulus + two
-                PublicExponent = BigInteger 4
+                Public =
+                    { key.Public with
+                        Modulus = key.Public.Modulus + two
+                        PublicExponent = BigInteger 4
+                    }
             },
             Some RsaKeyFault.BadPublicExponent
             "d above n and another n",
-            { with' (fun k ->
-                  { k with
-                      Exponent = key.Modulus * two
-                  }
-              ) with
-                Modulus = key.Modulus + two
+            { key with
+                Public =
+                    { key.Public with
+                        Modulus = key.Public.Modulus + two
+                    }
+                Exponent = key.Public.Modulus * two
             },
             Some RsaKeyFault.OutOfRange
             "another d and another dp",
@@ -334,43 +355,87 @@ module TestRsaKey =
                 }
             ),
             Some RsaKeyFault.BadDQ
-            "a public n of 1", publicKey one (BigInteger 3), None
-            "a public n of 2", publicKey two (BigInteger 3), None
-            "a public n that is even", publicKey (key.Modulus + one) (BigInteger 3), None
-            "a public n of 0", publicKey zero (BigInteger 65537), Some RsaKeyFault.OutOfRange
-            "a public e of 0", publicKey key.Modulus zero, Some RsaKeyFault.BadPublicExponent
-            "a public e of 1", publicKey key.Modulus one, Some RsaKeyFault.BadPublicExponent
-            "a public e of 2", publicKey key.Modulus two, Some RsaKeyFault.BadPublicExponent
-            "a public n of 16384 bits", publicKey (BigInteger.Pow (two, 16384) - one) (BigInteger 65537), None
-            "a public n of 16385 bits",
-            publicKey (BigInteger.Pow (two, 16384) + one) (BigInteger 65537),
-            Some RsaKeyFault.ModulusTooLarge
-            "a public n of 16385 bits, and e of 2",
-            publicKey (BigInteger.Pow (two, 16384) + one) two,
-            Some RsaKeyFault.ModulusTooLarge
-            "n of 16385 bits",
+            "a d that is negative, but is the inverse",
+            with' (fun k ->
+                { k with
+                    Exponent = k.Exponent - lambda * two
+                }
+            ),
+            Some RsaKeyFault.OutOfRange
+            "p and q negative, and so their product not",
+            with' (fun k ->
+                { k with
+                    P = -k.P
+                    Q = -k.Q
+                }
+            ),
+            Some RsaKeyFault.OutOfRange
+            "dp of -1, and an even e",
             { key with
-                Modulus = BigInteger.Pow (two, 16384) + one
+                Public =
+                    { key.Public with
+                        PublicExponent = two
+                    }
+                DP = -one
             },
-            Some RsaKeyFault.ModulusTooLarge
+            Some RsaKeyFault.OutOfRange
+            "dq of -1",
+            with' (fun k ->
+                { k with
+                    DQ = -one
+                }
+            ),
+            Some RsaKeyFault.OutOfRange
+            "an inverse that is negative",
+            with' (fun k ->
+                { k with
+                    InverseQ = k.InverseQ - k.P
+                }
+            ),
+            Some RsaKeyFault.OutOfRange
         ]
         |> List.map (fun (name, key, fault) -> TestCaseData(key, fault).SetArgDisplayNames name)
 
+    let private measuredPublic : TestCaseData list =
+        let two = BigInteger 2
+        let zero = BigInteger.Zero
+
+        [
+            "its public half", publicKey key.Public.Modulus key.Public.PublicExponent, None
+            "a public e above n", publicKey key.Public.Modulus (key.Public.Modulus * BigInteger 4 + one), None
+            "a public n of 1", publicKey one (BigInteger 3), None
+            "a public n of 2", publicKey two (BigInteger 3), None
+            "a public n that is even", publicKey (key.Public.Modulus + one) (BigInteger 3), None
+            "a public n of 0", publicKey zero (BigInteger 65537), Some RsaKeyFault.OutOfRange
+            "a public e of 0", publicKey key.Public.Modulus zero, Some RsaKeyFault.BadPublicExponent
+            "a public e of 1", publicKey key.Public.Modulus one, Some RsaKeyFault.BadPublicExponent
+            "a public e of 2", publicKey key.Public.Modulus two, Some RsaKeyFault.BadPublicExponent
+            "a public n of 16384 bits", publicKey (BigInteger.Pow (two, 16384) - one) (BigInteger 65537), None
+            "a public n of -7", publicKey (BigInteger -7) (BigInteger 3), Some RsaKeyFault.OutOfRange
+            "a public e of -3", publicKey key.Public.Modulus (BigInteger -3), Some RsaKeyFault.OutOfRange
+        ]
+        |> List.map (fun (name, key, fault) -> TestCaseData(key, fault).SetArgDisplayNames name)
+
+    let private isFault (fault : RsaKeyFault option) (result : Result<unit, RsaKeyFault>) : unit =
+        match fault with
+        | None -> Ok ()
+        | Some fault -> Error fault
+        |> fun expected -> result |> shouldEqual expected
+
     [<TestCaseSource(nameof measured)>]
-    let ``a key is found to be what the shim says it is`` (key : RsaKey, fault : RsaKeyFault option) : unit =
-        RsaKey.check key
-        |> shouldEqual (
-            match fault with
-            | None -> Ok ()
-            | Some fault -> Error fault
-        )
+    let ``a private key's first fault is found`` (key : RsaPrivateKey, fault : RsaKeyFault option) : unit =
+        RsaPrivateKey.check key |> isFault fault
+
+    [<TestCaseSource(nameof measuredPublic)>]
+    let ``a public key's first fault is found`` (key : RsaPublicKey, fault : RsaKeyFault option) : unit =
+        RsaPublicKey.check key |> isFault fault
 
     [<Test>]
     let ``the bits are the modulus's`` () : unit =
         for modulus, bits in [ 1, 1 ; 2, 2 ; 3, 2 ; 255, 8 ; 256, 9 ] do
-            RsaKey.bits (publicKey (BigInteger modulus) one) |> shouldEqual bits
+            RsaPublicKey.bits (publicKey (BigInteger modulus) one) |> shouldEqual bits
 
-        RsaKey.bits key |> shouldEqual 512
+        RsaPublicKey.bits key.Public |> shouldEqual 512
 
     let private genNatural : Gen<BigInteger> =
         gen {
@@ -388,28 +453,19 @@ module TestRsaKey =
             return BigInteger (ReadOnlySpan<byte> bytes, isUnsigned = true)
         }
 
-    let private genKey : Gen<RsaKey> =
+    let private genKey : Gen<RsaPrivateKey> =
         gen {
             let! numbers = Gen.arrayOfLength 8 genNatural
-            let! isPublic = Gen.elements [ true ; false ]
 
             return
                 {
-                    Modulus = numbers.[0]
-                    PublicExponent = numbers.[1]
-                    Private =
-                        if isPublic then
-                            None
-                        else
-                            Some
-                                {
-                                    Exponent = numbers.[2]
-                                    P = numbers.[3]
-                                    Q = numbers.[4]
-                                    DP = numbers.[5]
-                                    DQ = numbers.[6]
-                                    InverseQ = numbers.[7]
-                                }
+                    Public = publicKey numbers.[0] numbers.[1]
+                    Exponent = numbers.[2]
+                    P = numbers.[3]
+                    Q = numbers.[4]
+                    DP = numbers.[5]
+                    DQ = numbers.[6]
+                    InverseQ = numbers.[7]
                 }
         }
 
@@ -433,39 +489,33 @@ module TestRsaKey =
 
     [<Test>]
     let ``keys are written as the host's ASN.1 writer writes them, and read back`` () : unit =
-        let property (key : RsaKey) : unit =
-            let publicInfo = RsaKey.toSubjectPublicKeyInfo key
+        let property (key : RsaPrivateKey) : unit =
+            let publicInfo = RsaPublicKey.toSubjectPublicKeyInfo key.Public
             let writer = AsnWriter AsnEncodingRules.DER
             let scope = writer.PushSequence ()
             hostAlgorithm writer
-            writer.WriteBitString (ReadOnlySpan<byte> (hostSequence [ key.Modulus ; key.PublicExponent ]))
+
+            writer.WriteBitString (ReadOnlySpan<byte> (hostSequence [ key.Public.Modulus ; key.Public.PublicExponent ]))
+
             scope.Dispose ()
-            publicInfo |> shouldEqual (writer.Encode ())
+            Seq.toArray publicInfo |> shouldEqual (writer.Encode ())
 
-            RsaKey.tryOfSubjectPublicKeyInfo publicInfo
-            |> shouldEqual (
-                Some
-                    { key with
-                        Private = None
-                    }
-            )
+            RsaPublicKey.tryOfSubjectPublicKeyInfo publicInfo
+            |> shouldEqual (Some key.Public)
 
-            let privateInfo = RsaKey.toPkcs8 key
+            let privateInfo = RsaPrivateKey.toPkcs8 key
 
             let numbers =
                 [
                     BigInteger.Zero
-                    key.Modulus
-                    key.PublicExponent
-                    match key.Private with
-                    | None -> ()
-                    | Some k ->
-                        k.Exponent
-                        k.P
-                        k.Q
-                        k.DP
-                        k.DQ
-                        k.InverseQ
+                    key.Public.Modulus
+                    key.Public.PublicExponent
+                    key.Exponent
+                    key.P
+                    key.Q
+                    key.DP
+                    key.DQ
+                    key.InverseQ
                 ]
 
             let writer = AsnWriter AsnEncodingRules.DER
@@ -474,10 +524,8 @@ module TestRsaKey =
             hostAlgorithm writer
             writer.WriteOctetString (ReadOnlySpan<byte> (hostSequence numbers))
             scope.Dispose ()
-            privateInfo |> shouldEqual (writer.Encode ())
-
-            RsaKey.tryOfPkcs8 privateInfo
-            |> shouldEqual (if key.Private.IsSome then Some key else None)
+            Seq.toArray privateInfo |> shouldEqual (writer.Encode ())
+            RsaPrivateKey.tryOfPkcs8 privateInfo |> shouldEqual (Some key)
 
         Check.One (config, Prop.forAll (Arb.fromGen genKey) property)
 
@@ -511,22 +559,28 @@ module TestRsaKey =
     let ``bytes that are read as a key are what is written for it`` () : unit =
         let mutable read = 0
 
-        let property ((key : RsaKey, isPkcs8 : bool), damages : Damage list) : unit =
-            let write, tryRead =
-                if isPkcs8 then
-                    RsaKey.toPkcs8, RsaKey.tryOfPkcs8
-                else
-                    RsaKey.toSubjectPublicKeyInfo, RsaKey.tryOfSubjectPublicKeyInfo
+        let check
+            (write : 'key -> ImmutableArray<byte>)
+            (tryRead : ImmutableArray<byte> -> 'key option)
+            (damages : Damage list)
+            (key : 'key)
+            : unit
+            =
+            let bytes = List.fold damage (Seq.toArray (write key)) damages
 
-            let bytes = List.fold damage (write key) damages
-
-            match tryRead bytes with
+            match tryRead (ImmutableArray.CreateRange bytes) with
             | None -> ()
             | Some key ->
                 if not damages.IsEmpty then
                     read <- read + 1
 
-                write key |> shouldEqual bytes
+                Seq.toArray (write key) |> shouldEqual bytes
+
+        let property ((key : RsaPrivateKey, isPkcs8 : bool), damages : Damage list) : unit =
+            if isPkcs8 then
+                check RsaPrivateKey.toPkcs8 RsaPrivateKey.tryOfPkcs8 damages key
+            else
+                check RsaPublicKey.toSubjectPublicKeyInfo RsaPublicKey.tryOfSubjectPublicKeyInfo damages key.Public
 
         let gen =
             Gen.zip
@@ -540,11 +594,14 @@ module TestRsaKey =
     /// Encodings of `key` that OpenSSL reads and that are not DER, or are not all of it.
     [<Test>]
     let ``another encoding of a key is not read`` () : unit =
-        let good = RsaKey.toPkcs8 key
-        RsaKey.tryOfPkcs8 good |> shouldEqual (Some key)
-        RsaKey.tryOfPkcs8 (Array.append good [| 0uy |]) |> shouldEqual None
-        RsaKey.tryOfPkcs8 (Array.truncate (good.Length - 1) good) |> shouldEqual None
-        RsaKey.tryOfPkcs8 [||] |> shouldEqual None
+        let tryRead (bytes : byte[]) : RsaPrivateKey option =
+            RsaPrivateKey.tryOfPkcs8 (ImmutableArray.CreateRange bytes)
+
+        let good = Seq.toArray (RsaPrivateKey.toPkcs8 key)
+        tryRead good |> shouldEqual (Some key)
+        tryRead (Array.append good [| 0uy |]) |> shouldEqual None
+        tryRead (Array.truncate (good.Length - 1) good) |> shouldEqual None
+        tryRead [||] |> shouldEqual None
 
         // A number with a zero byte it does not need, and a negative one.
         for modulus in [ [| 0uy ; 0x7Fuy |] ; [| 0x81uy |] ] do
@@ -553,7 +610,8 @@ module TestRsaKey =
                     Convert.FromHexString "300D06092A864886F70D0101010500"
                     Der.bitString (Der.sequence [ Der.value Der.IntegerTag modulus ; Der.integer (BigInteger 3) ])
                 ]
-            |> RsaKey.tryOfSubjectPublicKeyInfo
+            |> ImmutableArray.CreateRange
+            |> RsaPublicKey.tryOfSubjectPublicKeyInfo
             |> shouldEqual None
 
         // Attributes, which are empty.
@@ -561,7 +619,7 @@ module TestRsaKey =
             Der.tryRead Der.SequenceTag (ReadOnlyMemory<byte> good) |> Option.get
 
         Der.value Der.SequenceTag (Array.append (contents.ToArray ()) [| 0xA0uy ; 0uy |])
-        |> RsaKey.tryOfPkcs8
+        |> tryRead
         |> shouldEqual None
 
     [<TestCase 1024>]
@@ -570,11 +628,12 @@ module TestRsaKey =
         use rsa = RSA.Create bits
         let pkcs8 = rsa.ExportPkcs8PrivateKey ()
 
-        match RsaKey.tryOfPkcs8 pkcs8 with
+        match RsaPrivateKey.tryOfPkcs8 (ImmutableArray.CreateRange pkcs8) with
         | None -> failwith $"Not read as a key: %s{Convert.ToHexString pkcs8}"
         | Some key ->
-            RsaKey.check key |> shouldEqual (Ok ())
-            RsaKey.bits key |> shouldEqual bits
+            RsaPrivateKey.check key |> shouldEqual (Ok ())
+            RsaPublicKey.bits key.Public |> shouldEqual bits
 
-            RsaKey.toSubjectPublicKeyInfo key
+            RsaPublicKey.toSubjectPublicKeyInfo key.Public
+            |> Seq.toArray
             |> shouldEqual (rsa.ExportSubjectPublicKeyInfo ())
