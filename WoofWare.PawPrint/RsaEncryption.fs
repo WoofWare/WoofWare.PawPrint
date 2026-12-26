@@ -10,7 +10,7 @@ type RsaEncryptionScheme =
     /// RSAES-PKCS1-v1_5.
     | Pkcs1
     /// RSAES-OAEP with MGF1, this digest throughout, and an empty label.
-    | Oaep of EvpDigestAlgorithm
+    | Oaep of DigestAlgorithm
 
 /// An `RsaEncryptionScheme` without its digest.
 [<RequireQualifiedAccess>]
@@ -49,7 +49,7 @@ module RsaEncryption =
     let private overhead (scheme : RsaEncryptionScheme) : int =
         match scheme with
         | RsaEncryptionScheme.Pkcs1 -> 11
-        | RsaEncryptionScheme.Oaep algorithm -> 2 * EvpDigestAlgorithm.digestSize algorithm + 2
+        | RsaEncryptionScheme.Oaep algorithm -> 2 * DigestAlgorithm.digestSize algorithm + 2
 
     /// What stops `key` from encrypting a message of `messageLength` bytes, or the first of the things that do
     /// in the order OpenSSL looks for them.
@@ -74,7 +74,7 @@ module RsaEncryption =
     let randomLength (scheme : RsaEncryptionScheme) (messageLength : int) (key : RsaKey) : int =
         match scheme with
         | RsaEncryptionScheme.Pkcs1 -> RsaKey.size key - messageLength - 3
-        | RsaEncryptionScheme.Oaep algorithm -> EvpDigestAlgorithm.digestSize algorithm
+        | RsaEncryptionScheme.Oaep algorithm -> DigestAlgorithm.digestSize algorithm
 
     /// `message`, encrypted. There must be no `failure`, and `random` must be as `randomLength` says.
     let encrypt
@@ -131,7 +131,7 @@ module RsaEncryption =
                     None
                 else
 
-                let digestSize = EvpDigestAlgorithm.digestSize algorithm
+                let digestSize = DigestAlgorithm.digestSize algorithm
                 let seed, block = Array.splitAt digestSize (Array.skip 1 encoded)
                 let seed = RsaOctets.mask algorithm block seed
                 let label, rest = Array.splitAt digestSize (RsaOctets.mask algorithm seed block)

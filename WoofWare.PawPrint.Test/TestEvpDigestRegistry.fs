@@ -49,10 +49,10 @@ module TestEvpDigestRegistry =
             let registry = EvpDigestRegistry.empty ()
 
             let first, registry =
-                EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+                EvpDigestRegistry.create (EvpMdAlgorithm.Digest DigestAlgorithm.Sha256) registry
 
             let second, registry =
-                EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+                EvpDigestRegistry.create (EvpMdAlgorithm.Digest DigestAlgorithm.Sha256) registry
 
             let registry = EvpDigestRegistry.destroy "test" first registry
             let third, _ = EvpDigestRegistry.copy "test" second registry
@@ -69,7 +69,7 @@ module TestEvpDigestRegistry =
         let registry = EvpDigestRegistry.empty ()
 
         let original, registry =
-            EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+            EvpDigestRegistry.create (EvpMdAlgorithm.Digest DigestAlgorithm.Sha256) registry
 
         let registry = update "update" original "abc" registry
         let copied, registry = EvpDigestRegistry.copy "copy" original registry
@@ -87,7 +87,7 @@ module TestEvpDigestRegistry =
         let registry = EvpDigestRegistry.empty ()
 
         let handle, registry =
-            EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+            EvpDigestRegistry.create (EvpMdAlgorithm.Digest DigestAlgorithm.Sha256) registry
 
         let registry = update "update" handle "hello " registry
 
@@ -103,7 +103,7 @@ module TestEvpDigestRegistry =
         let registry = EvpDigestRegistry.empty ()
 
         let handle, registry =
-            EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+            EvpDigestRegistry.create (EvpMdAlgorithm.Digest DigestAlgorithm.Sha256) registry
 
         let registry = update "update" handle "first" registry
         let first, registry = finalise "final" handle registry
@@ -112,7 +112,7 @@ module TestEvpDigestRegistry =
             EvpDigestRegistry.set
                 "reset"
                 handle
-                (EvpDigestContext.reset (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256))
+                (EvpDigestContext.reset (EvpMdAlgorithm.Digest DigestAlgorithm.Sha256))
                 registry
 
         let registry = update "update" handle "second" registry
@@ -152,7 +152,7 @@ module TestEvpDigestRegistry =
         let registry = EvpDigestRegistry.empty ()
 
         let handle, registry =
-            EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+            EvpDigestRegistry.create (EvpMdAlgorithm.Digest DigestAlgorithm.Sha256) registry
 
         let registry = EvpDigestRegistry.destroy "destroy" handle registry
 
@@ -182,7 +182,7 @@ module TestEvpDigestRegistry =
                 EvpDigestRegistry.set
                     "CryptoNative_EvpDigestReset"
                     handle
-                    (EvpDigestContext.reset (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256))
+                    (EvpDigestContext.reset (EvpMdAlgorithm.Digest DigestAlgorithm.Sha256))
                     registry
                 |> ignore<EvpDigestRegistry>
             )
@@ -203,7 +203,7 @@ module TestEvpDigestRegistry =
         let registry = EvpDigestRegistry.empty ()
 
         let handle, registry =
-            EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+            EvpDigestRegistry.create (EvpMdAlgorithm.Digest DigestAlgorithm.Sha256) registry
 
         let _, registry = finalise "final" handle registry
         let context = EvpDigestRegistry.get "get" handle registry
@@ -233,6 +233,6 @@ module TestEvpDigestRegistry =
             )
 
         EvpDigestContext.algorithm context
-        |> shouldEqual (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256)
+        |> shouldEqual (EvpMdAlgorithm.Digest DigestAlgorithm.Sha256)
 
         EvpDigestRegistry.destroy "destroy" handle registry |> ignore<EvpDigestRegistry>

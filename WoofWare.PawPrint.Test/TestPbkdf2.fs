@@ -41,7 +41,7 @@ module TestPbkdf2 =
         |> Seq.toArray
 
     let private host
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         (password : byte[])
         (salt : byte[])
         (iterations : int)
@@ -52,26 +52,26 @@ module TestPbkdf2 =
             Rfc2898DeriveBytes.Pbkdf2 (password, salt, iterations, name, length)
 
         match algorithm with
-        | EvpDigestAlgorithm.Md5 -> hostMd5 password salt iterations length
-        | EvpDigestAlgorithm.Sha1 -> viaBcl HashAlgorithmName.SHA1
-        | EvpDigestAlgorithm.Sha256 -> viaBcl HashAlgorithmName.SHA256
-        | EvpDigestAlgorithm.Sha384 -> viaBcl HashAlgorithmName.SHA384
-        | EvpDigestAlgorithm.Sha512 -> viaBcl HashAlgorithmName.SHA512
-        | EvpDigestAlgorithm.Sha3_256 -> viaBcl HashAlgorithmName.SHA3_256
-        | EvpDigestAlgorithm.Sha3_384 -> viaBcl HashAlgorithmName.SHA3_384
-        | EvpDigestAlgorithm.Sha3_512 -> viaBcl HashAlgorithmName.SHA3_512
+        | DigestAlgorithm.Md5 -> hostMd5 password salt iterations length
+        | DigestAlgorithm.Sha1 -> viaBcl HashAlgorithmName.SHA1
+        | DigestAlgorithm.Sha256 -> viaBcl HashAlgorithmName.SHA256
+        | DigestAlgorithm.Sha384 -> viaBcl HashAlgorithmName.SHA384
+        | DigestAlgorithm.Sha512 -> viaBcl HashAlgorithmName.SHA512
+        | DigestAlgorithm.Sha3_256 -> viaBcl HashAlgorithmName.SHA3_256
+        | DigestAlgorithm.Sha3_384 -> viaBcl HashAlgorithmName.SHA3_384
+        | DigestAlgorithm.Sha3_512 -> viaBcl HashAlgorithmName.SHA3_512
 
     /// Every case of the union, so that a digest cannot be modelled without its PBKDF2 being tested.
-    let private algorithms : EvpDigestAlgorithm list =
-        FSharpType.GetUnionCases typeof<EvpDigestAlgorithm>
-        |> Seq.map (fun case -> FSharpValue.MakeUnion (case, [||]) |> unbox<EvpDigestAlgorithm>)
+    let private algorithms : DigestAlgorithm list =
+        FSharpType.GetUnionCases typeof<DigestAlgorithm>
+        |> Seq.map (fun case -> FSharpValue.MakeUnion (case, [||]) |> unbox<DigestAlgorithm>)
         |> List.ofSeq
 
     let private hex (bytes : byte seq) : string =
         Convert.ToHexString(Seq.toArray bytes).ToLowerInvariant ()
 
     let private derive
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         (password : byte[])
         (salt : byte[])
         (iterations : int)
@@ -102,8 +102,7 @@ module TestPbkdf2 =
         let password = Text.Encoding.ASCII.GetBytes password
         let salt = Text.Encoding.ASCII.GetBytes salt
 
-        derive EvpDigestAlgorithm.Sha1 password salt iterations length
-        |> shouldEqual key
+        derive DigestAlgorithm.Sha1 password salt iterations length |> shouldEqual key
 
     /// The parts of an implementation the comparison with the host must be seen to reach.
     [<RequireQualifiedAccess>]
@@ -120,9 +119,9 @@ module TestPbkdf2 =
         >>= fun length -> Gen.arrayOfLength length (Gen.choose (0, 255) |> Gen.map byte)
 
     [<TestCaseSource(nameof algorithms)>]
-    let ``a derived key is the host's`` (algorithm : EvpDigestAlgorithm) : unit =
+    let ``a derived key is the host's`` (algorithm : DigestAlgorithm) : unit =
         HostDigest.require algorithm
-        let digestSize = EvpDigestAlgorithm.digestSize algorithm
+        let digestSize = DigestAlgorithm.digestSize algorithm
 
         let genLength =
             Gen.oneof

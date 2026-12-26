@@ -374,7 +374,7 @@ public unsafe class Program
             .Replace ("TYPE", type')
 
     [<TestCase("int", "")>]
-    [<TestCase("EvpCipherDirection", "enum EvpCipherDirection { }")>]
+    [<TestCase("CipherDirection", "enum CipherDirection { }")>]
     [<TestCase("Way", "enum Way { }")>]
     let ``the direction may be any enum over int`` (type' : string, definition : string) : unit =
         let terminalState =
@@ -383,8 +383,8 @@ public unsafe class Program
         terminalState.LatchedExitCode |> shouldEqual 0
 
     [<TestCase("long", "")>]
-    [<TestCase("EvpCipherDirection", "enum EvpCipherDirection : long { }")>]
-    [<TestCase("EvpCipherDirection", "struct EvpCipherDirection { public int Value; }")>]
+    [<TestCase("CipherDirection", "enum CipherDirection : long { }")>]
+    [<TestCase("CipherDirection", "struct CipherDirection { public int Value; }")>]
     let ``a direction that is not passed as an int is refused, whatever its name``
         (type' : string, definition : string)
         : unit

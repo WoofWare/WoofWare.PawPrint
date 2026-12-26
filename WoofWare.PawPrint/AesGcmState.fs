@@ -4,12 +4,6 @@ open System
 open System.Buffers.Binary
 open System.Collections.Immutable
 
-/// Which way an `EVP_CIPHER_CTX` runs.
-[<RequireQualifiedAccess>]
-type EvpCipherDirection =
-    | Encrypt
-    | Decrypt
-
 /// 16 bytes, as the big-endian halves of an element of GCM's GF(2^128).
 [<Struct>]
 type private GcmBlock =
@@ -34,7 +28,7 @@ type AesGcmState =
             Key : AesKey
             /// The hash subkey, `H`.
             HashKey : GcmBlock
-            Direction : EvpCipherDirection
+            Direction : CipherDirection
             Nonce : ImmutableArray<byte>
             Hash : GHash
             AssociatedLength : uint64
@@ -45,7 +39,7 @@ type AesGcmState =
 
 [<RequireQualifiedAccess>]
 module AesGcmState =
-    /// Bytes in a nonce. GCM defines others, but this is the only length CoreLib uses.
+    /// Bytes in a nonce. GCM defines other lengths, which this does not take.
     [<Literal>]
     let NonceSize = 12
 
@@ -129,7 +123,7 @@ module AesGcmState =
         AesBlockCipher.encryptBlock key block
 
     /// A computation that has been fed nothing. `nonce` must be `NonceSize` bytes.
-    let create (direction : EvpCipherDirection) (key : AesKey) (nonce : ImmutableArray<byte>) : AesGcmState =
+    let create (direction : CipherDirection) (key : AesKey) (nonce : ImmutableArray<byte>) : AesGcmState =
         if nonce.Length <> NonceSize then
             invalidArg (nameof nonce) $"a GCM nonce is %d{NonceSize} bytes here, not %d{nonce.Length}"
 
@@ -153,7 +147,7 @@ module AesGcmState =
 
     let key (state : AesGcmState) : AesKey = state.Key
 
-    let direction (state : AesGcmState) : EvpCipherDirection = state.Direction
+    let direction (state : AesGcmState) : CipherDirection = state.Direction
 
     /// Whether any text has been fed, after which there can be no more associated data.
     let hasText (state : AesGcmState) : bool = state.TextLength > 0UL
@@ -210,8 +204,8 @@ module AesGcmState =
 
             let ciphertext =
                 match state.Direction with
-                | EvpCipherDirection.Encrypt -> output
-                | EvpCipherDirection.Decrypt -> bytes
+                | CipherDirection.Encrypt -> output
+                | CipherDirection.Decrypt -> bytes
 
             let hash =
                 if hasText state then

@@ -8,19 +8,19 @@ open WoofWare.PawPrint
 /// macOS among them.
 [<RequireQualifiedAccess>]
 module HostDigest =
-    let isSupported (algorithm : EvpDigestAlgorithm) : bool =
+    let isSupported (algorithm : DigestAlgorithm) : bool =
         match algorithm with
-        | EvpDigestAlgorithm.Md5
-        | EvpDigestAlgorithm.Sha1
-        | EvpDigestAlgorithm.Sha256
-        | EvpDigestAlgorithm.Sha384
-        | EvpDigestAlgorithm.Sha512 -> true
-        | EvpDigestAlgorithm.Sha3_256 -> SHA3_256.IsSupported
-        | EvpDigestAlgorithm.Sha3_384 -> SHA3_384.IsSupported
-        | EvpDigestAlgorithm.Sha3_512 -> SHA3_512.IsSupported
+        | DigestAlgorithm.Md5
+        | DigestAlgorithm.Sha1
+        | DigestAlgorithm.Sha256
+        | DigestAlgorithm.Sha384
+        | DigestAlgorithm.Sha512 -> true
+        | DigestAlgorithm.Sha3_256 -> SHA3_256.IsSupported
+        | DigestAlgorithm.Sha3_384 -> SHA3_384.IsSupported
+        | DigestAlgorithm.Sha3_512 -> SHA3_512.IsSupported
 
     /// Skips the running test if the host lacks `algorithm`, and so cannot be the oracle for it.
     /// `TestSha3` compares SHA-3 with recorded answers on every host.
-    let require (algorithm : EvpDigestAlgorithm) : unit =
+    let require (algorithm : DigestAlgorithm) : unit =
         if not (isSupported algorithm) then
             Assert.Ignore $"this host's .NET has no %O{algorithm} to compare with"

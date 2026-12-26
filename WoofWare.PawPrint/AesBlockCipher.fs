@@ -3,6 +3,28 @@ namespace WoofWare.PawPrint
 open System
 open System.Collections.Immutable
 
+/// How long an AES key is, which is the only parameter of the block cipher.
+[<RequireQualifiedAccess>]
+type AesKeySize =
+    | Aes128
+    | Aes192
+    | Aes256
+
+    override this.ToString () =
+        match this with
+        | AesKeySize.Aes128 -> "AES-128"
+        | AesKeySize.Aes192 -> "AES-192"
+        | AesKeySize.Aes256 -> "AES-256"
+
+[<RequireQualifiedAccess>]
+[<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
+module AesKeySize =
+    let bytes (size : AesKeySize) : int =
+        match size with
+        | AesKeySize.Aes128 -> 16
+        | AesKeySize.Aes192 -> 24
+        | AesKeySize.Aes256 -> 32
+
 /// An AES key, expanded into the round keys the cipher uses.
 type AesKey =
     private

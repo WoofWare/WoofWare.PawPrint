@@ -7,8 +7,6 @@ type ThreadId =
         match this with
         | ThreadId.ThreadId i -> $"%i{i}"
 
-
-
 /// Currently this is just an opaque handle; it can't be treated as a pointer.
 type ManagedHeapAddress =
     | ManagedHeapAddress of int
@@ -78,29 +76,6 @@ type WaitHandleId =
         match this with
         | WaitHandleId.WaitHandleId i -> $"<wait handle #%i{i}>"
 
-/// An algorithm of the emulated OpenSSL shim's whose digests are all of one length.
-[<RequireQualifiedAccess>]
-type EvpDigestAlgorithm =
-    | Md5
-    | Sha1
-    | Sha256
-    | Sha384
-    | Sha512
-    | Sha3_256
-    | Sha3_384
-    | Sha3_512
-
-    override this.ToString () =
-        match this with
-        | EvpDigestAlgorithm.Md5 -> "MD5"
-        | EvpDigestAlgorithm.Sha1 -> "SHA-1"
-        | EvpDigestAlgorithm.Sha256 -> "SHA-256"
-        | EvpDigestAlgorithm.Sha384 -> "SHA-384"
-        | EvpDigestAlgorithm.Sha512 -> "SHA-512"
-        | EvpDigestAlgorithm.Sha3_256 -> "SHA3-256"
-        | EvpDigestAlgorithm.Sha3_384 -> "SHA3-384"
-        | EvpDigestAlgorithm.Sha3_512 -> "SHA3-512"
-
 /// An algorithm of the emulated OpenSSL shim's whose output is as long as its caller asks for: an
 /// extendable-output function.
 [<RequireQualifiedAccess>]
@@ -118,7 +93,7 @@ type EvpXofAlgorithm =
 /// entry point.
 [<RequireQualifiedAccess>]
 type EvpMdAlgorithm =
-    | Digest of EvpDigestAlgorithm
+    | Digest of DigestAlgorithm
     | Xof of EvpXofAlgorithm
 
     override this.ToString () =
@@ -167,63 +142,6 @@ type HmacCtxHandle =
     override this.ToString () =
         match this with
         | HmacCtxHandle.HmacCtxHandle i -> $"<HMAC_CTX #%i{i}>"
-
-/// How long an AES key is, which is the only parameter of the block cipher.
-[<RequireQualifiedAccess>]
-type AesKeySize =
-    | Aes128
-    | Aes192
-    | Aes256
-
-    override this.ToString () =
-        match this with
-        | AesKeySize.Aes128 -> "AES-128"
-        | AesKeySize.Aes192 -> "AES-192"
-        | AesKeySize.Aes256 -> "AES-256"
-
-/// A block cipher, with the length of its key.
-[<RequireQualifiedAccess>]
-type BlockCipher =
-    | Aes of AesKeySize
-    /// Triple DES (FIPS 46-3) under three DES keys.
-    | TripleDes
-
-    override this.ToString () =
-        match this with
-        | BlockCipher.Aes size -> string<AesKeySize> size
-        | BlockCipher.TripleDes -> "3DES"
-
-/// The modes of operation that make a cipher out of a block cipher without authenticating anything
-/// (NIST SP 800-38A).
-[<RequireQualifiedAccess>]
-type BlockCipherMode =
-    | Ecb
-    | Cbc
-    /// Cipher feedback, a byte at a time.
-    | Cfb8
-    /// Cipher feedback, a whole block at a time: AES's CFB128, and triple DES's CFB64.
-    | CfbBlock
-
-    override this.ToString () =
-        match this with
-        | BlockCipherMode.Ecb -> "ECB"
-        | BlockCipherMode.Cbc -> "CBC"
-        | BlockCipherMode.Cfb8 -> "CFB8"
-        | BlockCipherMode.CfbBlock -> "CFB"
-
-/// A cipher that authenticates as well as encrypts, and that can authenticate associated data beside its
-/// text (RFC 5116).
-[<RequireQualifiedAccess>]
-type AeadCipher =
-    /// AES in Galois/Counter Mode (NIST SP 800-38D).
-    | AesGcm of AesKeySize
-    /// RFC 8439.
-    | ChaCha20Poly1305
-
-    override this.ToString () =
-        match this with
-        | AeadCipher.AesGcm size -> $"%O{size}-GCM"
-        | AeadCipher.ChaCha20Poly1305 -> "ChaCha20-Poly1305"
 
 /// A cipher the emulated OpenSSL shim can run: what a `const EVP_CIPHER*` names.
 [<RequireQualifiedAccess>]

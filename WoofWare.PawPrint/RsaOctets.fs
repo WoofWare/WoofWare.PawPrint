@@ -18,15 +18,15 @@ module RsaOctets =
         Array.append (Array.zeroCreate (length - bytes.Length)) bytes
 
     /// The digest of `parts`, one after another.
-    let digest (algorithm : EvpDigestAlgorithm) (parts : byte[] list) : byte[] =
-        (EvpDigestState.fresh algorithm, parts)
-        ||> List.fold (fun state part -> EvpDigestState.update (ImmutableArray.CreateRange part) state)
-        |> EvpDigestState.digest
+    let digest (algorithm : DigestAlgorithm) (parts : byte[] list) : byte[] =
+        (DigestState.fresh algorithm, parts)
+        ||> List.fold (fun state part -> DigestState.update (ImmutableArray.CreateRange part) state)
+        |> DigestState.digest
         |> Seq.toArray
 
     /// `bytes` exclusive-or'd with the output of MGF1 on `seed`.
-    let mask (algorithm : EvpDigestAlgorithm) (seed : byte[]) (bytes : byte[]) : byte[] =
-        let digestSize = EvpDigestAlgorithm.digestSize algorithm
+    let mask (algorithm : DigestAlgorithm) (seed : byte[]) (bytes : byte[]) : byte[] =
+        let digestSize = DigestAlgorithm.digestSize algorithm
 
         let stream =
             Array.init

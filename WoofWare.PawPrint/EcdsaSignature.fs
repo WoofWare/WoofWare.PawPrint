@@ -103,7 +103,7 @@ module EcdsaSignature =
 
         let block (index : int) : byte[] =
             RsaOctets.digest
-                EvpDigestAlgorithm.Sha512
+                DigestAlgorithm.Sha512
                 [
                     [| byte<int> index |]
                     RsaOctets.ofInteger length d

@@ -2,72 +2,6 @@ namespace WoofWare.PawPrint
 
 open System.Collections.Immutable
 
-/// A running HMAC (FIPS 198-1): the key it was given, and the message fed so far.
-type HmacState =
-    private
-        {
-            /// The inner hash, having absorbed the key's block alone: where every message starts.
-            KeyedInner : EvpDigestState
-            /// The outer hash, having absorbed the key's block alone.
-            KeyedOuter : EvpDigestState
-            /// The inner hash, having absorbed the key's block and the message so far.
-            Inner : EvpDigestState
-        }
-
-[<RequireQualifiedAccess>]
-module HmacState =
-    /// An HMAC over `algorithm` that has been fed nothing. Any length of key will do, an empty one
-    /// included.
-    let create (algorithm : EvpDigestAlgorithm) (key : ImmutableArray<byte>) : HmacState =
-        let blockSize = EvpDigestAlgorithm.blockSize algorithm
-
-        // A key longer than a block is replaced by its digest; a shorter one is padded with zeros.
-        let key =
-            if key.Length > blockSize then
-                EvpDigestState.fresh algorithm
-                |> EvpDigestState.update key
-                |> EvpDigestState.digest
-            else
-                key
-
-        let keyed (pad : byte) : EvpDigestState =
-            let block =
-                ImmutableArray.CreateRange (
-                    Seq.init blockSize (fun i -> (if i < key.Length then key.[i] else 0uy) ^^^ pad)
-                )
-
-            EvpDigestState.fresh algorithm |> EvpDigestState.update block
-
-        let inner = keyed 0x36uy
-
-        {
-            KeyedInner = inner
-            KeyedOuter = keyed 0x5Cuy
-            Inner = inner
-        }
-
-    /// The digest this HMAC is over.
-    let algorithm (state : HmacState) : EvpDigestAlgorithm = EvpDigestState.algorithm state.Inner
-
-    /// The same algorithm and key, fed nothing.
-    let restart (state : HmacState) : HmacState =
-        { state with
-            Inner = state.KeyedInner
-        }
-
-    /// Feed `bytes`, in any chunking.
-    let update (bytes : ImmutableArray<byte>) (state : HmacState) : HmacState =
-        { state with
-            Inner = EvpDigestState.update bytes state.Inner
-        }
-
-    /// The MAC of everything fed so far, as long as the algorithm's digest. Pure: the state may
-    /// continue afterwards.
-    let mac (state : HmacState) : ImmutableArray<byte> =
-        state.KeyedOuter
-        |> EvpDigestState.update (EvpDigestState.digest state.Inner)
-        |> EvpDigestState.digest
-
 /// What one HMAC context is doing.
 [<RequireQualifiedAccess>]
 type HmacContext =
@@ -80,7 +14,7 @@ type HmacContext =
 [<RequireQualifiedAccess>]
 module HmacContext =
     /// The digest this context's HMAC is over.
-    let algorithm (context : HmacContext) : EvpDigestAlgorithm =
+    let algorithm (context : HmacContext) : DigestAlgorithm =
         match context with
         | HmacContext.Running state
         | HmacContext.Finalised state -> HmacState.algorithm state

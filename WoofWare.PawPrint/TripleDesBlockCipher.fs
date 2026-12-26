@@ -282,7 +282,7 @@ module TripleDesBlockCipher =
         permute roundPermutation 32 substituted
 
     /// DES of one block. Decryption is encryption with the subkeys in the opposite order.
-    let private des (subkeys : ImmutableArray<uint64>) (direction : EvpCipherDirection) (block : uint64) : uint64 =
+    let private des (subkeys : ImmutableArray<uint64>) (direction : CipherDirection) (block : uint64) : uint64 =
         let permuted = permute initialPermutation 64 block
         let mutable left = permuted >>> 32
         let mutable right = permuted &&& 0xFFFFFFFFUL
@@ -290,8 +290,8 @@ module TripleDesBlockCipher =
         for i = 0 to 15 do
             let subkey =
                 match direction with
-                | EvpCipherDirection.Encrypt -> subkeys.[i]
-                | EvpCipherDirection.Decrypt -> subkeys.[15 - i]
+                | CipherDirection.Encrypt -> subkeys.[i]
+                | CipherDirection.Decrypt -> subkeys.[15 - i]
 
             let next = left ^^^ round right subkey
             left <- right
@@ -328,15 +328,15 @@ module TripleDesBlockCipher =
     /// `block` encrypted, in an array of its own. `block` must be 8 bytes.
     let encryptBlock (key : TripleDesKey) (block : byte[]) : byte[] =
         onBlock
-            (des key.Schedules.[0] EvpCipherDirection.Encrypt
-             >> des key.Schedules.[1] EvpCipherDirection.Decrypt
-             >> des key.Schedules.[2] EvpCipherDirection.Encrypt)
+            (des key.Schedules.[0] CipherDirection.Encrypt
+             >> des key.Schedules.[1] CipherDirection.Decrypt
+             >> des key.Schedules.[2] CipherDirection.Encrypt)
             block
 
     /// `block` decrypted, in an array of its own. `block` must be 8 bytes.
     let decryptBlock (key : TripleDesKey) (block : byte[]) : byte[] =
         onBlock
-            (des key.Schedules.[2] EvpCipherDirection.Decrypt
-             >> des key.Schedules.[1] EvpCipherDirection.Encrypt
-             >> des key.Schedules.[0] EvpCipherDirection.Decrypt)
+            (des key.Schedules.[2] CipherDirection.Decrypt
+             >> des key.Schedules.[1] CipherDirection.Encrypt
+             >> des key.Schedules.[0] CipherDirection.Decrypt)
             block

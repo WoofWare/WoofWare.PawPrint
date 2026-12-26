@@ -59,7 +59,7 @@ module TestAeadMessage =
 
     let private run
         (cipher : AeadCipher)
-        (direction : EvpCipherDirection)
+        (direction : CipherDirection)
         (key : byte[])
         (nonce : byte[])
         (associated : byte[], associatedChunks : int list)
@@ -117,7 +117,7 @@ module TestAeadMessage =
         let output, computedTag =
             run
                 (AeadCipher.AesGcm AesKeySize.Aes128)
-                EvpCipherDirection.Encrypt
+                CipherDirection.Encrypt
                 (unhex key)
                 (unhex nonce)
                 (associated, [ associated.Length ])
@@ -137,7 +137,7 @@ module TestAeadMessage =
         let output, tag =
             run
                 AeadCipher.ChaCha20Poly1305
-                EvpCipherDirection.Encrypt
+                CipherDirection.Encrypt
                 (Array.init 32 (fun i -> byte (0x80 + i)))
                 (unhex "070000004041424344454647")
                 (associated, [ associated.Length ])
@@ -268,19 +268,13 @@ module TestAeadMessage =
             let associated = case.Associated, case.AssociatedChunks
 
             let encrypted, tag =
-                run
-                    case.Cipher
-                    EvpCipherDirection.Encrypt
-                    case.Key
-                    case.Nonce
-                    associated
-                    (case.Text, case.EncryptChunks)
+                run case.Cipher CipherDirection.Encrypt case.Key case.Nonce associated (case.Text, case.EncryptChunks)
 
             hex encrypted |> shouldEqual (hex expected)
             hex tag |> shouldEqual (hex expectedTag)
 
             let decrypted, tag =
-                run case.Cipher EvpCipherDirection.Decrypt case.Key case.Nonce associated (expected, case.DecryptChunks)
+                run case.Cipher CipherDirection.Decrypt case.Key case.Nonce associated (expected, case.DecryptChunks)
 
             hex decrypted |> shouldEqual (hex case.Text)
             hex tag |> shouldEqual (hex expectedTag)
@@ -324,7 +318,7 @@ module TestAeadMessage =
     let ``associated data after the text is refused`` (cipher : AeadCipher) : unit =
         let state =
             AeadMessage.create
-                EvpCipherDirection.Encrypt
+                CipherDirection.Encrypt
                 (AeadKey.expand cipher (ImmutableArray.CreateRange (Array.zeroCreate<byte> (AeadCipher.keySize cipher))))
                 (ImmutableArray.CreateRange (Array.zeroCreate<byte> AeadCipher.NonceSize))
 

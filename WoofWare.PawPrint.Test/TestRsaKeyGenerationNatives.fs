@@ -20,6 +20,28 @@ module TestRsaKeyGenerationNatives =
             OpenSslVersion.V3_6_5
         ]
 
+    [<Test>]
+    let ``each version makes keys as it was measured to`` () : unit =
+        let traditional = RsaKeyGenerationMethod.Traditional
+
+        for version, from2048 in
+            [
+                OpenSslVersion.V1_1_1w, traditional
+                OpenSslVersion.V3_0_2, RsaKeyGenerationMethod.Sp80056B false
+                OpenSslVersion.V3_0_22, RsaKeyGenerationMethod.Sp80056B true
+                OpenSslVersion.V3_5_10, RsaKeyGenerationMethod.Sp80056B true
+                OpenSslVersion.V3_6_5, RsaKeyGenerationMethod.Sp80056B true
+            ] do
+            for bits, expected in
+                [
+                    512, traditional
+                    1024, traditional
+                    2040, traditional
+                    2048, from2048
+                    2056, from2048
+                ] do
+                OpenSslVersion.rsaKeyGeneration bits version |> shouldEqual expected
+
     let private run (version : OpenSslVersion) (name : string) (source : string) : IlMachineState =
         LinuxCoreLibFlavour.runOnLinuxFrameworkWith
             (fun kernel ->

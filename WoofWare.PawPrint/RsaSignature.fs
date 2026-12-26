@@ -23,17 +23,17 @@ type RsaSigningFailure =
 [<RequireQualifiedAccess>]
 module RsaSignature =
     /// The `DigestInfo` of `hash` in DER.
-    let private digestInfo (algorithm : EvpDigestAlgorithm) (hash : byte[]) : byte[] =
+    let private digestInfo (algorithm : DigestAlgorithm) (hash : byte[]) : byte[] =
         let identifier =
             match algorithm with
-            | EvpDigestAlgorithm.Md5 -> "06082A864886F70D0205"
-            | EvpDigestAlgorithm.Sha1 -> "06052B0E03021A"
-            | EvpDigestAlgorithm.Sha256 -> "0609608648016503040201"
-            | EvpDigestAlgorithm.Sha384 -> "0609608648016503040202"
-            | EvpDigestAlgorithm.Sha512 -> "0609608648016503040203"
-            | EvpDigestAlgorithm.Sha3_256 -> "0609608648016503040208"
-            | EvpDigestAlgorithm.Sha3_384 -> "0609608648016503040209"
-            | EvpDigestAlgorithm.Sha3_512 -> "060960864801650304020A"
+            | DigestAlgorithm.Md5 -> "06082A864886F70D0205"
+            | DigestAlgorithm.Sha1 -> "06052B0E03021A"
+            | DigestAlgorithm.Sha256 -> "0609608648016503040201"
+            | DigestAlgorithm.Sha384 -> "0609608648016503040202"
+            | DigestAlgorithm.Sha512 -> "0609608648016503040203"
+            | DigestAlgorithm.Sha3_256 -> "0609608648016503040208"
+            | DigestAlgorithm.Sha3_384 -> "0609608648016503040209"
+            | DigestAlgorithm.Sha3_512 -> "060960864801650304020A"
             |> Convert.FromHexString
 
         let parameters = Der.value Der.NullTag [||]
@@ -44,8 +44,8 @@ module RsaSignature =
     let private pssLength (key : RsaKey) : int = (RsaKey.bits key - 1 + 7) / 8
 
     /// Whether the modulus of `key` has room for a hash by `algorithm`.
-    let private hasRoom (algorithm : EvpDigestAlgorithm) (scheme : RsaSignatureScheme) (key : RsaKey) : bool =
-        let digestSize = EvpDigestAlgorithm.digestSize algorithm
+    let private hasRoom (algorithm : DigestAlgorithm) (scheme : RsaSignatureScheme) (key : RsaKey) : bool =
+        let digestSize = DigestAlgorithm.digestSize algorithm
 
         match scheme with
         | RsaSignatureScheme.Pkcs1 ->
@@ -56,7 +56,7 @@ module RsaSignature =
 
     /// Everything that stops `key` from signing a hash by `algorithm` of `hashLength` bytes.
     let failures
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         (scheme : RsaSignatureScheme)
         (hashLength : int)
         (key : RsaKey)
@@ -65,7 +65,7 @@ module RsaSignature =
         [
             if key.Private.IsNone then
                 RsaSigningFailure.NoPrivateKey
-            if hashLength <> EvpDigestAlgorithm.digestSize algorithm then
+            if hashLength <> DigestAlgorithm.digestSize algorithm then
                 RsaSigningFailure.WrongHashLength
             if not (hasRoom algorithm scheme key) then
                 RsaSigningFailure.KeyTooSmall scheme
@@ -73,7 +73,7 @@ module RsaSignature =
         |> Set.ofList
 
     /// EMSA-PKCS1-v1_5, as long as the modulus.
-    let private encodePkcs1 (algorithm : EvpDigestAlgorithm) (hash : byte[]) (key : RsaKey) : byte[] =
+    let private encodePkcs1 (algorithm : DigestAlgorithm) (hash : byte[]) (key : RsaKey) : byte[] =
         let info = digestInfo algorithm hash
 
         Array.concat
@@ -84,7 +84,7 @@ module RsaSignature =
                 info
             ]
 
-    let private pssDigest (algorithm : EvpDigestAlgorithm) (hash : byte[]) (salt : byte[]) : byte[] =
+    let private pssDigest (algorithm : DigestAlgorithm) (hash : byte[]) (salt : byte[]) : byte[] =
         RsaOctets.digest algorithm [ Array.zeroCreate 8 ; hash ; salt ]
 
     /// The bits of the first byte of a PSS encoding that the modulus has room for.
@@ -93,7 +93,7 @@ module RsaSignature =
 
     /// EMSA-PSS, `pssLength` bytes long.
     let private encodePss
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         (hash : byte[])
         (salt : ImmutableArray<byte>)
         (key : RsaKey)
@@ -122,7 +122,7 @@ module RsaSignature =
     /// The PKCS#1 signature of `hash`. There must be no `failures`. `None` if `RsaKey.privateOperation` has no
     /// answer for `key`.
     let signPkcs1
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         (hash : ImmutableArray<byte>)
         (key : RsaKey)
         : ImmutableArray<byte> option
@@ -132,7 +132,7 @@ module RsaSignature =
     /// The PSS signature of `hash` with `salt`, which must be as long as the digest. There must be no
     /// `failures`. `None` if `RsaKey.privateOperation` has no answer for `key`.
     let signPss
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         (hash : ImmutableArray<byte>)
         (salt : ImmutableArray<byte>)
         (key : RsaKey)
@@ -140,8 +140,8 @@ module RsaSignature =
         =
         encodePss algorithm (Seq.toArray hash) salt key |> signEncoded key
 
-    let private isPssOf (algorithm : EvpDigestAlgorithm) (hash : byte[]) (key : RsaKey) (encoded : byte[]) : bool =
-        let digestSize = EvpDigestAlgorithm.digestSize algorithm
+    let private isPssOf (algorithm : DigestAlgorithm) (hash : byte[]) (key : RsaKey) (encoded : byte[]) : bool =
+        let digestSize = DigestAlgorithm.digestSize algorithm
         let masked = Array.truncate (encoded.Length - digestSize - 1) encoded
         let inner = Array.sub encoded masked.Length digestSize
 
@@ -166,7 +166,7 @@ module RsaSignature =
 
     /// Whether `signature` is one of `hash` by `key`, as OpenSSL answers.
     let verify
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         (scheme : RsaSignatureScheme)
         (hash : ImmutableArray<byte>)
         (signature : ImmutableArray<byte>)
@@ -177,7 +177,7 @@ module RsaSignature =
 
         if
             not (canHaveLength scheme signature.Length key)
-            || hash.Length <> EvpDigestAlgorithm.digestSize algorithm
+            || hash.Length <> DigestAlgorithm.digestSize algorithm
             || not (hasRoom algorithm scheme key)
         then
             false

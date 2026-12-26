@@ -9,14 +9,14 @@ open System.Collections.Immutable
 module Pbkdf2 =
     /// How many blocks of the digest's size a key of `length` bytes takes, the last of them perhaps cut
     /// short.
-    let blockCount (algorithm : EvpDigestAlgorithm) (length : int) : int =
-        let blockSize = EvpDigestAlgorithm.digestSize algorithm
+    let blockCount (algorithm : DigestAlgorithm) (length : int) : int =
+        let blockSize = DigestAlgorithm.digestSize algorithm
         // Not `(length + blockSize - 1) / blockSize`, which overflows for a length near `Int32.MaxValue`.
         length / blockSize + (if length % blockSize = 0 then 0 else 1)
 
     /// A key of `length` bytes. `iterations` must be positive, and `length` must not be negative.
     let derive
-        (algorithm : EvpDigestAlgorithm)
+        (algorithm : DigestAlgorithm)
         (password : ImmutableArray<byte>)
         (salt : ImmutableArray<byte>)
         (iterations : int)
@@ -31,7 +31,7 @@ module Pbkdf2 =
 
         let keyed = HmacState.create algorithm password
         let salted = HmacState.update salt keyed
-        let blockSize = EvpDigestAlgorithm.digestSize algorithm
+        let blockSize = DigestAlgorithm.digestSize algorithm
         let key = Array.zeroCreate<byte> length
 
         // Block `index`, counting from 1, is the exclusive-or of a chain of MACs: the first is of the
