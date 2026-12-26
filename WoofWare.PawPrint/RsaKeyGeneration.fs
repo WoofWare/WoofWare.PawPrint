@@ -81,7 +81,7 @@ module RsaKeyGeneration =
     let private bytesFor (bits : int) : int = (bits + 7) / 8
 
     /// How many random bytes `tryPrime` takes.
-    let seedLength (method : RsaKeyGenerationMethod) (bits : int) : int =
+    let internal seedLength (method : RsaKeyGenerationMethod) (bits : int) : int =
         match method with
         | RsaKeyGenerationMethod.Traditional -> bytesFor (primeBits bits)
         | RsaKeyGenerationMethod.Sp80056B _ -> bytesFor (primeBits bits) + 2 * bytesFor (auxiliaryBits bits)
@@ -109,7 +109,12 @@ module RsaKeyGeneration =
     /// A prime for a key of `bits` bits, which must be even and at least 32, found by a search from the random
     /// bytes in `seed`, of which there must be `seedLength`. `None` if there is none to be had from them, and
     /// it takes another seed.
-    let tryPrime (method : RsaKeyGenerationMethod) (bits : int) (seed : ImmutableArray<byte>) : BigInteger option =
+    let internal tryPrime
+        (method : RsaKeyGenerationMethod)
+        (bits : int)
+        (seed : ImmutableArray<byte>)
+        : BigInteger option
+        =
         let half = primeBits bits
         let x = ofSeed half (seed.Slice (0, bytesFor half))
         let two = BigInteger 2
@@ -139,7 +144,7 @@ module RsaKeyGeneration =
 
     /// The key of `bits` bits with the primes `first` and `second`, each from `tryPrime` with the same `method`
     /// and `bits`. `None` if they do not go together, and `second` has to be found again.
-    let tryKey
+    let internal tryKey
         (method : RsaKeyGenerationMethod)
         (bits : int)
         (first : BigInteger)
@@ -200,3 +205,35 @@ module RsaKeyGeneration =
             InverseQ = inverse p q
         }
         |> Some
+
+    /// A new key of `bits` bits, which must be even, and at least 512, or 2048 for `Sp80056B`. The seconds that this takes
+    /// grow quickly with `bits`.
+    let generate
+        (method : RsaKeyGenerationMethod)
+        (bits : int)
+        (source : RandomSource<'state>)
+        (state : 'state)
+        : RsaPrivateKey * 'state
+        =
+        let least =
+            match method with
+            | RsaKeyGenerationMethod.Traditional -> 512
+            | RsaKeyGenerationMethod.Sp80056B _ -> 2048
+
+        if bits < least || bits % 2 <> 0 then
+            invalidArg (nameof bits) $"%O{method} makes keys of an even number of bits from %d{least} up, not %d{bits}"
+
+        let prime (state : 'state) : BigInteger * 'state =
+            state
+            |> RandomSource.untilSome (fun state ->
+                let seed, state = RandomSource.draw source (seedLength method bits) state
+                tryPrime method bits seed, state
+            )
+
+        let first, state = prime state
+
+        state
+        |> RandomSource.untilSome (fun state ->
+            let second, state = prime state
+            tryKey method bits first second, state
+        )

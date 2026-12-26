@@ -36,14 +36,14 @@ module RsaEncryption =
 
     /// How many random bytes the encryption of a message of `messageLength` bytes takes. For PKCS#1 none of them
     /// may be 0.
-    let randomLength (scheme : RsaEncryptionScheme) (messageLength : int) (key : RsaPublicKey) : int =
+    let internal randomLength (scheme : RsaEncryptionScheme) (messageLength : int) (key : RsaPublicKey) : int =
         match scheme with
         | RsaEncryptionScheme.Pkcs1 -> RsaPublicKey.size key - messageLength - 3
         | RsaEncryptionScheme.Oaep algorithm -> DigestAlgorithm.digestSize algorithm
 
     /// `message`, encrypted, which is as long as the modulus. `random` must be as `randomLength` says, and the key must
     /// pass `RsaPublicKey.check`. `None` if the message is longer than `maxMessageLength`.
-    let encrypt
+    let internal encryptWith
         (scheme : RsaEncryptionScheme)
         (random : ImmutableArray<byte>)
         (message : ImmutableArray<byte>)
@@ -90,6 +90,47 @@ module RsaEncryption =
         match RsaPublicKey.operation key (RsaOctets.toInteger encoded) with
         | Some encrypted -> RsaOctets.ofInteger size encrypted |> ImmutableArray.CreateRange |> Some
         | None -> failwith "logic error: the encoding starts with a 0, and the modulus of as many bytes does not"
+
+    /// `message`, encrypted by `RsaEncryptionScheme.Pkcs1`, which is as long as the modulus. The key must pass
+    /// `RsaPublicKey.check`. `None`, with nothing drawn, if the message is longer than `maxMessageLength`.
+    let encryptPkcs1
+        (message : ImmutableArray<byte>)
+        (key : RsaPublicKey)
+        (source : RandomSource<'state>)
+        (state : 'state)
+        : ImmutableArray<byte> option * 'state
+        =
+        let scheme = RsaEncryptionScheme.Pkcs1
+
+        if message.Length > maxMessageLength scheme key then
+            None, state
+        else
+
+        let length = randomLength scheme message.Length key
+
+        /// Draws again in place of each byte that is 0.
+        let rec drawNonZero (drawn : ImmutableArray<byte>) (state : 'state) : ImmutableArray<byte> * 'state =
+            if drawn.Length = length then
+                drawn, state
+            else
+
+            let bytes, state = RandomSource.draw source (length - drawn.Length) state
+            drawNonZero (drawn.AddRange (bytes.RemoveAll (fun b -> b = 0uy))) state
+
+        let random, state = drawNonZero ImmutableArray<byte>.Empty state
+        encryptWith scheme random message key, state
+
+    /// `message`, encrypted by `RsaEncryptionScheme.Oaep`, which is as long as the modulus. `seed` must be random, and as
+    /// long as the digest. The key must pass `RsaPublicKey.check`. `None` if the message is longer than
+    /// `maxMessageLength`.
+    let encryptOaep
+        (algorithm : DigestAlgorithm)
+        (seed : ImmutableArray<byte>)
+        (message : ImmutableArray<byte>)
+        (key : RsaPublicKey)
+        : ImmutableArray<byte> option
+        =
+        encryptWith (RsaEncryptionScheme.Oaep algorithm) seed message key
 
     /// The message in `encoded`, which is what a ciphertext decrypts to, or `None` if it is not padded as
     /// `scheme` pads.

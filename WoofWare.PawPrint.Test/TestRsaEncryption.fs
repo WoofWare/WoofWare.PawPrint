@@ -81,7 +81,7 @@ module TestRsaEncryption =
             |> Array.create (RsaEncryption.randomLength scheme length key.Public)
 
         let ciphertext =
-            RsaEncryption.encrypt scheme (ofBytes random) (ofBytes message) key.Public
+            RsaEncryption.encryptWith scheme (ofBytes random) (ofBytes message) key.Public
             |> Option.get
             |> Seq.toArray
 
@@ -125,7 +125,7 @@ module TestRsaEncryption =
                 Array.truncate (RsaEncryption.randomLength scheme message.Length key.Public) random
 
             let ciphertext =
-                RsaEncryption.encrypt scheme (ofBytes random) (ofBytes message) key.Public
+                RsaEncryption.encryptWith scheme (ofBytes random) (ofBytes message) key.Public
                 |> Option.get
 
             rsa.Decrypt (Seq.toArray ciphertext, padding) |> shouldEqual message
@@ -274,7 +274,7 @@ module TestRsaEncryption =
             // Whatever the random bytes, a message that is too long is not encrypted.
             let tooLong = ofBytes (Array.zeroCreate<byte> (max 0 (expected + 1)))
 
-            RsaEncryption.encrypt scheme ImmutableArray<byte>.Empty tooLong key
+            RsaEncryption.encryptWith scheme ImmutableArray<byte>.Empty tooLong key
             |> shouldEqual None
 
     [<Test>]
@@ -291,7 +291,7 @@ module TestRsaEncryption =
                 sha256, Array.create 33 1uy
             ] do
             Assert.Throws<ArgumentException> (fun () ->
-                RsaEncryption.encrypt scheme (ofBytes random) message key.Public
+                RsaEncryption.encryptWith scheme (ofBytes random) message key.Public
                 |> ignore<ImmutableArray<byte> option>
             )
             |> ignore<ArgumentException>
@@ -336,3 +336,28 @@ module TestRsaEncryption =
 
             decrypt scheme composite [| 7uy |]
             |> shouldEqual (Error RsaDecryptionFailure.PrimesNotOddPrimes)
+
+    [<Test>]
+    let ``OAEP takes any seed as long as the digest`` () : unit =
+        let message = ofBytes [| 1uy ; 2uy |]
+        let algorithm = DigestAlgorithm.Sha256
+
+        for seed in [ Array.zeroCreate<byte> 32 ; Array.init 32 byte ] do
+            let encrypted =
+                RsaEncryption.encryptOaep algorithm (ofBytes seed) message key.Public
+                |> Option.get
+
+            decrypt sha256 key (Seq.toArray encrypted) |> shouldEqual (Ok [| 1uy ; 2uy |])
+
+        for length in [ 0 ; 31 ; 33 ] do
+            Assert.Throws<ArgumentException> (fun () ->
+                RsaEncryption.encryptOaep algorithm (ofBytes (Array.create length 1uy)) message key.Public
+                |> ignore<ImmutableArray<byte> option>
+            )
+            |> ignore<ArgumentException>
+
+        let tooLong =
+            ofBytes (Array.zeroCreate<byte> (RsaEncryption.maxMessageLength sha256 key.Public + 1))
+
+        RsaEncryption.encryptOaep algorithm (ofBytes (Array.zeroCreate<byte> 32)) tooLong key.Public
+        |> shouldEqual None
