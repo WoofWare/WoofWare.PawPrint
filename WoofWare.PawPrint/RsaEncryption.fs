@@ -131,9 +131,14 @@ module RsaEncryption =
         : Result<ImmutableArray<byte>, RsaDecryptionFailure>
         =
         let size = RsaPublicKey.size key.Public
+
+        if ciphertext.Length <> size then
+            Error RsaDecryptionFailure.CiphertextOutOfRange
+        else
+
         let number = RsaOctets.toInteger (Seq.toArray ciphertext)
 
-        if ciphertext.Length <> size || number >= key.Public.Modulus then
+        if number >= key.Public.Modulus then
             Error RsaDecryptionFailure.CiphertextOutOfRange
         else
 
