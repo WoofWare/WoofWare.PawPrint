@@ -11,23 +11,18 @@ type EcdsaSignature =
         S : BigInteger
     }
 
-/// Why a hash cannot be signed.
-[<RequireQualifiedAccess>]
-type EcdsaSigningFailure =
-    /// There is less room for the signature than the longest needs, whatever this one would.
-    | BufferTooSmall
-    | NoPrivateKey
-
-/// ECDSA (FIPS 186-5), with signatures as OpenSSL has them: a DER SEQUENCE of two INTEGERs.
+/// ECDSA (FIPS 186-5).
 [<RequireQualifiedAccess>]
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
 module EcdsaSignature =
-    let toDer (signature : EcdsaSignature) : byte[] =
+    /// `signature` as RFC 3279 has it: a DER SEQUENCE of its two INTEGERs.
+    let toDer (signature : EcdsaSignature) : ImmutableArray<byte> =
         Der.sequence [ Der.integer signature.R ; Der.integer signature.S ]
+        |> ImmutableArray.CreateRange
 
     /// The signature that `bytes` encodes, whose numbers need not be in range. `None` for anything but DER.
-    let ofDer (bytes : byte[]) : EcdsaSignature option =
-        match Der.tryRead Der.SequenceTag (ReadOnlyMemory<byte> bytes) with
+    let ofDer (bytes : ImmutableArray<byte>) : EcdsaSignature option =
+        match Der.tryRead Der.SequenceTag (bytes.AsMemory ()) with
         | None -> None
         | Some (contents, _) ->
 
@@ -46,9 +41,12 @@ module EcdsaSignature =
             }
 
         // This finds whatever `Der` reads and DER does not allow, and anything left over.
-        if toDer signature = bytes then Some signature else None
+        if (toDer signature).AsSpan().SequenceEqual (bytes.AsSpan ()) then
+            Some signature
+        else
+            None
 
-    /// How many bytes the longest signature by a key on `curve` has.
+    /// How many bytes `toDer` gives for the longest signature by a key on `curve`.
     let maxLength (curve : EcCurve) : int =
         let largest = EcCurve.order curve - BigInteger.One
 
@@ -57,7 +55,7 @@ module EcdsaSignature =
                 R = largest
                 S = largest
             }
-        |> Array.length
+        |> _.Length
 
     /// Whether the numbers of `signature` are above 0 and below the curve's order, as those of every good one are.
     let isInRange (curve : EcCurve) (signature : EcdsaSignature) : bool =
@@ -84,20 +82,19 @@ module EcdsaSignature =
     /// How many random bytes `tryNonce` wants.
     let nonceRandomLength : int = 64
 
-    /// A nonce for signing `hash` with the private number `d`. As long as `random` is random it is as likely to be any
-    /// number from 1 up to the curve's order. If `random` has been used before, it is still a different one for a
-    /// different `d`, or for a `hash` that has a different signature, and says nothing of `d`. `None` if other random bytes must be tried.
+    /// A nonce for signing `hash` with `key`. As long as `random` is random, it is as likely to be any key on that
+    /// curve. If `random` has been used before, it is still a different one for a different `key`, or for a `hash`
+    /// that has a different signature, and says nothing of `key`. `None` if other random bytes must be tried.
     let tryNonce
-        (curve : EcCurve)
-        (d : BigInteger)
+        (key : EcPrivateKey)
         (hash : ImmutableArray<byte>)
         (random : ImmutableArray<byte>)
-        : BigInteger option
+        : EcPrivateKey option
         =
         if random.Length <> nonceRandomLength then
-            failwith $"Asked for a nonce from %d{random.Length} random bytes rather than %d{nonceRandomLength}."
+            invalidArg (nameof random) $"a nonce is made from %d{nonceRandomLength} random bytes, not %d{random.Length}"
 
-        // OpenSSL also makes it from the SHA-512 of these three, though not of just these bytes.
+        let curve = EcPrivateKey.curve key
         let bits = EcCurve.bits curve
         let length = (bits + 7) / 8
 
@@ -106,7 +103,7 @@ module EcdsaSignature =
                 DigestAlgorithm.Sha512
                 [
                     [| byte<int> index |]
-                    RsaOctets.ofInteger length d
+                    RsaOctets.ofInteger length (EcPrivateKey.number key)
                     RsaOctets.ofInteger length (hashNumber curve hash)
                     Seq.toArray random
                 ]
@@ -116,25 +113,23 @@ module EcdsaSignature =
         let nonce =
             RsaOctets.toInteger (Array.truncate length bytes) >>> (8 * length - bits)
 
-        if nonce.IsZero || nonce >= EcCurve.order curve then
-            None
-        else
-            Some nonce
+        match EcPrivateKey.ofNumber curve nonce with
+        | Ok nonce -> Some nonce
+        | Error _ -> None
 
-    /// The signature of `hash` by the private number `d`. `nonce` is a private number too, which must be random
-    /// and used once, and `nonceX` is the X of its public point. `None` if that nonce will not do, as almost none
-    /// will not.
-    let trySign
-        (curve : EcCurve)
-        (d : BigInteger)
-        (nonce : BigInteger)
-        (nonceX : BigInteger)
-        (hash : ImmutableArray<byte>)
-        : EcdsaSignature option
-        =
+    /// The signature of `hash` by `key`. `nonce` must be on the same curve, random, and used once. `None` if that
+    /// nonce will not do, as almost none will not.
+    let trySign (key : EcPrivateKey) (nonce : EcPrivateKey) (hash : ImmutableArray<byte>) : EcdsaSignature option =
+        let curve = EcPrivateKey.curve key
+
+        if EcPrivateKey.curve nonce <> curve then
+            invalidArg (nameof nonce) $"the nonce is on %O{EcPrivateKey.curve nonce}, and the key is on %O{curve}"
+
         let order = EcCurve.order curve
-        let r = nonceX % order
-        let s = inverse curve nonce * (hashNumber curve hash + r * d) % order
+        let r = fst (EcPublicKey.point (EcPrivateKey.publicKey nonce)) % order
+
+        let hashAndKey = hashNumber curve hash + r * EcPrivateKey.number key
+        let s = inverse curve (EcPrivateKey.number nonce) * hashAndKey % order
 
         if r.IsZero || s.IsZero then
             None
@@ -145,16 +140,10 @@ module EcdsaSignature =
                     S = s
                 }
 
-    /// Whether `signature` is one of `hash` by the private number of the public point `(x, y)`, which must be on the
-    /// curve.
-    let verify
-        (curve : EcCurve)
-        (x : BigInteger)
-        (y : BigInteger)
-        (hash : ImmutableArray<byte>)
-        (signature : EcdsaSignature)
-        : bool
-        =
+    /// Whether `signature` is one of `hash` by the private key of `key`.
+    let verify (key : EcPublicKey) (hash : ImmutableArray<byte>) (signature : EcdsaSignature) : bool =
+        let curve = EcPublicKey.curve key
+
         if not (isInRange curve signature) then
             false
         else
@@ -166,7 +155,7 @@ module EcdsaSignature =
             EcCurve.add
                 curve
                 (EcCurve.multiply curve (hashNumber curve hash * w % order) (EcCurve.generator curve))
-                (EcCurve.multiply curve (signature.R * w % order) (EcPoint.Affine (x, y)))
+                (EcCurve.multiply curve (signature.R * w % order) (EcPoint.Affine (EcPublicKey.point key)))
 
         match point with
         | EcPoint.Infinity -> false

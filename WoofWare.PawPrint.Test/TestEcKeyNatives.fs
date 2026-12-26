@@ -788,7 +788,7 @@ public unsafe class Program
             unchecked @ [ "PrivateNumberNotOfPoint" ]
             "a private number that is too large",
             generator + "Create(&key, p256, p, 32, p + 32, 32, p + 32, 33, &size);",
-            unchecked @ [ "PrivateNumberTooLarge" ]
+            unchecked @ [ "PrivateNumberOutOfRange" ]
             "a private number of 0",
             "Create(&key, p256, null, 0, null, 0, &zero, 1, &size);",
             unchecked @ [ "PointAtInfinity" ]

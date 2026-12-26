@@ -1,98 +1,125 @@
 namespace WoofWare.PawPrint
 
+open System.Collections.Immutable
 open System.Numerics
 
-/// What an `EcKey` has besides its curve.
-[<RequireQualifiedAccess>]
-type EcKeyNumbers =
-    /// The key has been made and not yet given any.
-    | NotSet
-    /// The coordinates of the public point, which is on the curve.
-    | Public of x : BigInteger * y : BigInteger
-    /// The public point's coordinates, and the private number, which is above 0 and below the curve's order,
-    /// that the generator is multiplied by to make that point.
-    | Private of x : BigInteger * y : BigInteger * d : BigInteger
-
-type EcKey =
-    {
-        Curve : EcCurve
-        Numbers : EcKeyNumbers
-    }
-
-/// What OpenSSL can find wrong with the numbers of a key.
+/// What can be wrong with the numbers of a key.
 [<RequireQualifiedAccess>]
 type EcKeyFault =
     /// Not even with its coordinates reduced modulo the curve's prime.
     | PointNotOnCurve
     /// The point would be on the curve if its coordinates were reduced modulo the curve's prime.
     | CoordinatesNotReduced
-    /// The private number is not below the curve's order.
-    | PrivateNumberTooLarge
+    /// The private number is negative, or is not below the curve's order.
+    | PrivateNumberOutOfRange
     /// The private number is not the public point's.
     | PrivateNumberNotOfPoint
     /// The private number makes no public point.
     | PointAtInfinity
 
-/// Why two keys have no secret in common.
-[<RequireQualifiedAccess>]
-type EcAgreementFailure =
-    | DifferentCurves
-    | NoPrivateKey
+/// A public key, which is a point on a curve other than the one at infinity.
+type EcPublicKey =
+    private
+        {
+            Curve : EcCurve
+            X : BigInteger
+            Y : BigInteger
+        }
 
 [<RequireQualifiedAccess>]
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
-module EcKey =
-    /// The key with the public point `(x, y)`, neither of which can be negative.
-    let ofPublic (curve : EcCurve) (x : BigInteger) (y : BigInteger) : Result<EcKey, EcKeyFault> =
-        let prime = EcCurve.prime curve
+module EcPublicKey =
+    let private modulo (n : BigInteger) (i : BigInteger) : BigInteger =
+        let remainder = i % n
+        if remainder.Sign < 0 then remainder + n else remainder
 
-        if not (EcCurve.contains curve (EcPoint.Affine (x % prime, y % prime))) then
+    /// The key with the point `(x, y)`, which can be any numbers.
+    let ofPoint (curve : EcCurve) (x : BigInteger) (y : BigInteger) : Result<EcPublicKey, EcKeyFault> =
+        let prime = EcCurve.prime curve
+        let reducedX, reducedY = modulo prime x, modulo prime y
+
+        if not (EcCurve.contains curve (EcPoint.Affine (reducedX, reducedY))) then
             Error EcKeyFault.PointNotOnCurve
-        elif x >= prime || y >= prime then
+        elif x <> reducedX || y <> reducedY then
             Error EcKeyFault.CoordinatesNotReduced
         else
             Ok
                 {
                     Curve = curve
-                    Numbers = EcKeyNumbers.Public (x, y)
+                    X = x
+                    Y = y
                 }
 
-    /// The key with the private number `d`, which cannot be negative.
-    let ofPrivate (curve : EcCurve) (d : BigInteger) : Result<EcKey, EcKeyFault> =
+    let curve (key : EcPublicKey) : EcCurve = key.Curve
+
+    /// The point's coordinates, each from 0 up to the curve's prime.
+    let point (key : EcPublicKey) : BigInteger * BigInteger = key.X, key.Y
+
+/// A private key: a number from 1 up to a curve's order, with the public key it makes.
+type EcPrivateKey =
+    private
+        {
+            Public : EcPublicKey
+            Number : BigInteger
+        }
+
+[<RequireQualifiedAccess>]
+[<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
+module EcPrivateKey =
+    /// The key with the private number `d`, which can be any number.
+    let ofNumber (curve : EcCurve) (d : BigInteger) : Result<EcPrivateKey, EcKeyFault> =
         let order = EcCurve.order curve
 
-        match EcCurve.multiply curve (d % order) (EcCurve.generator curve) with
-        | EcPoint.Infinity -> Error EcKeyFault.PointAtInfinity
-        | EcPoint.Affine (x, y) ->
-            if d >= order then
-                Error EcKeyFault.PrivateNumberTooLarge
-            else
-                Ok
-                    {
-                        Curve = curve
-                        Numbers = EcKeyNumbers.Private (x, y, d)
-                    }
-
-    /// The key with the public point `(x, y)` and the private number `d`, none of which can be negative.
-    let ofPair (curve : EcCurve) (x : BigInteger) (y : BigInteger) (d : BigInteger) : Result<EcKey, EcKeyFault> =
-        match ofPublic curve x y with
-        | Error fault -> Error fault
-        | Ok _ ->
-
-        if d >= EcCurve.order curve then
-            Error EcKeyFault.PrivateNumberTooLarge
+        if (d % order).IsZero then
+            Error EcKeyFault.PointAtInfinity
+        elif d.Sign < 0 || d >= order then
+            Error EcKeyFault.PrivateNumberOutOfRange
         else
 
-        match ofPrivate curve d with
-        | Ok key when key.Numbers = EcKeyNumbers.Private (x, y, d) -> Ok key
+        match EcCurve.multiply curve d (EcCurve.generator curve) with
+        | EcPoint.Affine (x, y) ->
+            Ok
+                {
+                    Public =
+                        {
+                            Curve = curve
+                            X = x
+                            Y = y
+                        }
+                    Number = d
+                }
+        | EcPoint.Infinity ->
+            failwith "logic error: the generator's order is the curve's, which is above d, and d is above 0"
+
+    /// The key with the private number `d`, which can be any number, if its public key is `publicKey`.
+    let ofPair (publicKey : EcPublicKey) (d : BigInteger) : Result<EcPrivateKey, EcKeyFault> =
+        if d.Sign < 0 || d >= EcCurve.order publicKey.Curve then
+            Error EcKeyFault.PrivateNumberOutOfRange
+        else
+
+        match ofNumber publicKey.Curve d with
+        | Ok key when key.Public = publicKey -> Ok key
         | Ok _
         | Error _ -> Error EcKeyFault.PrivateNumberNotOfPoint
 
-    /// The secret that the owner of the private number `d` and the owner of the public point `(x, y)` have in common,
-    /// which is the X of their product, as long as a coordinate. The point must be on the curve, and `d` above 0 and
-    /// below the curve's order.
-    let agree (curve : EcCurve) (d : BigInteger) (x : BigInteger) (y : BigInteger) : byte[] =
-        match EcCurve.multiply curve d (EcPoint.Affine (x, y)) with
-        | EcPoint.Affine (x, _) -> RsaOctets.ofInteger ((EcCurve.bits curve + 7) / 8) x
+    let publicKey (key : EcPrivateKey) : EcPublicKey = key.Public
+
+    let curve (key : EcPrivateKey) : EcCurve = key.Public.Curve
+
+    /// The private number.
+    let number (key : EcPrivateKey) : BigInteger = key.Number
+
+    /// The secret that the owners of `key` and of `peer` have in common (ECDH), which is the X of their product, as
+    /// long as a coordinate. `None` if they are on different curves.
+    let agree (key : EcPrivateKey) (peer : EcPublicKey) : ImmutableArray<byte> option =
+        if peer.Curve <> key.Public.Curve then
+            None
+        else
+
+        match EcCurve.multiply peer.Curve key.Number (EcPoint.Affine (peer.X, peer.Y)) with
+        | EcPoint.Affine (x, _) ->
+            RsaOctets.ofInteger ((EcCurve.bits peer.Curve + 7) / 8) x
+            |> ImmutableArray.CreateRange
+            |> Some
         | EcPoint.Infinity ->
-            failwith "logic error: the order of a point on this curve is the curve's, which is above d"
+            failwith "logic error: the order of a point on this curve is the curve's, which is above the private number"

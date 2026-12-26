@@ -29,13 +29,18 @@ module TestEcdsa =
     let private toInteger (bytes : byte[]) : BigInteger =
         BigInteger (ReadOnlySpan<byte> bytes, isUnsigned = true, isBigEndian = true)
 
+    let private get (result : Result<'key, EcKeyFault>) : 'key =
+        match result with
+        | Ok key -> key
+        | Error fault -> failwith $"The key has the fault %O{fault}."
+
+    let private privateKey (curve : EcCurve) (d : BigInteger) : EcPrivateKey = get (EcPrivateKey.ofNumber curve d)
+
     type private Key =
         {
             Curve : EcCurve
             Host : ECDsa
-            X : BigInteger
-            Y : BigInteger
-            D : BigInteger
+            Private : EcPrivateKey
         }
 
         interface IDisposable with
@@ -48,24 +53,20 @@ module TestEcdsa =
         {
             Curve = curve
             Host = host
-            X = toInteger parameters.Q.X
-            Y = toInteger parameters.Q.Y
-            D = toInteger parameters.D
+            Private = privateKey curve (toInteger parameters.D)
         }
 
     let private sign (key : Key) (nonce : BigInteger) (hash : byte[]) : EcdsaSignature =
-        match EcKey.ofPrivate key.Curve nonce with
-        | Ok {
-                 Numbers = EcKeyNumbers.Private (x, _, _)
-             } ->
-            EcdsaSignature.trySign key.Curve key.D nonce x (ImmutableArray.CreateRange hash)
-            |> Option.get
-        | other -> failwith $"%O{nonce} is no nonce: %O{other}"
+        EcdsaSignature.trySign key.Private (privateKey key.Curve nonce) (ImmutableArray.CreateRange hash)
+        |> Option.get
+
+    let private verify (key : Key) (hash : byte[]) (signature : EcdsaSignature) : bool =
+        EcdsaSignature.verify (EcPrivateKey.publicKey key.Private) (ImmutableArray.CreateRange hash) signature
 
     let private verifyDer (key : Key) (hash : byte[]) (signature : byte[]) : bool =
-        match EcdsaSignature.ofDer signature with
+        match EcdsaSignature.ofDer (ImmutableArray.CreateRange signature) with
         | None -> false
-        | Some signature -> EcdsaSignature.verify key.Curve key.X key.Y (ImmutableArray.CreateRange hash) signature
+        | Some signature -> verify key hash signature
 
     let private hostVerifies (key : Key) (hash : byte[]) (signature : byte[]) : bool =
         key.Host.VerifyHash (hash, signature, DSASignatureFormat.Rfc3279DerSequence)
@@ -81,7 +82,7 @@ module TestEcdsa =
             let nonce =
                 toInteger nonce % (EcCurve.order curve - BigInteger.One) + BigInteger.One
 
-            let ours = sign key nonce hash |> EcdsaSignature.toDer
+            let ours = sign key nonce hash |> EcdsaSignature.toDer |> Seq.toArray
             ours.Length <= EcdsaSignature.maxLength curve |> shouldEqual true
             hostVerifies key hash ours |> shouldEqual true
             verifyDer key hash ours |> shouldEqual true
@@ -117,12 +118,18 @@ module TestEcdsa =
     let ``a nonce depends on the key, the hash and the random bytes, and is in range`` (curve : EcCurve) : unit =
         let order = EcCurve.order curve
 
+        let keys =
+            [ 1..6 ] |> List.map (fun d -> d, privateKey curve (BigInteger d)) |> Map.ofList
+
         let nonceOf (d : int) (hash : byte[]) (random : int) : BigInteger option =
             EcdsaSignature.tryNonce
-                curve
-                (BigInteger d)
+                keys.[d]
                 (ImmutableArray.CreateRange hash)
                 (ImmutableArray.CreateRange (Array.create EcdsaSignature.nonceRandomLength (byte<int> random)))
+            |> Option.map (fun nonce ->
+                EcPrivateKey.curve nonce |> shouldEqual curve
+                EcPrivateKey.number nonce
+            )
 
         let nonce (d : int) (hash : int) (random : int) : BigInteger option = nonceOf d [| byte<int> hash |] random
 
@@ -222,10 +229,8 @@ module TestEcdsa =
 
         let sign (hash : byte[]) : EcdsaSignature option =
             EcdsaSignature.trySign
-                EcCurve.P256
-                (BigInteger 5)
-                (BigInteger 6)
-                (BigInteger 7)
+                (privateKey EcCurve.P256 (BigInteger 5))
+                (privateKey EcCurve.P256 (BigInteger 6))
                 (ImmutableCollectionsMarshal.AsImmutableArray hash)
 
         sign hash |> shouldEqual (sign (Array.sub hash 0 32))
@@ -243,16 +248,30 @@ module TestEcdsa =
         let bits = EcCurve.bits curve
         let length = (bits + 7) / 8
 
-        let hash = RsaOctets.ofInteger length ((n - r * key.D % n) <<< (8 * length - bits))
+        let hash =
+            RsaOctets.ofInteger length ((n - r * EcPrivateKey.number key.Private % n) <<< (8 * length - bits))
 
         for s in [ 1 ; 2 ; 678 ] do
-            EcdsaSignature.verify
-                curve
-                key.X
-                key.Y
-                (ImmutableArray.CreateRange hash)
+            verify
+                key
+                hash
                 {
                     R = r
                     S = BigInteger s
                 }
             |> shouldEqual false
+
+    [<Test>]
+    let ``a nonce on another curve is refused`` () : unit =
+        let two = BigInteger 2
+
+        let exn =
+            Assert.Throws<ArgumentException> (fun () ->
+                EcdsaSignature.trySign
+                    (privateKey EcCurve.P256 two)
+                    (privateKey EcCurve.P384 two)
+                    (ImmutableArray.CreateRange (Array.zeroCreate<byte> 32))
+                |> ignore<EcdsaSignature option>
+            )
+
+        exn.Message |> shouldContainText "P384"

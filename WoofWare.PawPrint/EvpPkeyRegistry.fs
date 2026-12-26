@@ -1,9 +1,26 @@
 namespace WoofWare.PawPrint
 
+/// What an `EC_KEY` has.
+[<RequireQualifiedAccess>]
+type EcKeyContent =
+    /// Its curve, and no numbers yet.
+    | OnlyCurve of EcCurve
+    | Public of EcPublicKey
+    | Private of EcPrivateKey
+
+[<RequireQualifiedAccess>]
+[<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
+module EcKeyContent =
+    let curve (content : EcKeyContent) : EcCurve =
+        match content with
+        | EcKeyContent.OnlyCurve curve -> curve
+        | EcKeyContent.Public key -> EcPublicKey.curve key
+        | EcKeyContent.Private key -> EcPrivateKey.curve key
+
 /// The object behind an `EC_KEY*`.
 type EcKeyObject =
     {
-        Key : EcKey
+        Key : EcKeyContent
         /// How many times it must be freed before it is gone. At least 1.
         References : int
     }

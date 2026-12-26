@@ -2688,7 +2688,8 @@ module NativeCryptoNative =
             let bits =
                 match pkeyContent operation "pkey" instruction.Arguments.[0] state with
                 | EvpPkeyContent.Rsa key -> RsaKey.bits key
-                | EvpPkeyContent.Ec key -> EcCurve.bits (OpenSslObjectTable.get operation key state.EcKeys).Key.Curve
+                | EvpPkeyContent.Ec key ->
+                    EcCurve.bits (EcKeyContent.curve (OpenSslObjectTable.get operation key state.EcKeys).Key)
                 | EvpPkeyContent.Empty -> refuseEmptyPkey operation "pkey"
 
             pushInt32 bits ctx state
@@ -3190,7 +3191,7 @@ module NativeCryptoNative =
     let private nullPointer : NativeIntSource = NativeIntSource.Verbatim 0L
 
     /// Makes an `EC_KEY`, to which its maker then has the one reference.
-    let private makeEcKey (key : EcKey) (state : IlMachineState) : EcKeyHandle * IlMachineState =
+    let private makeEcKey (key : EcKeyContent) (state : IlMachineState) : EcKeyHandle * IlMachineState =
         let handle, registry =
             OpenSslObjectTable.add
                 EcKeyHandle
@@ -3276,20 +3277,16 @@ module NativeCryptoNative =
             GivenEcNumbers.Nothing
 
     /// What `CryptoNative_EcKeyCreateByKeyParameters` makes of its arguments.
-    let private checkedEcKey (curve : EcCurve) (given : GivenEcNumbers) : Result<EcKey, EcKeyFault> =
+    let private checkedEcKey (curve : EcCurve) (given : GivenEcNumbers) : Result<EcKeyContent, EcKeyFault> =
         match given with
         | GivenEcNumbers.Point (x, y, readD) ->
-            match EcKey.ofPublic curve x y, readD with
+            match EcPublicKey.ofPoint curve x y, readD with
+            | Error fault, _ -> Error fault
+            | Ok key, None -> Ok (EcKeyContent.Public key)
             // The private number is not read unless the point is good.
-            | Ok _, Some readD -> EcKey.ofPair curve x y (readD ())
-            | key, _ -> key
-        | GivenEcNumbers.OnlyPrivate d -> EcKey.ofPrivate curve d
-        | GivenEcNumbers.Nothing ->
-            Ok
-                {
-                    Curve = curve
-                    Numbers = EcKeyNumbers.NotSet
-                }
+            | Ok key, Some readD -> EcPrivateKey.ofPair key (readD ()) |> Result.map EcKeyContent.Private
+        | GivenEcNumbers.OnlyPrivate d -> EcPrivateKey.ofNumber curve d |> Result.map EcKeyContent.Private
+        | GivenEcNumbers.Nothing -> Ok (EcKeyContent.OnlyCurve curve)
 
     /// A key whose private number is as likely to be any from 1 up to the curve's order.
     let private generateEcKey
@@ -3297,7 +3294,7 @@ module NativeCryptoNative =
         (curve : EcCurve)
         (ctx : NativeCallContext)
         (state : IlMachineState)
-        : EcKey * IlMachineState
+        : EcPrivateKey * IlMachineState
         =
         // The order has as many bits as a coordinate.
         let bits = EcCurve.bits curve
@@ -3305,11 +3302,11 @@ module NativeCryptoNative =
         let mask =
             (System.Numerics.BigInteger.One <<< bits) - System.Numerics.BigInteger.One
 
-        let rec generate (kernel : EmulatedKernel) : EcKey * EmulatedKernel =
+        let rec generate (kernel : EmulatedKernel) : EcPrivateKey * EmulatedKernel =
             let bytes, kernel =
                 LinuxGetRandom.fill operation ctx.Thread ((bits + 7) / 8) 0u kernel
 
-            match EcKey.ofPrivate curve (RsaOctets.toInteger (Seq.toArray bytes) &&& mask) with
+            match EcPrivateKey.ofNumber curve (RsaOctets.toInteger (Seq.toArray bytes) &&& mask) with
             | Ok key -> key, kernel
             // It was 0, or not below the order.
             | Error _ -> generate kernel
@@ -3329,13 +3326,7 @@ module NativeCryptoNative =
             let curve =
                 curveArgument ctx "CryptoNative_EcKeyCreateByOid" instruction.Arguments.[0] state
 
-            let key, state =
-                makeEcKey
-                    {
-                        Curve = curve
-                        Numbers = EcKeyNumbers.NotSet
-                    }
-                    state
+            let key, state = makeEcKey (EcKeyContent.OnlyCurve curve) state
 
             state |> emptiedErrorQueue ctx |> pushNativeInt (ecKeyPointer key) ctx
         | _ -> NativeCall.refuseDeclaration ctx "nint (byte*)"
@@ -3424,14 +3415,15 @@ module NativeCryptoNative =
             let operation = "CryptoNative_EcKeyGenerateKey"
             let handle = ecKeyArgument operation "eckey" instruction.Arguments.[0]
             let object = OpenSslObjectTable.get operation handle state.EcKeys
-            let key, state = generateEcKey operation object.Key.Curve ctx state
+
+            let key, state = generateEcKey operation (EcKeyContent.curve object.Key) ctx state
 
             withEcKeys
                 (OpenSslObjectTable.set
                     operation
                     handle
                     { object with
-                        Key = key
+                        Key = EcKeyContent.Private key
                     }
                     state.EcKeys)
                 state
@@ -3469,7 +3461,7 @@ module NativeCryptoNative =
                 let key = (OpenSslObjectTable.get operation handle state.EcKeys).Key
 
                 state
-                |> writeInt32 ctx operation destination (read key.Curve)
+                |> writeInt32 ctx operation destination (read (EcKeyContent.curve key))
                 |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, int*)"
 
@@ -3497,7 +3489,7 @@ module NativeCryptoNative =
     let private giveOutEcNumbers
         (ctx : NativeCallContext)
         (operation : string)
-        (key : EcKey)
+        (key : EcKeyContent)
         (privateNumber : PrivateNumberOutput)
         (state : IlMachineState)
         : NativeHandlerResult
@@ -3563,40 +3555,54 @@ module NativeCryptoNative =
             |> writeUnlessNull 6 "D" (fun destination -> writePointer ctx destination nullPointer)
             |> writeUnlessNull 7 "cbD" (fun destination -> writeInt32 ctx operation destination 0)
 
-        let writePoint (x : System.Numerics.BigInteger) (y : System.Numerics.BigInteger) (state : IlMachineState) =
+        let writePoint (key : EcPublicKey) (state : IlMachineState) : IlMachineState =
+            let x, y = EcPublicKey.point key
             state |> writeOwned 2 "Qx" x |> writeOwned 4 "Qy" y
 
         // The C empties the error queue first, and reports nothing whatever it answers.
         let state = emptiedErrorQueue ctx state
 
         // Its order matters if two of the destinations are the same.
-        match key.Numbers with
-        | EcKeyNumbers.Private (x, y, d) when includePrivate ->
+        match key with
+        | EcKeyContent.Private key when includePrivate ->
+            let d = EcPrivateKey.number key
+            let publicKey = EcPrivateKey.publicKey key
+
             match privateNumber with
             | PrivateNumberOutput.OfKey handle ->
                 state
-                |> writePoint x y
+                |> writePoint publicKey
                 |> write
                     6
                     "D"
                     (NativeIntSource.OpenSslPtr (OpenSslPointer.EcKeyPrivateNumber handle))
                     (bigNumBytes d).Length
-            | PrivateNumberOutput.CopyAfterPoint -> state |> writePoint x y |> writeOwned 6 "D" d
-            | PrivateNumberOutput.CopyBeforePoint -> state |> writeOwned 6 "D" d |> writePoint x y
+            | PrivateNumberOutput.CopyAfterPoint -> state |> writePoint publicKey |> writeOwned 6 "D" d
+            | PrivateNumberOutput.CopyBeforePoint -> state |> writeOwned 6 "D" d |> writePoint publicKey
             |> pushInt32 1 ctx
-        | EcKeyNumbers.Private (x, y, _)
-        | EcKeyNumbers.Public (x, y) when not includePrivate ->
+        | EcKeyContent.Private _
+        | EcKeyContent.Public _
+        | EcKeyContent.OnlyCurve _ ->
+
+        let publicKey =
+            match key with
+            | EcKeyContent.Private key -> Some (EcPrivateKey.publicKey key)
+            | EcKeyContent.Public key -> Some key
+            | EcKeyContent.OnlyCurve _ -> None
+
+        match publicKey with
+        | Some publicKey when not includePrivate ->
             match privateNumber with
             | PrivateNumberOutput.OfKey _
-            | PrivateNumberOutput.CopyAfterPoint -> state |> writePoint x y |> noPrivateNumber
-            | PrivateNumberOutput.CopyBeforePoint -> state |> noPrivateNumber |> writePoint x y
+            | PrivateNumberOutput.CopyAfterPoint -> state |> writePoint publicKey |> noPrivateNumber
+            | PrivateNumberOutput.CopyBeforePoint -> state |> noPrivateNumber |> writePoint publicKey
             |> pushInt32 1 ctx
-        | numbers ->
+        | _ ->
             state
             |> none 2 "Qx"
             |> none 4 "Qy"
             |> noPrivateNumber
-            |> pushInt32 (if numbers = EcKeyNumbers.NotSet then 0 else -1) ctx
+            |> pushInt32 (if publicKey.IsNone then 0 else -1) ctx
 
     let private getEcKeyParameters (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -3633,10 +3639,10 @@ module NativeCryptoNative =
         | OpenSslPointerArgument.Pointer (OpenSslPointer.BigNum handle) ->
             Some (OpenSslObjectTable.get operation handle state.BigNums)
         | OpenSslPointerArgument.Pointer (OpenSslPointer.EcKeyPrivateNumber handle) ->
-            match (OpenSslObjectTable.get operation handle state.EcKeys).Key.Numbers with
-            | EcKeyNumbers.Private (_, _, d) -> Some d
-            | EcKeyNumbers.Public _
-            | EcKeyNumbers.NotSet -> failwith $"logic error: %O{handle} had a private number, and has none now."
+            match (OpenSslObjectTable.get operation handle state.EcKeys).Key with
+            | EcKeyContent.Private key -> Some (EcPrivateKey.number key)
+            | EcKeyContent.Public _
+            | EcKeyContent.OnlyCurve _ -> failwith $"logic error: %O{handle} had a private number, and has none now."
         | OpenSslPointerArgument.Pointer other ->
             failwith
                 $"%s{operation}: a is %O{other} rather than a BIGNUM. Pass one from CryptoNative_GetECKeyParameters."
@@ -3831,14 +3837,16 @@ module NativeCryptoNative =
         (ctx : NativeCallContext)
         (operation : string)
         (keySizeIndex : int)
-        (key : EcKey)
+        (key : EcKeyContent)
         (state : IlMachineState)
         : NativeHandlerResult
         =
         let handle, state = makeEcKey key state
         let pkey, state = makePkey (EvpPkeyContent.Ec handle) state
 
-        let writeKeySize = writeKeySize ctx operation keySizeIndex (EcCurve.bits key.Curve)
+        let writeKeySize =
+            writeKeySize ctx operation keySizeIndex (EcCurve.bits (EcKeyContent.curve key))
+
         let writePkey = writePkey ctx operation pkey
 
         // The order matters if the two destinations overlap.
@@ -3934,7 +3942,7 @@ module NativeCryptoNative =
             let state = writePkey ctx operation nullPointer state |> emptiedErrorQueue ctx
             let curve = curveArgument ctx operation args.[1] state
             let key, state = generateEcKey operation curve ctx state
-            giveOutEcPkey ctx operation 2 key state
+            giveOutEcPkey ctx operation 2 (EcKeyContent.Private key) state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint*, byte*, int*)"
 
     /// The elliptic curve key of an `EVP_PKEY*` argument, for an entry point that CoreLib calls only with one.
@@ -3943,7 +3951,7 @@ module NativeCryptoNative =
         (argName : string)
         (arg : CliType)
         (state : IlMachineState)
-        : EcKey
+        : EcKeyContent
         =
         match pkeyContent operation argName arg state with
         | EvpPkeyContent.Ec handle -> (OpenSslObjectTable.get operation handle state.EcKeys).Key
@@ -3988,7 +3996,7 @@ module NativeCryptoNative =
         | None -> None
         | Some handle ->
             match (OpenSslObjectTable.get operation handle state.EvpPkeys).Content with
-            | EvpPkeyContent.Ec key -> Some (OpenSslObjectTable.get operation key state.EcKeys).Key.Curve
+            | EvpPkeyContent.Ec key -> Some (EcKeyContent.curve (OpenSslObjectTable.get operation key state.EcKeys).Key)
             | EvpPkeyContent.Rsa _
             | EvpPkeyContent.Empty -> None
 
@@ -4043,14 +4051,11 @@ module NativeCryptoNative =
                 state |> writeInt32 ctx operation destination nid |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, int*)"
 
-    /// The curve of an elliptic curve key that has numbers, its public point `(x, y)`, and its private number if it
-    /// has one.
+    /// The public half of an elliptic curve key that has numbers, and all of it if it has a private number.
     type private EcPkeyNumbers =
         {
-            Curve : EcCurve
-            X : System.Numerics.BigInteger
-            Y : System.Numerics.BigInteger
-            D : System.Numerics.BigInteger option
+            Public : EcPublicKey
+            Private : EcPrivateKey option
         }
 
     /// As `ecPkeyArgument`, for an entry point that needs the key to have numbers.
@@ -4061,22 +4066,20 @@ module NativeCryptoNative =
         (state : IlMachineState)
         : EcPkeyNumbers
         =
-        let key = ecPkeyArgument operation argName arg state
-
-        let x, y, d =
-            match key.Numbers with
-            | EcKeyNumbers.Public (x, y) -> x, y, None
-            | EcKeyNumbers.Private (x, y, d) -> x, y, Some d
-            | EcKeyNumbers.NotSet ->
-                failwith
-                    $"%s{operation}: %s{argName} has a curve and no numbers. ImportParameters makes such a key from an ECParameters whose D has no bytes and whose Q has no coordinates, and PawPrint does not model what OpenSSL does with it. Give the key a private number or a public point."
-
-        {
-            Curve = key.Curve
-            X = x
-            Y = y
-            D = d
-        }
+        match ecPkeyArgument operation argName arg state with
+        | EcKeyContent.Public key ->
+            {
+                Public = key
+                Private = None
+            }
+        | EcKeyContent.Private key ->
+            {
+                Public = EcPrivateKey.publicKey key
+                Private = Some key
+            }
+        | EcKeyContent.OnlyCurve _ ->
+            failwith
+                $"%s{operation}: %s{argName} has a curve and no numbers. ImportParameters makes such a key from an ECParameters whose D has no bytes and whose Q has no coordinates, and PawPrint does not model what OpenSSL does with it. Give the key a private number or a public point."
 
     /// What `CryptoNative_EcDsaSignHash` and `CryptoNative_EcDsaVerifyHash` are given alike.
     type private EcdsaCall =
@@ -4118,7 +4121,7 @@ module NativeCryptoNative =
                 Hash =
                     fun () ->
                         let hashLength = NativeCall.int32Argument operation args.[3]
-                        let most = EcdsaSignature.hashLength key.Curve
+                        let most = EcdsaSignature.hashLength (EcPublicKey.curve key.Public)
                         prefixArgument ctx operation "hash" args.[2] "hashLen" hashLength most state
             }
             |> Some
@@ -4136,7 +4139,7 @@ module NativeCryptoNative =
         // -1. The C empties the error queue first.
         let args = ctx.Instruction.Arguments
         let state = emptiedErrorQueue ctx state
-        let maxLength = EcdsaSignature.maxLength call.Key.Curve
+        let maxLength = EcdsaSignature.maxLength (EcPublicKey.curve call.Key.Public)
 
         match NativeSystemNative.bufferPointerArgument operation "destination" args.[4] with
         // OpenSSL then only says how much room a signature may need, whatever else there is.
@@ -4154,9 +4157,9 @@ module NativeCryptoNative =
                 pushInt32 -1 ctx state
         else
 
-        match call.Key.D with
+        match call.Key.Private with
         | None -> fail EcdsaSigningFailure.NoPrivateKey
-        | Some d ->
+        | Some key ->
 
         let hash = call.Hash ()
 
@@ -4165,12 +4168,8 @@ module NativeCryptoNative =
                 LinuxGetRandom.fill operation ctx.Thread EcdsaSignature.nonceRandomLength 0u kernel
 
             let signature =
-                EcdsaSignature.tryNonce call.Key.Curve d hash random
-                |> Option.bind (fun nonce ->
-                    match EcCurve.multiply call.Key.Curve nonce (EcCurve.generator call.Key.Curve) with
-                    | EcPoint.Affine (x, _) -> EcdsaSignature.trySign call.Key.Curve d nonce x hash
-                    | EcPoint.Infinity -> failwith "logic error: a nonce is above 0 and below the curve's order"
-                )
+                EcdsaSignature.tryNonce key hash random
+                |> Option.bind (fun nonce -> EcdsaSignature.trySign key nonce hash)
 
             match signature with
             | Some signature -> signature, kernel
@@ -4185,7 +4184,7 @@ module NativeCryptoNative =
             ctx
             operation
             (NativeSystemNative.requireUnscreenedStorage operation "destination" destination)
-            (ImmutableArray.CreateRange signature)
+            signature
         |> pushInt32 signature.Length ctx
 
     let private ecDsaVerifyHash (ctx : NativeCallContext) : NativeHandlerResult =
@@ -4201,7 +4200,7 @@ module NativeCryptoNative =
         // not look, so that is left as not modelled.
         let args = ctx.Instruction.Arguments
 
-        let maxLength = EcdsaSignature.maxLength call.Key.Curve
+        let maxLength = EcdsaSignature.maxLength (EcPublicKey.curve call.Key.Public)
 
         // Of what is not DER, OpenSSL reads less than there is said to be, by rules that differ between versions.
         // That shows only if there is less than there is said to be, which is refused.
@@ -4221,13 +4220,13 @@ module NativeCryptoNative =
             if bytes.Length > maxLength then
                 None
             else
-                EcdsaSignature.ofDer (Seq.toArray bytes)
+                EcdsaSignature.ofDer bytes
 
         match signature with
         // The hash is not read unless the signature could be one.
         | Some signature when
-            EcdsaSignature.isInRange call.Key.Curve signature
-            && EcdsaSignature.verify call.Key.Curve call.Key.X call.Key.Y (call.Hash ()) signature
+            EcdsaSignature.isInRange (EcPublicKey.curve call.Key.Public) signature
+            && EcdsaSignature.verify call.Key.Public (call.Hash ()) signature
             ->
             state |> emptiedErrorQueue ctx |> pushInt32 1 ctx
         | _ -> pushInt32 0 ctx state
@@ -4271,7 +4270,7 @@ module NativeCryptoNative =
                 state |> failedWith (OpenSslError.EcAgreement failure) ctx |> pushInt32 0 ctx
 
             // In OpenSSL's order.
-            if key.Curve <> peer.Curve then
+            if EcPublicKey.curve key.Public <> EcPublicKey.curve peer.Public then
                 fail EcAgreementFailure.DifferentCurves
             elif
                 secretLength > uint32<int> System.Int32.MaxValue
@@ -4281,11 +4280,15 @@ module NativeCryptoNative =
                     $"%s{operation}: secretLength is %d{secretLength}, which is above %d{System.Int32.MaxValue}. OpenSSL 1.1.1 then fails, however long the secret is. CoreLib passes 128, so this is a hand-rolled P/Invoke, and PawPrint does not model the error OpenSSL reports. Pass the length of the buffer."
             else
 
-            match key.D with
+            match key.Private with
             | None -> fail EcAgreementFailure.NoPrivateKey
-            | Some d ->
+            | Some key ->
 
-            let secret = EcKey.agree key.Curve d peer.X peer.Y
+            let secret =
+                match EcPrivateKey.agree key peer.Public with
+                | Some secret -> secret
+                | None -> failwith $"logic error: %s{operation}: the keys are on one curve, and share no secret"
+
             let written = min (uint32<int> secret.Length) secretLength |> int<uint32>
 
             let destination =
@@ -4293,11 +4296,7 @@ module NativeCryptoNative =
                 |> NativeSystemNative.requireUnscreenedStorage operation "secret"
 
             state
-            |> NativeSystemNative.writeBytesThrough
-                ctx
-                operation
-                destination
-                (ImmutableArray.CreateRange (Seq.take written secret))
+            |> NativeSystemNative.writeBytesThrough ctx operation destination (secret.Slice (0, written))
             |> pushInt32 written ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, nint, nint, byte*, uint)"
 
