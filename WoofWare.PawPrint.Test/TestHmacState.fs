@@ -121,21 +121,21 @@ module TestHmacState =
             {
                 Host = fun key message -> HMACSHA3_256.HashData (key, message)
                 BlockSize = 136
-                // The RFCs predate SHA-3. `TestSha3` has recorded answers.
+                // The RFCs predate SHA-3. `TestSha3Natives` has recorded answers.
                 KnownAnswers = []
             }
         | DigestAlgorithm.Sha3_384 ->
             {
                 Host = fun key message -> HMACSHA3_384.HashData (key, message)
                 BlockSize = 104
-                // The RFCs predate SHA-3. `TestSha3` has recorded answers.
+                // The RFCs predate SHA-3. `TestSha3Natives` has recorded answers.
                 KnownAnswers = []
             }
         | DigestAlgorithm.Sha3_512 ->
             {
                 Host = fun key message -> HMACSHA3_512.HashData (key, message)
                 BlockSize = 72
-                // The RFCs predate SHA-3. `TestSha3` has recorded answers.
+                // The RFCs predate SHA-3. `TestSha3Natives` has recorded answers.
                 KnownAnswers = []
             }
 

@@ -2000,7 +2000,7 @@ module NativeCryptoNative =
         // iv, int32_t enc)`: `EVP_CipherInit_ex(ctx, NULL, NULL, key, iv, enc)`, which leaves whichever
         // of the key and the IV is null as it was, and for an `enc` of -1 the direction.
         //
-        // CoreLib declares `enc` as its enum `Interop.Crypto.CipherDirection`.
+        // CoreLib declares `enc` as its enum `Interop.Crypto.EvpCipherDirection`.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePointer _
