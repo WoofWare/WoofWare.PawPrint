@@ -29,6 +29,7 @@
     <Compile Include="FloatToInteger.fs" />
     <Compile Include="Corelib.fs" />
     <Compile Include="TaggedPointerBits.fs" />
+    <Compile Include="RandomSource.fs" />
     <Compile Include="EcCurve.fs" />
     <Compile Include="MerkleDamgard.fs" />
     <Compile Include="Md5.fs" />
