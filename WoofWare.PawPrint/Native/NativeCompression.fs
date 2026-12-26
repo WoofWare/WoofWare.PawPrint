@@ -30,6 +30,14 @@ module NativeCompression =
     [<Literal>]
     let private Library = "libSystem.IO.Compression.Native"
 
+    /// Stops a call that .NET 10's library does not export.
+    let internal requireNet11Export (ctx : NativeCallContext) (operation : string) : unit =
+        match EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib with
+        | EmulatedRuntime.Net11 -> ()
+        | EmulatedRuntime.Net10 ->
+            failwith
+                $"%s{operation}: .NET 10's %s{Library} exports no such function, so a real process's P/Invoke of it throws EntryPointNotFoundException; PawPrint does not raise that"
+
     let private crc32 (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -645,6 +653,31 @@ module NativeCompression =
             )
             ctx
 
+    let private deflateReset (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CompressionNative_DeflateReset(PAL_ZStream* stream)`
+        | [ ConcretePointer declared ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            let operation = "CompressionNative_DeflateReset"
+            requireNet11Export ctx operation
+            let stream, state = streamArgument ctx operation declared instruction.Arguments.[0]
+
+            match streamOf ctx stream state with
+            | _, ZLibStream.Uninitialised -> state |> storeOutcome ctx stream None [] |> answer StreamErrorCode ctx
+            | _, ZLibStream.Inflating _ -> refuseOtherKind operation "decompresses"
+            | block, ZLibStream.Deflating deflater ->
+                state
+                |> withRegistry (
+                    ZLibStreamRegistry.set block (ZLibStream.Deflating (Deflate.reset deflater)) state.ZLibStreams
+                )
+                |> storeOutcome ctx stream None []
+                |> answer 0 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (ZStream*)"
+
     let private deflate (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -1158,6 +1191,7 @@ module NativeCompression =
             NativeIdentity.PInvoke (Library, "CompressionNative_DeflateInit2_"), deflateInit
             NativeIdentity.PInvoke (Library, "CompressionNative_Deflate"), deflate
             NativeIdentity.PInvoke (Library, "CompressionNative_DeflateEnd"), deflateEnd
+            NativeIdentity.PInvoke (Library, "CompressionNative_DeflateReset"), deflateReset
             NativeIdentity.PInvoke (Library, "CompressionNative_InflateInit2_"), inflateInit
             NativeIdentity.PInvoke (Library, "CompressionNative_Inflate"), inflate
             NativeIdentity.PInvoke (Library, "CompressionNative_InflateReset2_"), inflateReset

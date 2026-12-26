@@ -155,6 +155,7 @@ module TestPureCases =
             "DecompressZstandard.cs", GuestEnding.ExitCode 100
             "ZstandardDictionaryNatives.cs", GuestEnding.ExitCode 100
             "DecompressZstandardDictionary.cs", GuestEnding.ExitCode 100
+            "ResetCompressor.cs", GuestEnding.ExitCode 100
             "MarshalStructureToPtrEnum.cs", GuestEnding.ExitCode 10
             "ReflectionInvokeAsyncCallMethod.cs", GuestEnding.ExitCode 10
         ]

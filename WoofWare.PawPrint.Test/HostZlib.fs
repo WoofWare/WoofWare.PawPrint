@@ -1,9 +1,12 @@
 namespace WoofWare.PawPrint.Test
 
+open System
+open System.IO
 open System.Runtime.InteropServices
 open FsUnitTyped
+open WoofWare.PawPrint
 
-/// The zlib entry points of the framework this test process runs on.
+/// The zlib entry points of the framework this test process runs on, and of .NET 11's.
 [<RequireQualifiedAccess>]
 module internal HostZlib =
     /// `PAL_ZStream`.
@@ -36,6 +39,60 @@ module internal HostZlib =
 
     [<DllImport("libSystem.IO.Compression.Native", EntryPoint = "CompressionNative_InflateEnd")>]
     extern int inflateEnd(ZStream& stream)
+
+    type DeflateInit = delegate of byref<ZStream> * int * int * int * int * int -> int
+    type DeflateFlushing = delegate of byref<ZStream> * int -> int
+    type DeflateWhole = delegate of byref<ZStream> -> int
+
+    /// The compressor of one framework.
+    type Compressor =
+        {
+            Init : DeflateInit
+            Deflate : DeflateFlushing
+            /// Fails on a framework that does not export it.
+            Reset : DeflateWhole
+            End : DeflateWhole
+        }
+
+    /// The compressor of the framework this test process runs on, which is .NET 10's and so cannot be reset.
+    let compressor : Compressor =
+        {
+            Init =
+                DeflateInit (fun stream level method windowBits memLevel strategy ->
+                    deflateInit2 (&stream, level, method, windowBits, memLevel, strategy)
+                )
+            Deflate = DeflateFlushing (fun stream flush -> deflate (&stream, flush))
+            Reset = DeflateWhole (fun _ -> failwith "this framework's zlib has no CompressionNative_DeflateReset")
+            End = DeflateWhole (fun stream -> deflateEnd &stream)
+        }
+
+    /// The compressor of .NET 11.
+    let net11Compressor : Lazy<Compressor> =
+        lazy
+            let directory =
+                FrameworkUnderTest.requireSharedFrameworkDirectoryOf EmulatedRuntime.Net11
+
+            let extension = if OperatingSystem.IsMacOS () then "dylib" else "so"
+
+            let library =
+                NativeLibrary.Load (Path.Combine (directory, $"libSystem.IO.Compression.Native.%s{extension}"))
+
+            let export (name : string) : nativeint = NativeLibrary.GetExport (library, name)
+
+            {
+                Init =
+                    export "CompressionNative_DeflateInit2_"
+                    |> Marshal.GetDelegateForFunctionPointer<DeflateInit>
+                Deflate =
+                    export "CompressionNative_Deflate"
+                    |> Marshal.GetDelegateForFunctionPointer<DeflateFlushing>
+                Reset =
+                    export "CompressionNative_DeflateReset"
+                    |> Marshal.GetDelegateForFunctionPointer<DeflateWhole>
+                End =
+                    export "CompressionNative_DeflateEnd"
+                    |> Marshal.GetDelegateForFunctionPointer<DeflateWhole>
+            }
 
     /// `data` compressed whole.
     let compress (level : int) (windowBits : int) (memLevel : int) (strategy : int) (data : byte[]) : byte[] =

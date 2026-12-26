@@ -1371,7 +1371,7 @@ type private DeflateRun
 /// writes and what it answers are zlib-ng's for every division of the stream into calls.
 [<RequireQualifiedAccess>]
 module Deflate =
-    /// `deflateInit2`, and equally `deflateReset`, which keeps nothing of the stream but its parameters.
+    /// `deflateInit2`.
     let start (build : DeflateBuild) (parameters : DeflateParameters) : DeflateState =
         {
             Parameters = parameters
@@ -1406,6 +1406,16 @@ module Deflate =
                 | DeflateFormatWritten.Zlib -> Adler32.Initial
             TotalIn = 0u
             Message = None
+        }
+
+    /// `deflateReset`: `state`, to make another stream with the same parameters. That stream need not be the one that a state
+    /// from `start` would make, though both hold the same data.
+    let reset (state : DeflateState) : DeflateState =
+        { start state.Build state.Parameters with
+            Window = state.Window
+            // zlib-ng 2.2.5 clears its note of an unfinished block only in `deflateInit2` (*read*). So at level 1 a stream
+            // made after one that was left in the middle of a block goes on with that block, and lacks its header.
+            OpenBlock = state.OpenBlock
         }
 
     /// zlib's description of the last error that a call answered with, if one has.

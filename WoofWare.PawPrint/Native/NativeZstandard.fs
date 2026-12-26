@@ -23,14 +23,6 @@ module NativeZstandard =
     [<Literal>]
     let private BufferBytes = 24
 
-    /// Stops a call that .NET 10's library does not export.
-    let private requireNet11Export (ctx : NativeCallContext) (operation : string) : unit =
-        match EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib with
-        | EmulatedRuntime.Net11 -> ()
-        | EmulatedRuntime.Net10 ->
-            failwith
-                $"%s{operation}: .NET 10's %s{Library} exports no such function, so a real process's P/Invoke of it throws EntryPointNotFoundException; PawPrint does not raise that"
-
     let private sizeValue (value : uint64) : EvalStackValue =
         EvalStackValue.NativeInt (NativeIntSource.Verbatim (int64<uint64> value))
 
@@ -962,7 +954,7 @@ module NativeZstandard =
         ]
         |> List.map (fun (name, handler) ->
             let handler (ctx : NativeCallContext) : NativeHandlerResult =
-                requireNet11Export ctx name
+                NativeCompression.requireNet11Export ctx name
                 handler ctx
 
             NativeIdentity.PInvoke (Library, name), handler

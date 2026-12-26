@@ -53,6 +53,9 @@ public static unsafe class Program
     [DllImport(Lib, EntryPoint = "CompressionNative_DeflateEnd")]
     private static extern int DeflateEnd(Stream* stream);
 
+    [DllImport(Lib, EntryPoint = "CompressionNative_DeflateReset")]
+    private static extern int DeflateReset(Stream* stream);
+
     // `s`, as a stream that stores without a header, so that its output is five bytes and then its input.
     private static void Store(Stream* s)
     {
@@ -179,6 +182,32 @@ public static unsafe class Program
             Assert.Throws<GuestFailureException> (fun () -> run body |> ignore<RunEnd>)
 
         exc.Message |> shouldContainText expected
+
+    /// *Measured* on .NET 11: the shim clears the message, and moves nothing else in the stream. .NET 10 exports no such
+    /// function.
+    [<TestCase("Store(s); s->AvailIn = 0; if (Deflate(s, 2) != 0 || Deflate(s, 2) != -5 || s->Msg == 0) return 2; byte* p = s->NextOut; if (DeflateReset(s) != 0 || s->Msg != 0 || s->NextOut != p || s->AvailOut != 59) return 3; s->AvailIn = 17; return Deflate(s, 4) == 1 && s->AvailOut == 37 && DeflateEnd(s) == 0 ? 0 : 4;")>]
+    [<TestCase("return DeflateInit(s, 99, 8, 15, 8, 0) == -2 && DeflateReset(s) == -2 && s->Msg == 0 && DeflateEnd(s) == -2 ? 0 : 2;")>]
+    let ``a reset answers as zlib does, where it is exported`` (body : string) : unit =
+        match FrameworkUnderTest.runtime () with
+        | EmulatedRuntime.Net10 ->
+            let exc =
+                Assert.Throws<GuestFailureException> (fun () -> run body |> ignore<RunEnd>)
+
+            exc.Message |> shouldContainText "CompressionNative_DeflateReset"
+            exc.Message |> shouldContainText "exports no such function"
+        | EmulatedRuntime.Net11 ->
+            match run body |> ExpectRun.ended with
+            | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode |> shouldEqual 0
+            | other -> failwith $"expected a normal exit, got %O{other}"
+
+    [<Test>]
+    let ``a reset of a stream that decompresses is refused`` () : unit =
+        let exc =
+            Assert.Throws<GuestFailureException> (fun () -> run "return DeflateReset(s);" |> ignore<RunEnd>)
+
+        match FrameworkUnderTest.runtime () with
+        | EmulatedRuntime.Net10 -> exc.Message |> shouldContainText "exports no such function"
+        | EmulatedRuntime.Net11 -> exc.Message |> shouldContainText "refusing a stream that decompresses"
 
     /// `AvailOut` may promise more room than there is, if the stream does not need it.
     [<Test>]
