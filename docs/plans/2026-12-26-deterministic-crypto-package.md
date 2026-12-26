@@ -134,9 +134,9 @@ tests of `NativeCryptoNative.fs`.
 1. **Names and files.** The first two rows of the table, and the source and test files divided. Nothing but names and
    places changes.
 2. **Elliptic-curve keys that cannot be wrong.**
-3. **RSA without OpenSSL's habits.** `TestRsaSignature` and `TestRsaEncryption` assert some of them: shortened PSS
-   signatures, the limits on public keys, and which error comes first. Those assertions stay here, against the shim's
-   checks, and the algorithms get tests of what RFC 8017 says.
+3. **RSA without OpenSSL's habits.** `TestRsaKey`, `TestRsaSignature` and `TestRsaEncryption` assert some of them: the
+   PKCS#8 of a public key, shortened PSS signatures, the limits on public keys, and which error comes first. Those
+   assertions stay here, against the shim's checks, and the algorithms get tests of what RFC 8017 says.
 4. **Bytes in one type.** Whatever public function still takes or gives a `byte[]` does so in `ImmutableArray<byte>`.
    The functions on a single block of AES or triple DES, which nothing outside the algorithms calls, become internal
    instead.
@@ -144,6 +144,7 @@ tests of `NativeCryptoNative.fs`.
    and PKCS#1 ciphertexts that some seeds give, and the next random bytes after each. None of them may change. No seed
    that can be found makes P-256 or P-384 reject a number, and an ECDSA nonce is a hash of the bytes drawn, so the
    loops are tested over an attempt that fails and then succeeds: the second must get the state that the first left.
+   Whatever would loop for ever, such as an RSA key of a size that has none, is refused before anything is drawn.
 6. **The new repository.** The files as they then are, under a new namespace. Stage 7's pull request shows by script
    that nothing else changed. The build, CI, analysers, API baseline and packaging are
    `WoofWare.CorrectlyRoundedMath`'s. In addition:
