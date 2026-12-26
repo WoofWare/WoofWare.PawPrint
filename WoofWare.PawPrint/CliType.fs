@@ -161,6 +161,59 @@ module BoolCharMarshal =
             MarshalSizeError.NotMarshalable $"[MarshalAs(%O{other})] is not a native type a System.Char field accepts"
             |> Result.Error
 
+/// The encoding of the null-terminated native string that a `System.String` field of a struct
+/// becomes a pointer to: the marshal types CoreCLR's `MarshalInfo::MarshalInfo` (mlinfo.cpp:1313)
+/// gives such a field, on a build without `FEATURE_COMINTEROP`. The `BSTR` family, whose strings
+/// are also pointers but carry a length, is not among these.
+[<RequireQualifiedAccess>]
+type StringPointerMarshal =
+    /// `MARSHAL_TYPE_LPSTR`: the ANSI code page, which off Windows is UTF-8.
+    | Ansi
+    /// `MARSHAL_TYPE_LPWSTR`.
+    | Utf16
+    /// `MARSHAL_TYPE_LPUTF8STR`.
+    | Utf8
+
+[<RequireQualifiedAccess>]
+module StringPointerMarshal =
+    /// A `string` field: its declaring type's `CharSet` decides, unless `[MarshalAs]` names an
+    /// encoding. `None` if the descriptor selects anything but a pointer to a null-terminated
+    /// string.
+    let tryOfStringField
+        (charSet : CharSet)
+        (descriptor : FieldMarshalDescriptor option)
+        : Result<StringPointerMarshal, MarshalSizeError> option
+        =
+        match descriptor with
+        | None ->
+            NativeCharSet.ofCharSet charSet
+            |> Result.map (fun native ->
+                match native with
+                | NativeCharSet.Ansi -> StringPointerMarshal.Ansi
+                | NativeCharSet.Unicode -> StringPointerMarshal.Utf16
+            )
+            |> Some
+        | Some (FieldMarshalDescriptor.Other unmanagedType) ->
+            match unmanagedType with
+            | UnmanagedType.LPStr -> Some (Result.Ok StringPointerMarshal.Ansi)
+            // `LPTStr` is UTF-16 on every platform, though `CharSet.Auto` is not.
+            | UnmanagedType.LPWStr
+            | UnmanagedType.LPTStr -> Some (Result.Ok StringPointerMarshal.Utf16)
+            | UnmanagedType.LPUTF8Str -> Some (Result.Ok StringPointerMarshal.Utf8)
+            | _ -> None
+        | Some FieldMarshalDescriptor.Empty
+        | Some (FieldMarshalDescriptor.ByValTStr _)
+        | Some (FieldMarshalDescriptor.ByValArray _)
+        | Some (FieldMarshalDescriptor.Malformed _) -> None
+
+/// How a field's declaration mentions a type parameter of its declaring type.
+[<RequireQualifiedAccess>]
+type internal TypeParameterFieldShape =
+    /// `T`
+    | Parameter
+    /// `T[]`, or an array of `T` of any other rank.
+    | ArrayOfParameter
+
 type CliByteAddressabilityRejection =
     | ObjectReference
     | RuntimePointer
@@ -3949,6 +4002,24 @@ and CliValueType =
         =
         CliValueType.IsNominallyCorelibType concreteTypes assemblies corelib corelib.String handle
 
+    /// The encoding of the native string that a field of type `fieldType` becomes a pointer to,
+    /// under its `[MarshalAs]` `descriptor` and its declaring type's `charSet`. `None` if its native
+    /// form is not a pointer to a null-terminated string: the field is not a `System.String`, or
+    /// its descriptor selects something else.
+    static member TryStringPointerFieldMarshal
+        (concreteTypes : AllConcreteTypes)
+        (assemblies : LoadedAssemblies)
+        (corelib : BaseClassTypes<DumpedAssembly>)
+        (charSet : CharSet)
+        (descriptor : FieldMarshalDescriptor option)
+        (fieldType : ConcreteTypeHandle)
+        : Result<StringPointerMarshal, MarshalSizeError> option
+        =
+        if CliValueType.IsStringFieldType concreteTypes assemblies corelib fieldType then
+            StringPointerMarshal.tryOfStringField charSet descriptor
+        else
+            None
+
     /// True iff `vt`'s declared type is `System.DateTime`. CoreCLR's `MarshalInfo` short-circuits
     /// a DateTime-typed field to `MARSHAL_TYPE_DATE` (8 bytes) at `mlinfo.cpp:1747`, BEFORE the
     /// AutoLayout rejection in the same classifier — so a sequential struct can embed DateTime
@@ -4295,6 +4366,25 @@ and CliValueType =
         | _, CliType.ObjectRef _
         | _, CliType.RuntimePointer _ -> None
 
+    /// Whether `native` is a number, `HRESULT` (`UnmanagedType.Error`) included. No field of a reference
+    /// type has such a native form: CoreCLR finds it illegal.
+    static member private IsNativeNumber (native : UnmanagedType) : bool =
+        match native with
+        | UnmanagedType.I1
+        | UnmanagedType.U1
+        | UnmanagedType.I2
+        | UnmanagedType.U2
+        | UnmanagedType.I4
+        | UnmanagedType.U4
+        | UnmanagedType.I8
+        | UnmanagedType.U8
+        | UnmanagedType.R4
+        | UnmanagedType.R8
+        | UnmanagedType.SysInt
+        | UnmanagedType.SysUInt
+        | UnmanagedType.Error -> true
+        | _ -> false
+
     /// What a single field contributes to its containing type's native image, consulting its
     /// `[MarshalAs(...)]` descriptor and the containing type's `CharSet`. An enum-typed field is
     /// classified as its underlying primitive, and a `bool` or `char` field by
@@ -4363,6 +4453,20 @@ and CliValueType =
             | Some marshal ->
                 marshal
                 |> Result.map (fun marshal -> MarshalFieldNative.Leaf marshal.NativeSize)
+            | None ->
+
+            match
+                CliValueType.TryStringPointerFieldMarshal concreteTypes assemblies corelib charSet descriptor fieldType
+            with
+            | Some marshal ->
+                marshal
+                |> Result.map (fun (_ : StringPointerMarshal) ->
+                    MarshalFieldNative.Leaf
+                        {
+                            Size = NATIVE_INT_SIZE
+                            Alignment = NATIVE_INT_SIZE
+                        }
+                )
             | None ->
 
             match descriptor with
@@ -4461,24 +4565,11 @@ and CliValueType =
                     // Which native types a reference field admits depends on what it references
                     // (a string, a delegate, a class with layout, ...), which PawPrint does not
                     // model. But no reference type admits a native *number*.
-                    match unmanagedType with
-                    | UnmanagedType.I1
-                    | UnmanagedType.U1
-                    | UnmanagedType.I2
-                    | UnmanagedType.U2
-                    | UnmanagedType.I4
-                    | UnmanagedType.U4
-                    | UnmanagedType.I8
-                    | UnmanagedType.U8
-                    | UnmanagedType.R4
-                    | UnmanagedType.R8
-                    | UnmanagedType.SysInt
-                    | UnmanagedType.SysUInt
-                    | UnmanagedType.Error ->
+                    if CliValueType.IsNativeNumber unmanagedType then
                         MarshalSizeError.NotMarshalable
                             $"[MarshalAs(%O{unmanagedType})] is a native number, which no reference-type field accepts"
                         |> Result.Error
-                    | _ ->
+                    else
                         MarshalSizeError.NotImplemented
                             $"[MarshalAs(%O{unmanagedType})] on a reference-type field, whose admissible native types PawPrint does not model"
                         |> Result.Error
@@ -4563,6 +4654,47 @@ and CliValueType =
     static member private OwnFields (storage : CliFieldBackedStorage) : CliField list =
         storage.Fields |> List.map CliConcreteField.ToCliField
 
+    /// How `field` is declared, if that is as a type parameter of its declaring type, or an array of
+    /// one, that this instantiation makes a reference type; otherwise `None`.
+    static member private TryReferenceTypeParameterField
+        (concreteTypes : AllConcreteTypes)
+        (assemblies : LoadedAssemblies)
+        (corelib : BaseClassTypes<DumpedAssembly>)
+        (field : CliField)
+        : TypeParameterFieldShape option
+        =
+        let isReference (argument : ConcreteTypeHandle) : bool =
+            match argument with
+            | ConcreteTypeHandle.OneDimArrayZero _
+            | ConcreteTypeHandle.Array _ -> true
+            | _ -> AllConcreteTypes.tryIsValueType corelib assemblies concreteTypes argument = Some false
+
+        match FieldId.tryDeclaringType field.Id, FieldId.tryFieldDefinition field.Id with
+        | Some declaringType, Some definition ->
+            match AllConcreteTypes.tryTypeInfo assemblies concreteTypes declaringType with
+            | Some (concrete, typeInfo) when not concrete.Generics.IsEmpty ->
+                let declared =
+                    typeInfo.Fields
+                    |> List.find (fun declared -> ComparableFieldDefinitionHandle.Make declared.Handle = definition)
+
+                let isParameter (signature : TypeDefn) : bool =
+                    match TypeDefn.stripCustomModifiers signature with
+                    | TypeDefn.GenericTypeParameter _ -> true
+                    | _ -> false
+
+                match TypeDefn.stripCustomModifiers declared.Signature, field.Type with
+                | TypeDefn.GenericTypeParameter _, argument when isReference argument ->
+                    Some TypeParameterFieldShape.Parameter
+                | TypeDefn.OneDimensionalArrayLowerBoundZero element, ConcreteTypeHandle.OneDimArrayZero argument
+                | TypeDefn.Array (element, _), ConcreteTypeHandle.Array (argument, _) when
+                    isParameter element && isReference argument
+                    ->
+                    Some TypeParameterFieldShape.ArrayOfParameter
+                | _ -> None
+            | Some _
+            | None -> None
+        | _ -> None
+
     /// What each of `fields` contributes to its declaring type's native image, in declaration
     /// order, or the reason PawPrint does not implement a field's native form. `charSet` is the
     /// declaring type's.
@@ -4576,6 +4708,36 @@ and CliValueType =
         =
         fields
         |> List.map (fun field ->
+            // CoreCLR keeps the native layout on the `EEClass`, which these instantiations share, and
+            // computes it from the first of them it is asked for: a struct holding a `G<string>` changes
+            // size if one holding a `G<object>` was laid out before it, and the other way round. So
+            // this field's native form is not known, even where it would be illegal by itself, unless
+            // its descriptor is illegal for every reference type.
+            let isIllegalForAnyReference (shape : TypeParameterFieldShape) : bool =
+                match field.MarshallingDescriptor with
+                | Some (FieldMarshalDescriptor.Other native) -> CliValueType.IsNativeNumber native
+                // Legal only on a `string`, which the parameter can be and an array of it cannot.
+                | Some (FieldMarshalDescriptor.ByValTStr _) ->
+                    match shape with
+                    | TypeParameterFieldShape.Parameter -> false
+                    | TypeParameterFieldShape.ArrayOfParameter -> true
+                // `MarshalInfo` refuses it before it reads the field's type (mlinfo.cpp:854).
+                | Some (FieldMarshalDescriptor.Malformed _) -> true
+                | Some (FieldMarshalDescriptor.ByValArray _)
+                | Some FieldMarshalDescriptor.Empty
+                | None -> false
+
+            let hasOrderDependentLayout =
+                match CliValueType.TryReferenceTypeParameterField concreteTypes assemblies corelib field with
+                | Some shape -> not (isIllegalForAnyReference shape)
+                | None -> false
+
+            if hasOrderDependentLayout then
+                field,
+                Result.Error
+                    "it is declared as a type parameter, or an array of one, which is a reference type here; CoreCLR computes one native layout for every reference type the parameter can be, from whichever it meets first, and PawPrint does not model that"
+            else
+
             field,
             CliValueType.TryFieldNative
                 concreteTypes
@@ -4610,6 +4772,52 @@ and CliValueType =
             }
         else
             layout
+
+    /// Why CoreCLR refuses to load a type that places `fields` at their declared offsets, if it does
+    /// so for the object references among them: each must be aligned, and may share its bytes only
+    /// with another reference (`ValidateExplicitLayout`, methodtablebuilder.cpp).
+    ///
+    /// A value type holding references is taken to hold them throughout, so one that overlaps
+    /// another field only where it holds none is reported too, although CoreCLR loads it.
+    static member private TryFindUnloadableReference (fields : CliField list) : string option =
+        // A field with no offset is `ExplicitFieldOffsets.place`'s to refuse.
+        let placed =
+            fields
+            |> List.choose (fun field -> field.Offset |> Option.map (fun offset -> field, int64 offset))
+            |> List.indexed
+
+        let isReference (field : CliField) : bool =
+            match field.Contents with
+            | CliType.ObjectRef _ -> true
+            | _ -> false
+
+        let finish (field : CliField) (start : int64) : int64 =
+            start + int64 (CliType.SizeOf field.Contents).Size
+
+        placed
+        |> List.filter (fun (_, (field, _)) -> CliType.ContainsObjectReferences field.Contents)
+        |> List.tryPick (fun (i, (field, start)) ->
+            if start % int64 NATIVE_INT_SIZE <> 0L then
+                Some
+                    $"field %s{field.Name} holds an object reference at the misaligned offset %d{start}; CoreCLR raises a TypeLoadException for such a type, and PawPrint does not"
+            else
+
+            placed
+            |> List.tryPick (fun (j, (other, otherStart)) ->
+                let coincide = isReference field && isReference other && start = otherStart
+
+                if
+                    i <> j
+                    && not coincide
+                    && start < finish other otherStart
+                    && otherStart < finish field start
+                then
+                    Some
+                        $"field %s{field.Name} holds an object reference and overlaps field %s{other.Name}; CoreCLR raises a TypeLoadException for a type in which the two share bytes and are not both references, and PawPrint does not"
+                else
+                    None
+            )
+        )
 
     /// Lay out one type's own fields, as `ClassifyOwnFields` classified them, into its native
     /// image, after whatever `parent` contributes; `NotImplemented` for the first field PawPrint
@@ -4737,6 +4945,10 @@ and CliValueType =
             |> finish
             |> Result.Ok
         else
+
+        match CliValueType.TryFindUnloadableReference (sized |> List.map fst) with
+        | Some reason -> MarshalSizeError.NotImplemented reason |> Result.Error
+        | None ->
 
         // A declared offset counts from the end of the parent, after CoreCLR's checks of the rows
         // (`ReadOffsetsForExplicitLayout`), here with the fields' native sizes.
