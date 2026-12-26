@@ -193,6 +193,18 @@ unsafe class Program
             if (b) return 2;
             return 0;
 """
+            // A store of the operation's own width through the same pointer writes the four bytes
+            // and leaves each field a byte, so the operation after it is still at a `byte` cell.
+            "ExchangeInt32AtBytesAnInt32WasStoredThrough",
+            """
+            Bytes s = Counting();
+            int* p = (int*)&s.B0;
+            Unsafe.Write<int>(p, 0x12345678);
+            if (s.B0 != 0x78 || s.B1 != 0x56 || s.B2 != 0x34 || s.B3 != 0x12 || s.B4 != 0x85) return 3;
+            if (Interlocked.Exchange(ref *p, 0x11223344) != 0x12345678) return 1;
+            if (s.B0 != 0x44 || s.B1 != 0x33 || s.B2 != 0x22 || s.B3 != 0x11 || s.B4 != 0x85) return 2;
+            return 0;
+"""
             // A null reference is eight zero bytes, so these read one from a zero `long` and leave
             // it zero.
             "ExchangeReferenceAtInt64",
@@ -252,6 +264,7 @@ unsafe class Program
     [<TestCase "ExchangeInt32AtAByteFieldInStackalloc">]
     [<TestCase "CompareExchangeInt64AtAnInt32FieldInNativeMemory">]
     [<TestCase "ExchangeBooleanAtALocalAByteWasStoredIn">]
+    [<TestCase "ExchangeInt32AtBytesAnInt32WasStoredThrough">]
     [<TestCase "ExchangeReferenceAtInt64">]
     [<TestCase "CompareExchangeReferenceAtInt64">]
     let ``an operation at a cell of another type is its own width on real .NET, and is refused``
