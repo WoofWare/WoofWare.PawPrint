@@ -1,6 +1,6 @@
 # WoofWare.DeterministicCrypto: the cryptographic algorithms as a package of their own
 
-Status: proposed. The decisions marked *open* are Patrick's.
+Status: agreed, and no stage is done. Patrick made the first two decisions below on 2026-12-26.
 
 `docs/plans/2026-12-22-crypto-primitives.md` and `docs/plans/2026-12-23-public-key-crypto.md` put the algorithms in
 this repository, and noted that moving them out later would be mechanical. This is the plan for moving them out, as
@@ -43,9 +43,11 @@ replay.
 
 ## Decisions
 
-### What moves (*open*)
+### What moves
 
-1. **The algorithms alone (recommended).** The package knows the standards, and nothing of OpenSSL or .NET. OpenSSL's
+Patrick chose the first of these.
+
+1. **The algorithms alone (chosen).** The package knows the standards, and nothing of OpenSSL or .NET. OpenSSL's
    contexts, handles, error codes, versions and quirks stay here, in about 5,800 lines round
    `Native/NativeCryptoNative.fs`. This is the rule `WoofWare.PosixKernel` has: it speaks POSIX, and PawPrint
    converts.
@@ -55,12 +57,14 @@ replay.
 3. **The hashes and ciphers only**, leaving RSA and elliptic curves. The public-key code is as separable as the rest,
    and splitting it from the hashes that it uses would gain nothing.
 
-### Whether to clean up before the move or after it (*open*)
+### Whether to clean up before the move or after it
+
+Patrick chose the first of these.
 
 Some of what would move describes OpenSSL and not the algorithm, or trusts its caller in a way that suits one careful
 caller and not a public API. The section after this lists it.
 
-1. **Before, in this repository (recommended).** Each change is one pull request that the guest tests check along with
+1. **Before, in this repository (chosen).** Each change is one pull request that the guest tests check along with
    its only consumer, and the move is then a move, with nothing in it to review. It delays the package by four pull
    requests.
 2. **After, in the package.** There is a package sooner, but its first version has an API that is about to change, and
