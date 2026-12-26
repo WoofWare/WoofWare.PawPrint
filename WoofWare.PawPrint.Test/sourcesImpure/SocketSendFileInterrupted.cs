@@ -46,8 +46,9 @@ unsafe class Program
     static int Handled;
     static bool Returned;
 
-    // Whether the call had returned before the peer read anything.
-    static bool ReturnedUnread;
+    // Whether the call had returned before the signal was sent, and so before the
+    // peer read anything.
+    static bool ReturnedEarly;
     static long Received;
     static int Failed;
 
@@ -72,11 +73,11 @@ unsafe class Program
             Thread.Sleep(100);
         }
 
+        ReturnedEarly = Volatile.Read(ref Returned);
         if (Kill(Environment.ProcessId, SIGTERM) != 0) Failed = 1;
         for (int i = 0; i < 100 && Volatile.Read(ref Handled) == 0; i++) Thread.Sleep(20);
         if (Volatile.Read(ref Handled) != 1) Failed = 2;
 
-        ReturnedUnread = Volatile.Read(ref Returned);
         int total = 0;
         while (total < Bytes.Length)
         {
@@ -138,7 +139,7 @@ unsafe class Program
         else client.Dispose();
         reader.Join();
 
-        if (sent == Large && ReturnedUnread) return Incomparable;
+        if (ReturnedEarly) return sent == Large ? Incomparable : 8;
         if (Failed != 0) return Failed;
         if (answer != 0) return 3;
         if (error != 0) return 4;
