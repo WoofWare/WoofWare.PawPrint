@@ -94,7 +94,7 @@ module OpenSslRsa =
             [
                 Der.integer BigInteger.Zero
                 // The `AlgorithmIdentifier` for `rsaEncryption`.
-                System.Convert.FromHexString "300D06092A864886F70D0101010500"
+                ImmutableArray.CreateRange (System.Convert.FromHexString "300D06092A864886F70D0101010500")
                 Der.value
                     Der.OctetStringTag
                     (Der.sequence
@@ -104,7 +104,6 @@ module OpenSslRsa =
                             Der.integer key.PublicExponent
                         ])
             ]
-        |> ImmutableArray.CreateRange
 
     /// Why OpenSSL does not sign a hash of `hashLength` bytes by `algorithm`, or the first reason in the order that
     /// `version` looks for them.

@@ -154,7 +154,7 @@ module TestRsaSignature =
 
     /// 2048 bits, so that there is room for PSS with SHA-512.
     [<Test>]
-    let ``the host and PawPrint accept each other's signatures`` () : unit =
+    let ``the host accepts our signatures, and we the host's`` () : unit =
         use rsa = RSA.Create 2048
 
         let key =

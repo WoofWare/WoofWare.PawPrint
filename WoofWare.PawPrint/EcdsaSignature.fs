@@ -18,7 +18,6 @@ module EcdsaSignature =
     /// `signature` as RFC 3279 has it: a DER SEQUENCE of its two INTEGERs.
     let toDer (signature : EcdsaSignature) : ImmutableArray<byte> =
         Der.sequence [ Der.integer signature.R ; Der.integer signature.S ]
-        |> ImmutableArray.CreateRange
 
     /// The signature that `bytes` encodes, whose numbers need not be in range. `None` for anything but DER.
     let ofDer (bytes : ImmutableArray<byte>) : EcdsaSignature option =

@@ -216,7 +216,7 @@ module TestRsaKeyGeneration =
 
         outcomes |> List.distinct |> List.length |> shouldEqual 2
 
-    /// The host checks a key it is given more thoroughly than the shim does.
+    /// The host checks more of a key than `RsaPrivateKey.check` does.
     [<Test>]
     let ``the host uses a key that was made here`` () : unit =
         for method, bits in

@@ -2,7 +2,7 @@ namespace WoofWare.PawPrint
 
 open System.Collections.Immutable
 
-/// HKDF (RFC 5869), over HMAC with a modelled digest.
+/// HKDF (RFC 5869), over HMAC.
 [<RequireQualifiedAccess>]
 module Hkdf =
     /// The pseudorandom key for `key`, as long as the digest. An empty `salt` is the same as an absent

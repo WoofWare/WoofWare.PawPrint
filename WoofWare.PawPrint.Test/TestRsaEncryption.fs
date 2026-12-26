@@ -109,7 +109,7 @@ module TestRsaEncryption =
         Gen.arrayOfLength length (Gen.choose (least, 255) |> Gen.map byte<int>)
 
     [<Test>]
-    let ``the host and PawPrint decrypt each other's messages`` () : unit =
+    let ``the host decrypts our messages, and we the host's`` () : unit =
         use rsa = RSA.Create 2048
 
         let key =

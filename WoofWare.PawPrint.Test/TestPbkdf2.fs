@@ -10,7 +10,7 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// PBKDF2 over every modelled digest, against the host.
+/// PBKDF2 over every digest, against the host.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestPbkdf2 =
@@ -61,7 +61,7 @@ module TestPbkdf2 =
         | DigestAlgorithm.Sha3_384 -> viaBcl HashAlgorithmName.SHA3_384
         | DigestAlgorithm.Sha3_512 -> viaBcl HashAlgorithmName.SHA3_512
 
-    /// Every case of the union, so that a digest cannot be modelled without its PBKDF2 being tested.
+    /// Every case of the union, so that a digest cannot be added without its PBKDF2 being tested.
     let private algorithms : DigestAlgorithm list =
         FSharpType.GetUnionCases typeof<DigestAlgorithm>
         |> Seq.map (fun case -> FSharpValue.MakeUnion (case, [||]) |> unbox<DigestAlgorithm>)

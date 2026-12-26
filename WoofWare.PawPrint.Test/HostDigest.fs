@@ -4,7 +4,7 @@ open System.Security.Cryptography
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// Which of the digests PawPrint models the test host has too. SHA-3 is missing from .NET on some hosts,
+/// Which of the digests the test host has too. SHA-3 is missing from .NET on some hosts,
 /// macOS among them.
 [<RequireQualifiedAccess>]
 module HostDigest =

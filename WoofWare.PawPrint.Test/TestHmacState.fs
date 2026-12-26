@@ -10,7 +10,7 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// HMAC over every modelled digest, against the host's implementation of the same function.
+/// HMAC over every digest, against the host's implementation of the same function.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestHmacState =
@@ -121,25 +121,25 @@ module TestHmacState =
             {
                 Host = fun key message -> HMACSHA3_256.HashData (key, message)
                 BlockSize = 136
-                // The RFCs predate SHA-3. `TestSha3Natives` has recorded answers.
+                // The RFCs predate SHA-3.
                 KnownAnswers = []
             }
         | DigestAlgorithm.Sha3_384 ->
             {
                 Host = fun key message -> HMACSHA3_384.HashData (key, message)
                 BlockSize = 104
-                // The RFCs predate SHA-3. `TestSha3Natives` has recorded answers.
+                // The RFCs predate SHA-3.
                 KnownAnswers = []
             }
         | DigestAlgorithm.Sha3_512 ->
             {
                 Host = fun key message -> HMACSHA3_512.HashData (key, message)
                 BlockSize = 72
-                // The RFCs predate SHA-3. `TestSha3Natives` has recorded answers.
+                // The RFCs predate SHA-3.
                 KnownAnswers = []
             }
 
-    /// Every case of the union, so that a digest cannot be modelled without its HMAC being tested.
+    /// Every case of the union, so that a digest cannot be added without its HMAC being tested.
     let private algorithms : DigestAlgorithm list =
         FSharpType.GetUnionCases typeof<DigestAlgorithm>
         |> Seq.map (fun case -> FSharpValue.MakeUnion (case, [||]) |> unbox<DigestAlgorithm>)

@@ -26,7 +26,7 @@ module AesKeySize =
         | AesKeySize.Aes256 -> 32
 
 /// An AES key, expanded into the round keys the cipher uses.
-type AesKey =
+type internal AesKey =
     private
         {
             /// `4 * (rounds + 1)` words of four bytes.
@@ -35,7 +35,7 @@ type AesKey =
 
 /// AES on one 16-byte block (FIPS 197).
 [<RequireQualifiedAccess>]
-module AesBlockCipher =
+module internal AesBlockCipher =
     /// Bytes in a block, whatever the size of the key.
     [<Literal>]
     let BlockSize = 16

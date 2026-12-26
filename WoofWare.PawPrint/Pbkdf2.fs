@@ -4,7 +4,7 @@ open System
 open System.Buffers.Binary
 open System.Collections.Immutable
 
-/// PBKDF2 (RFC 8018, section 5.2), with HMAC over a modelled digest as its pseudorandom function.
+/// PBKDF2 (RFC 8018, section 5.2), with HMAC as its pseudorandom function.
 [<RequireQualifiedAccess>]
 module Pbkdf2 =
     /// How many blocks of the digest's size a key of `length` bytes takes, the last of them perhaps cut

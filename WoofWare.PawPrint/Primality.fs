@@ -5,7 +5,7 @@ open System.Numerics
 /// The Baillie–PSW test for a prime: the strong test to the base 2, and then the strong Lucas test with
 /// Selfridge's parameters.
 [<RequireQualifiedAccess>]
-module Primality =
+module internal Primality =
     let private two : BigInteger = BigInteger 2
 
     let private smallPrimes : BigInteger list =

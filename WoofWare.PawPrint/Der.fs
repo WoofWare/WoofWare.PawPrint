@@ -1,6 +1,7 @@
 namespace WoofWare.PawPrint
 
 open System
+open System.Collections.Immutable
 open System.Numerics
 
 /// The parts of ASN.1's Distinguished Encoding Rules (X.690) that public and private keys are written in.
@@ -22,7 +23,7 @@ module Der =
     let SequenceTag = 0x30uy
 
     /// The value whose identifier octet is `tag` and whose contents are `contents`.
-    let value (tag : byte) (contents : byte[]) : byte[] =
+    let value (tag : byte) (contents : ImmutableArray<byte>) : ImmutableArray<byte> =
         let length =
             if contents.Length < 0x80 then
                 [| byte<int> contents.Length |]
@@ -32,16 +33,25 @@ module Der =
 
                 Array.append [| 0x80uy ||| byte<int> digits.Length |] digits
 
-        Array.concat [ [| tag |] ; length ; contents ]
+        let output =
+            ImmutableArray.CreateBuilder<byte> (1 + length.Length + contents.Length)
 
-    let integer (i : BigInteger) : byte[] =
-        value IntegerTag (i.ToByteArray (isUnsigned = false, isBigEndian = true))
+        output.Add tag
+        output.AddRange length
+        output.AddRange contents
+        output.MoveToImmutable ()
 
-    let sequence (values : byte[] list) : byte[] = value SequenceTag (Array.concat values)
+    let integer (i : BigInteger) : ImmutableArray<byte> =
+        i.ToByteArray (isUnsigned = false, isBigEndian = true)
+        |> ImmutableArray.CreateRange
+        |> value IntegerTag
+
+    let sequence (values : ImmutableArray<byte> list) : ImmutableArray<byte> =
+        value SequenceTag (ImmutableArray.CreateRange (Seq.concat values))
 
     /// A BIT STRING of whole octets.
-    let bitString (octets : byte[]) : byte[] =
-        value BitStringTag (Array.append [| 0uy |] octets)
+    let bitString (octets : ImmutableArray<byte>) : ImmutableArray<byte> =
+        value BitStringTag (octets.Insert (0, 0uy))
 
     /// The contents of the value that `bytes` starts with, and what follows it. `None` if that is not a
     /// whole value with the identifier octet `tag`.
