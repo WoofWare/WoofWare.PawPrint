@@ -7,18 +7,20 @@ using System.Threading;
 // holds by then.
 //
 // SystemNative_Accept copies `*socketAddressLen` into its own `addrLen` before
-// its `accept4` loop, and Common_Poll (SystemNative_Poll) converts the caller's
+// its `accept4` loop, Common_Poll (SystemNative_Poll) converts the caller's
 // `PollEvent`s into its own `struct pollfd`s before its `poll` loop, and
 // SystemNative_ReceiveMessage converts the caller's `MessageHeader` into its own
-// `struct msghdr` before its `recvmsg` loop. Here another thread rewrites each while the main thread sleeps in the call, and
-// then sends SIGTERM, which the kernel delivers to the main thread: accept and
-// recvmsg restart (System.Native installs its handler with SA_RESTART) and poll
-// fails with EINTR and is called again. Read afresh, the rewritten length (-1)
-// would fail the accept with EFAULT, the rewritten descriptor (-1) would make
-// the poll ignore the listener and time out, and the rewritten iovec count (-1)
-// would fail the receive with EFAULT; with the copies, a connection made after
-// the signal is accepted, and reported to the poll, and bytes sent after it are
-// received.
+// `struct msghdr` before its `recvmsg` loop. Here another thread rewrites each
+// while the main thread sleeps in the call, and then sends SIGTERM, which the
+// kernel delivers to the main thread: accept and recvmsg restart (System.Native
+// installs its handler with SA_RESTART) and poll fails with EINTR and is called
+// again. Read afresh, the rewritten length (-1) would fail the accept with
+// EFAULT, the rewritten descriptor (-1) would make the poll ignore the listener
+// and time out, and the rewritten iovec count (-1) would fail the receive with
+// EFAULT; with the copies, a connection made after the signal is accepted, and
+// reported to the poll, and bytes sent after it are received. A call that no
+// signal interrupted would pass those checks too, so each phase also checks that
+// the handler ran before its call was answered.
 //
 // The cells live in native memory so that another thread may legally write
 // them while the call sleeps. On the real runtime the 100 ms before the rewrite
@@ -80,6 +82,9 @@ class Program
 
     static int Handled;
 
+    // Whether the last `Meddle`'s signal was handled before its `answer` ran.
+    static bool HandledBeforeAnswer;
+
     static unsafe void Loopback(byte* addr, ushort port)
     {
         for (int i = 0; i < 16; i++) addr[i] = 0;
@@ -123,7 +128,7 @@ class Program
 
     // While the main thread sleeps: rewrite `cell`, signal the process, wait
     // for the handler, give the main thread time to call again, and `answer` the
-    // call.
+    // call, whether or not the handler ran, so that the main thread always wakes.
     static unsafe Thread Meddle(int* cell, int handledBefore, Action answer)
     {
         IntPtr cellAddress = (IntPtr)cell;
@@ -133,6 +138,7 @@ class Program
             *(int*)cellAddress = -1;
             Kill(Environment.ProcessId, SIGTERM);
             for (int i = 0; i < 3000 && Volatile.Read(ref Handled) <= handledBefore; i++) Thread.Sleep(10);
+            HandledBeforeAnswer = Volatile.Read(ref Handled) > handledBefore;
             Thread.Sleep(100);
             answer();
         });
@@ -160,12 +166,13 @@ class Program
         Thread meddler = Meddle(lengthCell, 0, () => ConnectTo(acceptPort));
         int accepted = Accept(acceptListener, peer, lengthCell, acceptedCell);
         meddler.Join();
-        if (accepted != PAL_SUCCESS) return 2;
-        if (*lengthCell != 16) return 3;
+        if (!HandledBeforeAnswer) return 2;
+        if (accepted != PAL_SUCCESS) return 3;
+        if (*lengthCell != 16) return 4;
 
         // The poll, its descriptor rewritten to -1.
         IntPtr pollListener = MakeListener(out ushort pollPort);
-        if (pollListener == (IntPtr)(-1)) return 4;
+        if (pollListener == (IntPtr)(-1)) return 5;
         byte* pollEvent = (byte*)Marshal.AllocHGlobal(8);
         *(int*)pollEvent = (int)pollListener;
         *(short*)(pollEvent + 4) = PAL_POLLIN;
@@ -175,20 +182,21 @@ class Program
         meddler = Meddle((int*)pollEvent, 1, () => ConnectTo(pollPort));
         int polled = Poll(pollEvent, 1, 5000, triggered);
         meddler.Join();
-        if (polled != PAL_SUCCESS) return 5;
-        if (*triggered != 1) return 6;
-        if ((*(short*)(pollEvent + 6) & PAL_POLLIN) == 0) return 7;
+        if (!HandledBeforeAnswer) return 6;
+        if (polled != PAL_SUCCESS) return 7;
+        if (*triggered != 1) return 8;
+        if ((*(short*)(pollEvent + 6) & PAL_POLLIN) == 0) return 9;
 
         // The receive, its iovec count rewritten to -1. `MessageHeader`, as
         // `pal_networking.h` lays it out: three pointers, of which the second
         // is the iovec array, then `SocketAddressLen`, `IOVectorCount`,
         // `ControlBufferLen` and `Flags`.
         IntPtr receiveListener = MakeListener(out ushort receivePort);
-        if (receiveListener == (IntPtr)(-1)) return 8;
+        if (receiveListener == (IntPtr)(-1)) return 10;
         IntPtr sender = ConnectTo(receivePort);
-        if (sender == (IntPtr)(-1)) return 9;
+        if (sender == (IntPtr)(-1)) return 11;
         *lengthCell = 16;
-        if (Accept(receiveListener, peer, lengthCell, acceptedCell) != PAL_SUCCESS) return 10;
+        if (Accept(receiveListener, peer, lengthCell, acceptedCell) != PAL_SUCCESS) return 12;
         byte* into = (byte*)Marshal.AllocHGlobal(4);
         byte** vector = (byte**)Marshal.AllocHGlobal(16);
         vector[0] = into;
@@ -207,9 +215,10 @@ class Program
         meddler = Meddle(counts + 1, 2, () => SendByte(sender, 42));
         int receive = ReceiveMessage(*acceptedCell, header, 0, received);
         meddler.Join();
-        if (receive != PAL_SUCCESS) return 11;
-        if (*received != 1 || *into != 42) return 12;
-        if (counts[1] != -1 || counts[3] != 0) return 13;
+        if (!HandledBeforeAnswer) return 13;
+        if (receive != PAL_SUCCESS) return 14;
+        if (*received != 1 || *into != 42) return 15;
+        if (counts[1] != -1 || counts[3] != 0) return 16;
 
         GC.KeepAlive(registration);
         return 0;
