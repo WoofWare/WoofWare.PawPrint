@@ -1,6 +1,6 @@
 # WoofWare.DeterministicCompression: the compression algorithms as a package of their own
 
-Status: agreed, and no stage is done. On 2026-12-27 Patrick chose the repository of its own, the name, one package for the three
+Status: agreed. Stages 1 and 2 are done. On 2026-12-27 Patrick chose the repository of its own, the name, one package for the three
 formats, the argument that names a library's version, refusals as results, and cleaning up here before the move.
 
 `docs/plans/2026-12-22-compression-primitives.md` put the compressor and the decoders in this repository, in modules that use
@@ -138,15 +138,17 @@ What is a bug in the package itself goes on throwing.
 
 ## What to clean up
 
+The rows about `Deflate` and `Inflate` are done.
+
 | Now | In the package | In PawPrint |
 | --- | --- | --- |
-| `DeflateParameters.ofArguments` takes `deflateInit2`'s five integers | parameters made from a format, a level, a strategy, and sizes, with an error for those that zlib refuses | the integers' meaning |
-| `InflateParameters.ofWindowBits` and `DeflateFlush.ofInt` | the types that they give | the integers' meaning |
+| `DeflateParameters.ofArguments` takes `deflateInit2`'s five integers | `DeflateSettings`, a record of a format, a level, a strategy and sizes, which `DeflateParameters.create` checks | the integers' meaning, in `Native/ZLibArguments.fs` |
+| `InflateParameters.ofWindowBits` and `DeflateFlush.ofInt` | `InflateFormat`, whose cases have the windows that each may have, and `DeflateFlush` | the integers' meaning, in the same file |
 | `ZstandardError.toResult`, `isError` and `describe` work on a `size_t` | the errors, as a union | the numbers, and the names `ZSTD_getErrorName` gives them |
 | `ZstandardDecoder.bound` answers `ZSTD_CONTENTSIZE_ERROR` | an option | that number |
 | `Deflate.withNullPointer` makes the state that a bad call leaves | gone | the registry keeps the message |
 | `BrotliDecoder.withBadArguments` does too, and after it `isFinished` no longer waits for the output to be taken | gone, and a function says whether the stream has been read whole, whether or not its output has been taken | the registry's entry says that the call happened, and `BrotliDecoderIsFinished` is worked out from both |
-| `Deflate.message` is the last error's, from whichever call | the outcome of a call has its own | the registry keeps the last |
+| `Deflate.message` is the last error's, from whichever call | gone, because a call's code says which message zlib has for it | the registry keeps the last |
 | `ZstandardDecoder.run`, `decompress` and `decompressWith` take a `bool` that says the output is null | a type that says what there is for output. It stays, because what Zstandard answers depends on it in the middle of a frame | |
 | `ZstandardDecoder.decompress` and `decompressWith` answer with tuples | records | |
 | `BrotliTables`, `BrotliDictionary`, `WordChange` and `Adler32` are public | internal | |

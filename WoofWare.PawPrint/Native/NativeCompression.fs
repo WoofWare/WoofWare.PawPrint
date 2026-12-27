@@ -93,6 +93,10 @@ module NativeCompression =
     [<Literal>]
     let private StreamErrorCode = -2
 
+    /// What zlib says of `StreamErrorCode`.
+    [<Literal>]
+    let private StreamErrorMessage = "stream error"
+
     [<Literal>]
     let private DataErrorCode = -3
 
@@ -348,8 +352,8 @@ module NativeCompression =
                     state
 
             let zlibStream, code =
-                match InflateParameters.ofWindowBits windowBits with
-                | Some parameters -> ZLibStream.Inflating (Inflate.start parameters), 0
+                match ZLibArguments.inflateFormat windowBits with
+                | Some format -> ZLibStream.Inflating (Inflate.start format), 0
                 | None -> ZLibStream.Uninitialised, StreamErrorCode
 
             state
@@ -372,17 +376,17 @@ module NativeCompression =
             let stream, state = streamArgument ctx operation declared instruction.Arguments.[0]
             let windowBits = NativeCall.int32Argument operation instruction.Arguments.[1]
 
-            match streamOf ctx stream state, InflateParameters.ofWindowBits windowBits with
+            match streamOf ctx stream state, ZLibArguments.inflateFormat windowBits with
             | (_, ZLibStream.Uninitialised), _ -> state |> storeOutcome ctx stream None [] |> answer StreamErrorCode ctx
             | (_, ZLibStream.Deflating _), _ -> refuseOtherKind operation "compresses"
             | (_, ZLibStream.Inflating inflater), None ->
                 state
                 |> storeOutcome ctx stream (Inflate.message inflater) []
                 |> answer StreamErrorCode ctx
-            | (block, ZLibStream.Inflating _), Some parameters ->
+            | (block, ZLibStream.Inflating _), Some format ->
                 state
                 |> withRegistry (
-                    ZLibStreamRegistry.set block (ZLibStream.Inflating (Inflate.start parameters)) state.ZLibStreams
+                    ZLibStreamRegistry.set block (ZLibStream.Inflating (Inflate.start format)) state.ZLibStreams
                 )
                 |> storeOutcome ctx stream None []
                 |> answer 0 ctx
@@ -618,15 +622,23 @@ module NativeCompression =
                 | SimulatedUnixFlavour.Darwin -> DeflateBuild.Apple
                 | SimulatedUnixFlavour.Linux -> DeflateBuild.Unix
 
+            let level = argument 1
+            let strategy = argument 5
+
+            let parameters =
+                ZLibArguments.deflateSettings level (argument 2) (argument 3) (argument 4) strategy
+                |> Option.map DeflateParameters.create
+
             let zlibStream, code =
-                match
-                    DeflateParameters.ofArguments (argument 1) (argument 2) (argument 3) (argument 4) (argument 5)
-                with
-                | DeflateArguments.Valid parameters -> ZLibStream.Deflating (Deflate.start build parameters), 0
-                | DeflateArguments.Invalid -> ZLibStream.Uninitialised, StreamErrorCode
-                | DeflateArguments.Unimplemented what ->
+                match parameters with
+                | Some (Ok parameters) -> ZLibStream.Deflating (Deflate.start build parameters, None), 0
+                | None
+                | Some (Error DeflateSettingsError.LevelOutOfRange)
+                | Some (Error DeflateSettingsError.MemoryLevelOutOfRange)
+                | Some (Error DeflateSettingsError.WindowTooSmall) -> ZLibStream.Uninitialised, StreamErrorCode
+                | Some (Error DeflateSettingsError.LevelNotImplemented) ->
                     failwith
-                        $"TODO: %s{operation}: PawPrint does not implement zlib's compressor at %s{what}, but only at levels 0 to 8, and at level 9 (CompressionLevel.SmallestSize) with strategies 2 (Z_HUFFMAN_ONLY) and 3 (Z_RLE)"
+                        $"TODO: %s{operation}: PawPrint does not implement zlib's compressor at level %d{level} with strategy %d{strategy}, but only at levels 0 to 8, and at level 9 (CompressionLevel.SmallestSize) with strategies 2 (Z_HUFFMAN_ONLY) and 3 (Z_RLE)"
 
             // As for `inflateInit`, the shim allocates the `z_stream` whatever zlib makes of the arguments.
             let pointer, state =
@@ -649,7 +661,7 @@ module NativeCompression =
                 match zlibStream with
                 | ZLibStream.Uninitialised -> StreamErrorCode
                 | ZLibStream.Inflating _ -> refuseOtherKind operation "decompresses"
-                | ZLibStream.Deflating deflater -> if Deflate.isUnfinished deflater then DataErrorCode else 0
+                | ZLibStream.Deflating (deflater, _) -> if Deflate.isUnfinished deflater then DataErrorCode else 0
             )
             ctx
 
@@ -669,10 +681,10 @@ module NativeCompression =
             match streamOf ctx stream state with
             | _, ZLibStream.Uninitialised -> state |> storeOutcome ctx stream None [] |> answer StreamErrorCode ctx
             | _, ZLibStream.Inflating _ -> refuseOtherKind operation "decompresses"
-            | block, ZLibStream.Deflating deflater ->
+            | block, ZLibStream.Deflating (deflater, _) ->
                 state
                 |> withRegistry (
-                    ZLibStreamRegistry.set block (ZLibStream.Deflating (Deflate.reset deflater)) state.ZLibStreams
+                    ZLibStreamRegistry.set block (ZLibStream.Deflating (Deflate.reset deflater, None)) state.ZLibStreams
                 )
                 |> storeOutcome ctx stream None []
                 |> answer 0 ctx
@@ -696,21 +708,21 @@ module NativeCompression =
             let availableIn = loadUInt32 ctx stream AvailableInOffset state
             let availableOut = loadUInt32 ctx stream AvailableOutOffset state
 
-            match zlibStream, DeflateFlush.ofInt flush with
+            match zlibStream, ZLibArguments.deflateFlush flush with
             | ZLibStream.Inflating _, _ -> refuseOtherKind operation "decompresses"
             | ZLibStream.Uninitialised, _ -> state |> storeOutcome ctx stream None [] |> answer StreamErrorCode ctx
-            | ZLibStream.Deflating deflater, None ->
-                state
-                |> storeOutcome ctx stream (Deflate.message deflater) []
-                |> answer StreamErrorCode ctx
-            | ZLibStream.Deflating deflater, Some _ when isNull nextOut || (isNull nextIn && availableIn <> 0u) ->
-                let deflater = Deflate.withNullPointer deflater
+            | ZLibStream.Deflating (_, message), None ->
+                state |> storeOutcome ctx stream message [] |> answer StreamErrorCode ctx
+            | ZLibStream.Deflating (deflater, _), Some _ when isNull nextOut || (isNull nextIn && availableIn <> 0u) ->
+                let message = Some StreamErrorMessage
 
                 state
-                |> withRegistry (ZLibStreamRegistry.set block (ZLibStream.Deflating deflater) state.ZLibStreams)
-                |> storeOutcome ctx stream (Deflate.message deflater) []
+                |> withRegistry (
+                    ZLibStreamRegistry.set block (ZLibStream.Deflating (deflater, message)) state.ZLibStreams
+                )
+                |> storeOutcome ctx stream message []
                 |> answer StreamErrorCode ctx
-            | ZLibStream.Deflating deflater, Some flush ->
+            | ZLibStream.Deflating (deflater, message), Some flush ->
 
             // As for `inflate`, only the bytes zlib consumes are read.
             let read (offset : int64) (count : int) : ImmutableArray<byte> =
@@ -725,15 +737,18 @@ module NativeCompression =
 
             let outcome = Deflate.run flush read availableIn availableOut deflater
 
-            let code =
+            // A call that succeeds leaves the message of one that did not.
+            let code, message =
                 match outcome.Code with
-                | DeflateCode.Ok -> 0
-                | DeflateCode.StreamEnd -> 1
-                | DeflateCode.StreamError -> StreamErrorCode
-                | DeflateCode.BufferError -> -5
+                | DeflateCode.Ok -> 0, message
+                | DeflateCode.StreamEnd -> 1, message
+                | DeflateCode.StreamError -> StreamErrorCode, Some StreamErrorMessage
+                | DeflateCode.BufferError -> -5, Some "buffer error"
 
             state
-            |> withRegistry (ZLibStreamRegistry.set block (ZLibStream.Deflating outcome.State) state.ZLibStreams)
+            |> withRegistry (
+                ZLibStreamRegistry.set block (ZLibStream.Deflating (outcome.State, message)) state.ZLibStreams
+            )
             |> storeTransfer
                 ctx
                 stream
@@ -746,7 +761,7 @@ module NativeCompression =
                     Output = outcome.Output
                     MayWrite = int64<int> outcome.Output.Length
                 }
-                (Deflate.message outcome.State)
+                message
             |> answer code ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (ZStream*, int)"
 

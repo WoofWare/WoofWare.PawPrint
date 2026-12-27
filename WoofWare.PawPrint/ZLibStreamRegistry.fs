@@ -9,7 +9,9 @@ type ZLibStream =
     /// on it with `Z_STREAM_ERROR`.
     | Uninitialised
     | Inflating of InflateState
-    | Deflating of DeflateState
+    /// `message` is the stream's `msg`: what zlib said of the last call that `deflate` answered with an error, since the stream
+    /// was begun or reset.
+    | Deflating of DeflateState * message : string option
 
 /// Every live `z_stream`, keyed by the native block whose address the guest holds as `internalState`.
 type ZLibStreamRegistry =

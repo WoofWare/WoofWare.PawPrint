@@ -33,20 +33,9 @@ type DeflateFlush =
     | Finish
 
 [<RequireQualifiedAccess>]
-module DeflateFlush =
-    /// The flush zlib gives the number `flush`, or `None` if `deflate` answers it with `Z_STREAM_ERROR`.
-    let ofInt (flush : int) : DeflateFlush option =
-        match flush with
-        | 0 -> Some DeflateFlush.NoFlush
-        | 1 -> Some DeflateFlush.Partial
-        | 2 -> Some DeflateFlush.Sync
-        | 3 -> Some DeflateFlush.Full
-        | 4 -> Some DeflateFlush.Finish
-        | 5 -> Some DeflateFlush.Block
-        | _ -> None
-
+module internal DeflateFlush =
     /// How much is asked for. A flush does nothing just after one that asked for as much.
-    let internal rank (flush : DeflateFlush) : int =
+    let rank (flush : DeflateFlush) : int =
         match flush with
         | DeflateFlush.NoFlush -> 0
         | DeflateFlush.Block -> 1
@@ -62,12 +51,56 @@ type DeflateBuild =
     /// Any other Unix.
     | Unix
 
-type private DeflateFormatWritten =
+/// How the compressed data is wrapped.
+[<RequireQualifiedAccess>]
+type DeflateFormat =
+    /// Not at all (RFC 1951).
     | Raw
     /// RFC 1950.
     | Zlib
     /// RFC 1952.
     | Gzip
+
+/// What kind of data a compressor is to expect, and so how it looks for repeats and writes what it finds. Whichever it is,
+/// the data can be read back.
+[<RequireQualifiedAccess>]
+type DeflateStrategy =
+    /// `Z_DEFAULT_STRATEGY`.
+    | Default
+    /// `Z_FILTERED`: small values that look random, such as differences, so that short repeats are of less use.
+    | Filtered
+    /// `Z_HUFFMAN_ONLY`: do not look for repeats.
+    | HuffmanOnly
+    /// `Z_RLE`: look only for repeats of the last byte.
+    | RunLength
+    /// `Z_FIXED`: do not give any block codes of its own.
+    | Fixed
+
+/// What a caller of zlib's `deflateInit2` chooses. `DeflateParameters.create` says which choices are valid.
+type DeflateSettings =
+    {
+        Format : DeflateFormat
+        /// How hard to look for repeats, from 0, which does not compress, to 9.
+        Level : int
+        Strategy : DeflateStrategy
+        /// One of 256 bytes is only for `DeflateFormat.Zlib`, and comes to the same as one of 512.
+        Window : WindowBits
+        /// How much to hold before writing a block, from 1 to 9: `1 <<< (MemoryLevel + 6)` symbols, less one.
+        MemoryLevel : int
+    }
+
+/// Why there is no compressor for some `DeflateSettings`.
+[<RequireQualifiedAccess>]
+type DeflateSettingsError =
+    /// `Level` is not from 0 to 9.
+    | LevelOutOfRange
+    /// `MemoryLevel` is not from 1 to 9.
+    | MemoryLevelOutOfRange
+    /// `Window` is of 256 bytes, and `Format` is not `Zlib`. zlib uses one of 512 instead, which a zlib header can say, and the
+    /// other formats cannot.
+    | WindowTooSmall
+    /// zlib has a compressor for the settings, and this does not: level 9 with a strategy that looks for any repeat.
+    | LevelNotImplemented
 
 /// How hard a method that looks for a repeat at several places tries.
 type private DeflateEffort =
@@ -114,11 +147,11 @@ type private DeflateMethod =
     /// Takes a repeat only if there is no longer one a byte later. (`deflate_slow.c`)
     | Slow of DeflateEffort * DeflateLaziness
 
-/// The arguments of zlib's `deflateInit2`.
+/// `DeflateSettings` that are valid.
 type DeflateParameters =
     private
         {
-            Format : DeflateFormatWritten
+            Format : DeflateFormat
             Level : int
             Method : DeflateMethod
             /// The base-two logarithm of the window's size.
@@ -131,50 +164,18 @@ type DeflateParameters =
             SaysFastest : bool
         }
 
-/// What `DeflateParameters.ofArguments` made of its arguments.
-[<RequireQualifiedAccess>]
-type DeflateArguments =
-    | Valid of DeflateParameters
-    /// `deflateInit2` answers them with `Z_STREAM_ERROR`.
-    | Invalid
-    /// `deflateInit2` accepts them, and this does not implement them. The string says what is missing.
-    | Unimplemented of string
-
 [<RequireQualifiedAccess>]
 module DeflateParameters =
-    /// The arguments of `deflateInit2`, in its order.
-    let ofArguments
-        (level : int)
-        (method : int)
-        (windowBits : int)
-        (memLevel : int)
-        (strategy : int)
-        : DeflateArguments
-        =
-        let level = if level = -1 then 6 else level
+    /// If several things are wrong with `settings`, the error is the first of them in the order of `DeflateSettingsError`.
+    let create (settings : DeflateSettings) : Result<DeflateParameters, DeflateSettingsError> =
+        let level = settings.Level
 
-        let format, bits =
-            if windowBits < 0 then
-                // Not negated if it is far too small, because the least integer has no negative.
-                DeflateFormatWritten.Raw, (if windowBits < -15 then 0 else -windowBits)
-            elif windowBits > 15 then
-                DeflateFormatWritten.Gzip, windowBits - 16
-            else
-                DeflateFormatWritten.Zlib, windowBits
-
-        if
-            memLevel < 1
-            || memLevel > 9
-            || method <> 8
-            || bits < 8
-            || bits > 15
-            || level < 0
-            || level > 9
-            || strategy < 0
-            || strategy > 4
-            || (bits = 8 && format <> DeflateFormatWritten.Zlib)
-        then
-            DeflateArguments.Invalid
+        if level < 0 || level > 9 then
+            Error DeflateSettingsError.LevelOutOfRange
+        elif settings.MemoryLevel < 1 || settings.MemoryLevel > 9 then
+            Error DeflateSettingsError.MemoryLevelOutOfRange
+        elif settings.Window = WindowBits.smallest && settings.Format <> DeflateFormat.Zlib then
+            Error DeflateSettingsError.WindowTooSmall
         else
 
         let effort (places : int) (longEnough : int) : DeflateEffort =
@@ -188,35 +189,47 @@ module DeflateParameters =
             {
                 GoodEnough = goodEnough
                 Improvable = improvable
-                RefusesShort = (strategy = 1)
+                RefusesShort = (settings.Strategy = DeflateStrategy.Filtered)
             }
 
-        let valid (method : DeflateMethod) : DeflateArguments =
-            DeflateArguments.Valid
+        let fastest, fixedCodesOnly =
+            match settings.Strategy with
+            | DeflateStrategy.Default
+            | DeflateStrategy.Filtered -> level < 2, false
+            | DeflateStrategy.HuffmanOnly
+            | DeflateStrategy.RunLength -> true, false
+            | DeflateStrategy.Fixed -> true, true
+
+        let withMethod (method : DeflateMethod) : Result<DeflateParameters, DeflateSettingsError> =
+            Ok
                 {
-                    Format = format
+                    Format = settings.Format
                     Level = level
                     Method = method
-                    // zlib does not use a window of 256 bytes, even when it is asked for one.
-                    WindowBits = max bits 9
-                    SymbolBufferSize = 1 <<< (memLevel + 6)
-                    FixedCodesOnly = (strategy = 4)
-                    SaysFastest = (strategy >= 2 || level < 2)
+                    WindowBits = max (WindowBits.exponent settings.Window) 9
+                    SymbolBufferSize = 1 <<< (settings.MemoryLevel + 6)
+                    FixedCodesOnly = fixedCodesOnly
+                    SaysFastest = fastest
                 }
 
-        match level, strategy with
-        | 0, _ -> valid DeflateMethod.Stored
-        | _, 2 -> valid DeflateMethod.HuffmanOnly
-        | _, 3 -> valid DeflateMethod.RunLength
-        | 1, _ -> valid DeflateMethod.Quick
-        | 2, _ -> valid (DeflateMethod.Fast (effort 4 8, 4))
-        | 3, _ -> valid (DeflateMethod.Medium (effort 6 16, 96))
-        | 4, _ -> valid (DeflateMethod.Medium (effort 24 32, 192))
-        | 5, _ -> valid (DeflateMethod.Medium (effort 32 32, 256))
-        | 6, _ -> valid (DeflateMethod.Medium (effort 128 128, 256))
-        | 7, _ -> valid (DeflateMethod.Slow (effort 256 128, laziness 8 32))
-        | 8, _ -> valid (DeflateMethod.Slow (effort 1024 258, laziness 32 128))
-        | _ -> DeflateArguments.Unimplemented $"level %d{level} with strategy %d{strategy}"
+        match level, settings.Strategy with
+        | 0, _ -> withMethod DeflateMethod.Stored
+        | _, DeflateStrategy.HuffmanOnly -> withMethod DeflateMethod.HuffmanOnly
+        | _, DeflateStrategy.RunLength -> withMethod DeflateMethod.RunLength
+        | _, DeflateStrategy.Default
+        | _, DeflateStrategy.Filtered
+        | _, DeflateStrategy.Fixed ->
+
+        match level with
+        | 1 -> withMethod DeflateMethod.Quick
+        | 2 -> withMethod (DeflateMethod.Fast (effort 4 8, 4))
+        | 3 -> withMethod (DeflateMethod.Medium (effort 6 16, 96))
+        | 4 -> withMethod (DeflateMethod.Medium (effort 24 32, 192))
+        | 5 -> withMethod (DeflateMethod.Medium (effort 32 32, 256))
+        | 6 -> withMethod (DeflateMethod.Medium (effort 128 128, 256))
+        | 7 -> withMethod (DeflateMethod.Slow (effort 256 128, laziness 8 32))
+        | 8 -> withMethod (DeflateMethod.Slow (effort 1024 258, laziness 32 128))
+        | _ -> Error DeflateSettingsError.LevelNotImplemented
 
 /// How far a compressor has got.
 [<RequireQualifiedAccess>]
@@ -299,7 +312,6 @@ type DeflateState =
             Check : uint32
             /// Bytes of input consumed, modulo 2^32.
             TotalIn : uint32
-            Message : string option
         }
 
 /// What one call of `Deflate.run` did.
@@ -344,8 +356,8 @@ type private DeflateRun
     static let lengthSymbols : ImmutableArray<byte> =
         let symbols = Array.zeroCreate<byte> (maxMatch - minMatch + 1)
 
-        for code = 0 to DeflateFormat.lengthCodes.Length - 1 do
-            let struct (lengthBase, _) = DeflateFormat.lengthCodes.[code]
+        for code = 0 to DeflateTables.lengthCodes.Length - 1 do
+            let struct (lengthBase, _) = DeflateTables.lengthCodes.[code]
 
             // Each code runs up to the next one's base.
             for length = lengthBase to maxMatch do
@@ -356,8 +368,8 @@ type private DeflateRun
     static let distanceSymbols : ImmutableArray<byte> =
         let symbols = Array.zeroCreate<byte> 32769
 
-        for code = 0 to DeflateFormat.distanceCodes.Length - 1 do
-            let struct (distanceBase, extraBits) = DeflateFormat.distanceCodes.[code]
+        for code = 0 to DeflateTables.distanceCodes.Length - 1 do
+            let struct (distanceBase, extraBits) = DeflateTables.distanceCodes.[code]
 
             for distance = distanceBase to distanceBase + (1 <<< extraBits) - 1 do
                 symbols.[distance] <- byte<int> code
@@ -409,7 +421,6 @@ type private DeflateRun
     let mutable lastFlush = state.LastFlush
     let mutable check = state.Check
     let mutable totalIn = state.TotalIn
-    let mutable message = state.Message
 
     let pendingLeft () : int = pending.Count - pendingTaken
 
@@ -485,9 +496,9 @@ type private DeflateRun
             totalIn <- totalIn + uint32<int> count
 
             match parameters.Format with
-            | DeflateFormatWritten.Raw -> ()
-            | DeflateFormatWritten.Zlib -> check <- Adler32.update bytes check
-            | DeflateFormatWritten.Gzip -> check <- Crc32.update bytes check
+            | DeflateFormat.Raw -> ()
+            | DeflateFormat.Zlib -> check <- Adler32.update bytes check
+            | DeflateFormat.Gzip -> check <- Crc32.update bytes check
 
             bytes
 
@@ -562,12 +573,12 @@ type private DeflateRun
         : unit
         =
         let code = int<byte> lengthSymbols.[length - minMatch]
-        let struct (lengthBase, extraBits) = DeflateFormat.lengthCodes.[code]
-        sendSymbol literals (DeflateFormat.EndOfBlock + 1 + code)
+        let struct (lengthBase, extraBits) = DeflateTables.lengthCodes.[code]
+        sendSymbol literals (DeflateTables.EndOfBlock + 1 + code)
         sendBits (uint64<int> (length - lengthBase)) extraBits
 
         let code = int<byte> distanceSymbols.[distance]
-        let struct (distanceBase, extraBits) = DeflateFormat.distanceCodes.[code]
+        let struct (distanceBase, extraBits) = DeflateTables.distanceCodes.[code]
         sendSymbol distanceBook code
         sendBits (uint64<int> (distance - distanceBase)) extraBits
 
@@ -580,7 +591,7 @@ type private DeflateRun
             else
                 sendRepeat literals distanceBook distance (int<byte> values.[i] + minMatch)
 
-        sendSymbol literals DeflateFormat.EndOfBlock
+        sendSymbol literals DeflateTables.EndOfBlock
 
     /// Ends the block being made, in whichever way is shortest, and begins another. Outputs what there is room for.
     let flushBlock (last : bool) : unit =
@@ -588,11 +599,11 @@ type private DeflateRun
 
         if symbolCount = 0 then
             blockHeader 1 last
-            sendSymbol DeflateHuffman.fixedLiterals DeflateFormat.EndOfBlock
+            sendSymbol DeflateHuffman.fixedLiterals DeflateTables.EndOfBlock
         else
             let literalFrequencies = Array.zeroCreate<int> DeflateHuffman.LiteralSymbols
             let distanceFrequencies = Array.zeroCreate<int> DeflateHuffman.DistanceSymbols
-            literalFrequencies.[DeflateFormat.EndOfBlock] <- 1
+            literalFrequencies.[DeflateTables.EndOfBlock] <- 1
 
             for i = 0 to symbolCount - 1 do
                 let distance = int<uint16> distances.[i]
@@ -602,7 +613,7 @@ type private DeflateRun
                     literalFrequencies.[literal] <- literalFrequencies.[literal] + 1
                 else
                     let symbol =
-                        DeflateFormat.EndOfBlock + 1 + int<byte> lengthSymbols.[int<byte> values.[i]]
+                        DeflateTables.EndOfBlock + 1 + int<byte> lengthSymbols.[int<byte> values.[i]]
 
                     literalFrequencies.[symbol] <- literalFrequencies.[symbol] + 1
                     let symbol = int<byte> distanceSymbols.[distance]
@@ -641,7 +652,7 @@ type private DeflateRun
                 sendBits (uint64<int> (codes.CodeLengthCount - 4)) 4
 
                 for i = 0 to codes.CodeLengthCount - 1 do
-                    sendBits (uint64<int> codes.CodeLengths.Lengths.[DeflateFormat.codeLengthOrder.[i]]) 3
+                    sendBits (uint64<int> codes.CodeLengths.Lengths.[DeflateTables.codeLengthOrder.[i]]) 3
 
                 for symbol in codes.Description do
                     sendSymbol codes.CodeLengths symbol.Symbol
@@ -1014,7 +1025,7 @@ type private DeflateRun
             if openBlock = DeflateOpenBlock.None then
                 DeflateProgress.BlockDone
             else
-                sendSymbol literals DeflateFormat.EndOfBlock
+                sendSymbol literals DeflateTables.EndOfBlock
 
                 if last then
                     alignBits ()
@@ -1185,8 +1196,8 @@ type private DeflateRun
 
     let writeHeader () : unit =
         match parameters.Format with
-        | DeflateFormatWritten.Raw -> ()
-        | DeflateFormatWritten.Zlib ->
+        | DeflateFormat.Raw -> ()
+        | DeflateFormat.Zlib ->
             // RFC 1950 section 2.2.
             let level =
                 if parameters.SaysFastest then 0
@@ -1197,7 +1208,7 @@ type private DeflateRun
             let header = ((8 + ((parameters.WindowBits - 8) <<< 4)) <<< 8) + (level <<< 6)
 
             putBigEndian 2 (uint64<int> (header + 31 - header % 31))
-        | DeflateFormatWritten.Gzip ->
+        | DeflateFormat.Gzip ->
             // RFC 1952 section 2.3: no optional fields, and no time.
             List.iter put [ 31uy ; 139uy ; 8uy ; 0uy ; 0uy ; 0uy ; 0uy ; 0uy ]
 
@@ -1214,15 +1225,11 @@ type private DeflateRun
 
     let writeTrailer () : unit =
         match parameters.Format with
-        | DeflateFormatWritten.Raw -> ()
-        | DeflateFormatWritten.Zlib -> putBigEndian 4 (uint64<uint32> check)
-        | DeflateFormatWritten.Gzip ->
+        | DeflateFormat.Raw -> ()
+        | DeflateFormat.Zlib -> putBigEndian 4 (uint64<uint32> check)
+        | DeflateFormat.Gzip ->
             putLittleEndian 4 (uint64<uint32> check)
             putLittleEndian 4 (uint64<uint32> totalIn)
-
-    let bufferError () : DeflateCode =
-        message <- Some "buffer error"
-        DeflateCode.BufferError
 
     /// There is no more room, though there may be no more to do either: the next call is not an error in any case.
     let outOfRoom () : DeflateCode =
@@ -1277,7 +1284,7 @@ type private DeflateRun
             | DeflateFlush.Block -> ()
             | DeflateFlush.Partial ->
                 blockHeader 1 false
-                sendSymbol DeflateHuffman.fixedLiterals DeflateFormat.EndOfBlock
+                sendSymbol DeflateHuffman.fixedLiterals DeflateTables.EndOfBlock
             | DeflateFlush.Sync -> storedBlockHeader 0 false
             | DeflateFlush.Full ->
                 storedBlockHeader 0 false
@@ -1298,10 +1305,9 @@ type private DeflateRun
         let ended = phase = DeflatePhase.Trailer || phase = DeflatePhase.Ended
 
         if ended && flush <> DeflateFlush.Finish then
-            message <- Some "stream error"
             DeflateCode.StreamError
         elif availableOut = 0u then
-            bufferError ()
+            DeflateCode.BufferError
         else
 
         let nothingNew =
@@ -1318,9 +1324,9 @@ type private DeflateRun
         if wasPending && availableOut = 0u then
             outOfRoom ()
         elif not wasPending && availableIn = 0u && nothingNew && flush <> DeflateFlush.Finish then
-            bufferError ()
+            DeflateCode.BufferError
         elif ended && availableIn <> 0u then
-            bufferError ()
+            DeflateCode.BufferError
         else
 
         if phase = DeflatePhase.Header then
@@ -1360,7 +1366,6 @@ type private DeflateRun
                     BitCount = bitCount
                     Check = check
                     TotalIn = totalIn
-                    Message = message
                 }
             Code = code
             Consumed = consumed
@@ -1401,11 +1406,10 @@ module Deflate =
             BitCount = 0
             Check =
                 match parameters.Format with
-                | DeflateFormatWritten.Raw
-                | DeflateFormatWritten.Gzip -> 0u
-                | DeflateFormatWritten.Zlib -> Adler32.Initial
+                | DeflateFormat.Raw
+                | DeflateFormat.Gzip -> 0u
+                | DeflateFormat.Zlib -> Adler32.Initial
             TotalIn = 0u
-            Message = None
         }
 
     /// `deflateReset`: `state`, to make another stream with the same parameters. That stream need not be the one that a state
@@ -1416,16 +1420,6 @@ module Deflate =
             // zlib-ng 2.2.5 clears its note of an unfinished block only in `deflateInit2` (*read*). So at level 1 a stream
             // made after one that was left in the middle of a block goes on with that block, and lacks its header.
             OpenBlock = state.OpenBlock
-        }
-
-    /// zlib's description of the last error that a call answered with, if one has.
-    let message (state : DeflateState) : string option = state.Message
-
-    /// `state` after a call that was given a null pointer where zlib needs a buffer, which it answers with
-    /// `Z_STREAM_ERROR`.
-    let withNullPointer (state : DeflateState) : DeflateState =
-        { state with
-            Message = Some "stream error"
         }
 
     /// Whether part of the stream has been made and not all of it, which `deflateEnd` answers with `Z_DATA_ERROR`.

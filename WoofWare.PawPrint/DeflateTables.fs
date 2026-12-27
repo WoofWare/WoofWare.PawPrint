@@ -4,7 +4,7 @@ open System.Collections.Immutable
 
 /// The tables of the deflate format (RFC 1951), which its compressor and its decompressor share.
 [<RequireQualifiedAccess>]
-module internal DeflateFormat =
+module internal DeflateTables =
     /// The symbol that ends a block. Those below it are literals, and those above it lengths.
     [<Literal>]
     let EndOfBlock = 256

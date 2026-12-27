@@ -30,7 +30,7 @@ type internal DynamicCodes =
         /// How many distance symbols the header describes.
         DistanceCount : int
         CodeLengths : DeflateCodeBook
-        /// How many lengths of `CodeLengths` the header gives, in `DeflateFormat.codeLengthOrder`.
+        /// How many lengths of `CodeLengths` the header gives, in `DeflateTables.codeLengthOrder`.
         CodeLengthCount : int
         /// The lengths of `Literals` and then those of `Distances`.
         Description : ImmutableArray<CodeLengthSymbol>
@@ -219,11 +219,11 @@ module internal DeflateHuffman =
         }
 
     /// The code of RFC 1951 section 3.2.6 for literals and lengths.
-    let fixedLiterals : DeflateCodeBook = codeBook DeflateFormat.fixedLiteralLengths
+    let fixedLiterals : DeflateCodeBook = codeBook DeflateTables.fixedLiteralLengths
 
     /// The code of RFC 1951 section 3.2.6 for distances.
     let fixedDistances : DeflateCodeBook =
-        Seq.replicate DeflateFormat.distanceCodes.Length 5
+        Seq.replicate DeflateTables.distanceCodes.Length 5
         |> ImmutableArray.CreateRange
         |> codeBook
 
@@ -239,11 +239,11 @@ module internal DeflateHuffman =
 
         for symbol = 0 to literalFrequencies.Length - 1 do
             let extra =
-                if symbol <= DeflateFormat.EndOfBlock then
+                if symbol <= DeflateTables.EndOfBlock then
                     0
                 else
                     let struct (_, extra) =
-                        DeflateFormat.lengthCodes.[symbol - DeflateFormat.EndOfBlock - 1]
+                        DeflateTables.lengthCodes.[symbol - DeflateTables.EndOfBlock - 1]
 
                     extra
 
@@ -253,7 +253,7 @@ module internal DeflateHuffman =
                   * int64<int> (literals.Lengths.[symbol] + extra)
 
         for symbol = 0 to distanceFrequencies.Length - 1 do
-            let struct (_, extra) = DeflateFormat.distanceCodes.[symbol]
+            let struct (_, extra) = DeflateTables.distanceCodes.[symbol]
 
             total <-
                 total
@@ -323,7 +323,7 @@ module internal DeflateHuffman =
         describe distanceLengths (lastDistance + 1) description
 
         let codeLengthFrequencies =
-            Array.zeroCreate<int> DeflateFormat.codeLengthOrder.Length
+            Array.zeroCreate<int> DeflateTables.codeLengthOrder.Length
 
         for symbol in description do
             codeLengthFrequencies.[symbol.Symbol] <- codeLengthFrequencies.[symbol.Symbol] + 1
@@ -332,10 +332,10 @@ module internal DeflateHuffman =
             codeLengths MaxCodeLengthCodeLength (ImmutableArray.CreateRange codeLengthFrequencies)
 
         // The format cannot give fewer than four.
-        let mutable codeLengthCount = DeflateFormat.codeLengthOrder.Length
+        let mutable codeLengthCount = DeflateTables.codeLengthOrder.Length
 
         while codeLengthCount > 4
-              && codeLengthLengths.[DeflateFormat.codeLengthOrder.[codeLengthCount - 1]] = 0 do
+              && codeLengthLengths.[DeflateTables.codeLengthOrder.[codeLengthCount - 1]] = 0 do
             codeLengthCount <- codeLengthCount - 1
 
         let literals = codeBook literalLengths

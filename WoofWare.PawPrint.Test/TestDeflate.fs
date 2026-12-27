@@ -21,15 +21,6 @@ type DeflateLevels =
 [<Parallelizable(ParallelScope.All)>]
 module TestDeflate =
 
-    /// The arguments of `deflateInit2`, but for `method`.
-    type private Arguments =
-        {
-            Level : int
-            WindowBits : int
-            MemLevel : int
-            Strategy : int
-        }
-
     /// One call to `deflate`: how much of the unconsumed input it is offered, and how much room for output.
     type private Call =
         {
@@ -51,7 +42,6 @@ module TestDeflate =
             Code : int
             Consumed : int
             Output : string
-            Message : string option
         }
 
     let private build : DeflateBuild =
@@ -76,27 +66,42 @@ module TestDeflate =
         | DeflateFlush.Finish -> 4
         | DeflateFlush.Block -> 5
 
-    let private parameters (arguments : Arguments) : DeflateParameters =
-        match
-            DeflateParameters.ofArguments arguments.Level 8 arguments.WindowBits arguments.MemLevel arguments.Strategy
-        with
-        | DeflateArguments.Valid parameters -> parameters
-        | other -> failwith $"expected %A{arguments} to be valid, got %A{other}"
+    let private parameters (settings : DeflateSettings) : DeflateParameters =
+        match DeflateParameters.create settings with
+        | Ok parameters -> parameters
+        | Error error -> failwith $"expected %A{settings} to be valid, got %O{error}"
+
+    /// Bare deflate data, with a window of `1 <<< bits` bytes.
+    let private raw (level : int) (strategy : DeflateStrategy) (bits : int) (memoryLevel : int) : DeflateSettings =
+        {
+            Format = DeflateFormat.Raw
+            Level = level
+            Strategy = strategy
+            Window = HostZlib.window bits
+            MemoryLevel = memoryLevel
+        }
 
     /// Runs each of `streams`, which is data and the calls that compress it, on `host` and on `Deflate`, resetting the
     /// compressor between one and the next. Compares each call, and how the last stream is then ended. What each call showed.
     let private compareReset
         (host : HostZlib.Compressor)
-        (arguments : Arguments)
+        (settings : DeflateSettings)
         (streams : (byte[] * Call list) list)
         : Observed list list
         =
         let mutable stream = HostZlib.ZStream ()
 
-        host.Init.Invoke (&stream, arguments.Level, 8, arguments.WindowBits, arguments.MemLevel, arguments.Strategy)
+        host.Init.Invoke (
+            &stream,
+            settings.Level,
+            8,
+            HostZlib.deflateWindowBits settings.Format settings.Window,
+            settings.MemoryLevel,
+            HostZlib.strategyNumber settings.Strategy
+        )
         |> shouldEqual 0
 
-        let mutable state = parameters arguments |> Deflate.start build
+        let mutable state = parameters settings |> Deflate.start build
         let all = ResizeArray<Observed list> ()
 
         let output =
@@ -106,18 +111,11 @@ module TestDeflate =
 
         let pinned = GCHandle.Alloc (output, GCHandleType.Pinned)
 
-        let hostMessage (stream : HostZlib.ZStream) : string option =
-            if stream.Msg = 0n then
-                None
-            else
-                Some (Marshal.PtrToStringUTF8 stream.Msg)
-
         try
             for index, (data, calls) in List.indexed streams do
                 if index > 0 then
                     host.Reset.Invoke &stream |> shouldEqual 0
                     state <- Deflate.reset state
-                    Deflate.message state |> shouldEqual (hostMessage stream)
 
                 let observed = ResizeArray<Observed> ()
                 // Not of length 0 either.
@@ -139,7 +137,6 @@ module TestDeflate =
                                 Code = code
                                 Consumed = offered - int<uint32> stream.AvailIn
                                 Output = Convert.ToHexString (output, 0, call.OfferedOut - int<uint32> stream.AvailOut)
-                                Message = hostMessage stream
                             }
 
                         let mutable nextRead = 0L
@@ -161,7 +158,6 @@ module TestDeflate =
                             Code = codeNumber outcome.Code
                             Consumed = int<int64> outcome.Consumed
                             Output = Convert.ToHexString (outcome.Output.AsSpan ())
-                            Message = Deflate.message outcome.State
                         }
                         |> shouldEqual expected
 
@@ -181,8 +177,8 @@ module TestDeflate =
         List.ofSeq all
 
     /// The same of one stream, which is `data`.
-    let private compare (arguments : Arguments) (data : byte[]) (calls : Call list) : Observed list =
-        compareReset HostZlib.compressor arguments [ data, calls ] |> List.exactlyOne
+    let private compare (settings : DeflateSettings) (data : byte[]) (calls : Call list) : Observed list =
+        compareReset HostZlib.compressor settings [ data, calls ] |> List.exactlyOne
 
     let private genByte : Gen<byte> = Gen.choose (0, 255) |> Gen.map byte<int>
 
@@ -302,38 +298,49 @@ module TestDeflate =
             return Array.concat textures
         }
 
+    /// The strategies that look for any repeat.
+    let private seeking : DeflateStrategy list =
+        [ DeflateStrategy.Default ; DeflateStrategy.Filtered ; DeflateStrategy.Fixed ]
+
     /// The level and strategy of each way to compress.
-    let private genWay (levels : DeflateLevels) : Gen<int * int> =
+    let private genWay (levels : DeflateLevels) : Gen<int * DeflateStrategy> =
         match levels with
         // The strategy does not matter.
-        | DeflateLevels.Zero -> Gen.zip (Gen.constant 0) (Gen.choose (0, 4))
+        | DeflateLevels.Zero ->
+            Gen.zip
+                (Gen.constant 0)
+                (Gen.elements (DeflateStrategy.HuffmanOnly :: DeflateStrategy.RunLength :: seeking))
         | DeflateLevels.OneToSix ->
             Gen.frequency
                 [
-                    2, Gen.zip (Gen.constant 1) (Gen.elements [ 0 ; 1 ; 4 ])
-                    4, Gen.zip (Gen.constant 2) (Gen.elements [ 0 ; 1 ; 4 ; 4 ])
-                    3, Gen.zip (Gen.elements [ 3 ; 4 ]) (Gen.elements [ 0 ; 1 ; 4 ])
-                    4, Gen.zip (Gen.elements [ -1 ; 5 ; 6 ]) (Gen.elements [ 0 ; 1 ; 4 ])
+                    2, Gen.zip (Gen.constant 1) (Gen.elements seeking)
+                    4, Gen.zip (Gen.constant 2) (Gen.elements (DeflateStrategy.Fixed :: seeking))
+                    3, Gen.zip (Gen.elements [ 3 ; 4 ]) (Gen.elements seeking)
+                    4, Gen.zip (Gen.elements [ 5 ; 6 ; 6 ]) (Gen.elements seeking)
                     // With these strategies the level matters to no more than the header.
-                    2, Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 2)
-                    3, Gen.zip (Gen.elements [ -1 ; 1 ; 6 ; 9 ]) (Gen.constant 3)
+                    2, Gen.zip (Gen.elements [ 1 ; 6 ; 6 ; 9 ]) (Gen.constant DeflateStrategy.HuffmanOnly)
+                    3, Gen.zip (Gen.elements [ 1 ; 6 ; 6 ; 9 ]) (Gen.constant DeflateStrategy.RunLength)
                 ]
-        | DeflateLevels.SevenAndEight -> Gen.zip (Gen.elements [ 7 ; 8 ]) (Gen.elements [ 0 ; 1 ; 4 ])
+        | DeflateLevels.SevenAndEight -> Gen.zip (Gen.elements [ 7 ; 8 ]) (Gen.elements seeking)
         | _ -> failwith $"unknown levels %O{levels}"
 
-    let private genArguments (levels : DeflateLevels) : Gen<Arguments> =
+    let private genSettings (levels : DeflateLevels) : Gen<DeflateSettings> =
         gen {
             let! level, strategy = genWay levels
             let! bits = Gen.frequency [ 2, Gen.constant 15 ; 2, Gen.choose (9, 14) ]
-            let! windowBits = Gen.frequency [ 3, Gen.constant -bits ; 3, Gen.elements [ bits ; bits + 16 ; 8 ] ]
-            let! memLevel = Gen.frequency [ 2, Gen.constant 8 ; 3, Gen.choose (1, 9) ]
+
+            let! format, bits =
+                Gen.frequency
+                    [
+                        3, Gen.constant (DeflateFormat.Raw, bits)
+                        3, Gen.elements [ DeflateFormat.Zlib, bits ; DeflateFormat.Gzip, bits ; DeflateFormat.Zlib, 8 ]
+                    ]
+
+            let! memoryLevel = Gen.frequency [ 2, Gen.constant 8 ; 3, Gen.choose (1, 9) ]
 
             return
-                {
-                    Level = level
-                    WindowBits = windowBits
-                    MemLevel = memLevel
-                    Strategy = strategy
+                { raw level strategy bits memoryLevel with
+                    Format = format
                 }
         }
 
@@ -402,28 +409,28 @@ module TestDeflate =
         (levels : DeflateLevels, streams : int)
         : unit
         =
-        let property (cover : string -> unit) ((arguments : Arguments, data : byte[]), calls : Call list) : unit =
-            let observed = compare arguments data (calls @ ending)
+        let property (cover : string -> unit) ((settings : DeflateSettings, data : byte[]), calls : Call list) : unit =
+            let observed = compare settings data (calls @ ending)
 
             // The stream did end, so there was nothing that this did not compare.
             observed.[observed.Length - 2].Code |> shouldEqual 1
 
             let method =
-                match arguments.Level, arguments.Strategy with
+                match settings.Level, settings.Strategy with
                 | 0, _ -> "stored"
-                | _, 2 -> "huffman"
-                | _, 3 -> "runs"
+                | _, DeflateStrategy.HuffmanOnly -> "huffman"
+                | _, DeflateStrategy.RunLength -> "runs"
                 | 1, _ -> "quick"
-                | 2, 4 -> "fast, fixed codes"
+                | 2, DeflateStrategy.Fixed -> "fast, fixed codes"
                 | 2, _ -> "fast"
                 | (3 | 4), _ -> "medium"
-                | (-1 | 5 | 6), _ -> "medium, looking ahead"
+                | (5 | 6), _ -> "medium, looking ahead"
                 | _ -> "slow"
 
             for call, result in List.zip calls (List.take calls.Length observed) do
                 cover $"%s{method} %O{call.Flush} %d{result.Code}"
 
-            if arguments.WindowBits < 0 then
+            if settings.Format = DeflateFormat.Raw then
                 let first = observed |> Seq.map _.Output |> Seq.tryFind (fun output -> output <> "")
 
                 match first with
@@ -434,7 +441,7 @@ module TestDeflate =
         let coverage =
             CoverageSample.check
                 (Config.QuickThrowOnFailure.WithMaxTest streams)
-                (Arb.fromGen (Gen.zip (Gen.zip (genArguments levels) genData) genCalls))
+                (Arb.fromGen (Gen.zip (Gen.zip (genSettings levels) genData) genCalls))
                 property
 
         // Those that choose the kind of each block, and those that do not.
@@ -501,39 +508,34 @@ module TestDeflate =
                     }
                     |> Gen.listOfLength 10
 
-                return
-                    {
-                        Level = level
-                        WindowBits = -9
-                        MemLevel = memLevel
-                        Strategy = strategy
-                    },
-                    texture,
-                    calls
+                return raw level strategy 9 memLevel, texture, calls
             }
 
-        let property (arguments : Arguments, data : byte[], calls : Call list) : unit =
-            compare arguments data (calls @ ending) |> ignore<Observed list>
+        let property (settings : DeflateSettings, data : byte[], calls : Call list) : unit =
+            compare settings data (calls @ ending) |> ignore<Observed list>
 
         Check.One (Config.QuickThrowOnFailure.WithMaxTest 6000, Prop.forAll (Arb.fromGen genCase) property)
 
+    let waysToBeginABlock : TestCaseData list =
+        [
+            0, DeflateStrategy.Default
+            6, DeflateStrategy.HuffmanOnly
+            6, DeflateStrategy.RunLength
+            1, DeflateStrategy.Default
+            2, DeflateStrategy.Default
+            6, DeflateStrategy.Default
+            7, DeflateStrategy.Default
+        ]
+        |> List.map (fun (level, strategy) -> TestCaseData (level, strategy))
+
     /// Each partial flush leaves two more bits that do not fill a byte, and how many there are decides whether a stored
     /// block's header fits.
-    [<TestCase(0, 0)>]
-    [<TestCase(6, 2)>]
-    [<TestCase(6, 3)>]
-    [<TestCase(1, 0)>]
-    [<TestCase(2, 0)>]
-    [<TestCase(6, 0)>]
-    [<TestCase(7, 0)>]
-    let ``a block is begun as on the host, whatever bits are left before it`` (level : int, strategy : int) : unit =
-        let arguments =
-            {
-                Level = level
-                WindowBits = -15
-                MemLevel = 1
-                Strategy = strategy
-            }
+    [<TestCaseSource(nameof waysToBeginABlock)>]
+    let ``a block is begun as on the host, whatever bits are left before it``
+        (level : int, strategy : DeflateStrategy)
+        : unit
+        =
+        let settings = raw level strategy 15 1
 
         for partialFlushes in 0..4 do
             // A flush is worth doing again after a call that asked for less, though that one had nothing to do.
@@ -545,7 +547,7 @@ module TestDeflate =
                 for flush in [ DeflateFlush.NoFlush ; DeflateFlush.Sync ; DeflateFlush.Finish ] do
                     for offeredIn in [ 0 ; 1 ; 4 ; 600 ] do
                         before @ [ call offeredIn offeredOut flush ] @ ending
-                        |> compare arguments (Array.init 600 byte<int>)
+                        |> compare settings (Array.init 600 byte<int>)
                         |> ignore<Observed list>
 
     /// zlib's fastest level looks at the latest place with a hash and no other, so it misses a repeat if a later place has
@@ -568,13 +570,7 @@ module TestDeflate =
         Array.blit repeated 0 data 10 4
         Array.blit repeated 0 data 600 4
 
-        let arguments =
-            {
-                Level = 1
-                WindowBits = -15
-                MemLevel = 1
-                Strategy = 0
-            }
+        let settings = raw 1 DeflateStrategy.Default 15 1
 
         let observed =
             [
@@ -582,7 +578,7 @@ module TestDeflate =
                 call 1 1000 DeflateFlush.NoFlush
             ]
             @ ending
-            |> compare arguments data
+            |> compare settings data
 
         observed.[0].Consumed |> shouldEqual offeredIn
 
@@ -614,13 +610,7 @@ module TestDeflate =
     [<TestCase 5>]
     [<TestCase 6>]
     let ``a place that was indexed and forgotten is treated as on the host`` (level : int) : unit =
-        let arguments =
-            {
-                Level = level
-                WindowBits = -15
-                MemLevel = 1
-                Strategy = 0
-            }
+        let settings = raw level DeflateStrategy.Default 15 1
 
         let four = [ 1uy ; 2uy ; 3uy ; 4uy ]
         let repeated = four @ [ 5uy ] @ four @ [ 6uy ] @ four @ [ 6uy ; 7uy ]
@@ -647,7 +637,7 @@ module TestDeflate =
                 |> Array.ofList
 
             call data.Length 10 DeflateFlush.NoFlush :: ending
-            |> compare arguments data
+            |> compare settings data
             |> ignore<Observed list>
 
     /// zlib's lazy levels hold a repeat back until they have looked for a longer one from the next byte on, and the window can
@@ -662,20 +652,14 @@ module TestDeflate =
     [<TestCase(7, 1024)>]
     [<TestCase(8, 1024)>]
     let ``a repeat held back as the window moves is written as on the host`` (level : int, length : int) : unit =
-        let arguments =
-            {
-                Level = level
-                WindowBits = -9
-                MemLevel = 8
-                Strategy = 0
-            }
+        let settings = raw level DeflateStrategy.Default 9 8
 
         for place in 755..770 do
             let random = Random place
             let data = Array.init length (fun _ -> byte<int> (random.Next 256))
             Array.blit data (place - 250) data place 10
 
-            compare arguments data ending |> ignore<Observed list>
+            compare settings data ending |> ignore<Observed list>
 
     /// How far zlib's lazy levels look for a repeat, at the edges of each limit: `places` places, or a quarter as many for one to
     /// beat a repeat of `goodEnough` bytes, and none to beat one of `improvable`.
@@ -689,13 +673,7 @@ module TestDeflate =
         (level : int, places : int, goodEnough : int, improvable : int, longEnough : int)
         : unit
         =
-        let arguments =
-            {
-                Level = level
-                WindowBits = -15
-                MemLevel = 9
-                Strategy = 0
-            }
+        let settings = raw level DeflateStrategy.Default 15 9
 
         let run (length : int) : byte[] = Array.replicate (min length 258) 1uy
 
@@ -727,7 +705,7 @@ module TestDeflate =
                     junk ()
                     Array.init 300 (fun _ -> byte<int> (random.Next 256))
                 ]
-            |> fun data -> compare arguments data ending
+            |> fun data -> compare settings data ending
             |> ignore<Observed list>
 
         // The furthest repeat's own places, and those of the one held, are among those counted.
@@ -754,26 +732,23 @@ module TestDeflate =
         let data = Array.init 1000 (fun i -> byte<int> (i * i / 7))
 
         for level in 1..8 do
-            for windowBits, header in [ 15, 2 ; 31, 10 ] do
+            for format, header in [ DeflateFormat.Zlib, 2 ; DeflateFormat.Gzip, 10 ] do
                 for flush in [ DeflateFlush.NoFlush ; DeflateFlush.Sync ; DeflateFlush.Finish ] do
-                    let arguments =
-                        {
-                            Level = level
-                            WindowBits = windowBits
-                            MemLevel = 8
-                            Strategy = 0
+                    let settings =
+                        { raw level DeflateStrategy.Default 15 8 with
+                            Format = format
                         }
 
                     // One that was told to finish takes no more input.
                     let next = if flush = DeflateFlush.Finish then 0 else 300
 
                     [ call 300 header flush ; call next 1000 flush ] @ ending
-                    |> compare arguments (if next = 0 then Array.truncate 300 data else data)
+                    |> compare settings (if next = 0 then Array.truncate 300 data else data)
                     |> ignore<Observed list>
 
     /// What `calls` over `data` output from a compressor that has made nothing else.
-    let private outputAfresh (arguments : Arguments) (data : byte[]) (calls : Call list) : string list =
-        let mutable state = parameters arguments |> Deflate.start build
+    let private outputAfresh (settings : DeflateSettings) (data : byte[]) (calls : Call list) : string list =
+        let mutable state = parameters settings |> Deflate.start build
         let mutable offset = 0
 
         [
@@ -847,24 +822,27 @@ module TestDeflate =
                 return data.[start .. start + length - 1], List.take taken calls @ ended
             }
 
-        let genCase : Gen<Arguments * (byte[] * Call list) list> =
+        let genCase : Gen<DeflateSettings * (byte[] * Call list) list> =
             gen {
-                let! arguments = genArguments levels
-                let! windowBits = Gen.frequency [ 3, Gen.constant -9 ; 1, Gen.constant arguments.WindowBits ]
+                let! settings = genSettings levels
+
+                let small =
+                    { settings with
+                        Format = DeflateFormat.Raw
+                        Window = HostZlib.window 9
+                    }
+
+                let! settings = Gen.frequency [ 3, Gen.constant small ; 1, Gen.constant settings ]
                 let! length = Gen.elements [ 60 ; 700 ; 5000 ]
                 let! data = Gen.oneof [ genTexture length ; genRepetitive length ]
                 let! count = Gen.choose (2, 4)
                 let! streams = Gen.listOfLength count (genStream data)
 
-                return
-                    { arguments with
-                        WindowBits = windowBits
-                    },
-                    streams
+                return settings, streams
             }
 
-        let property (cover : string -> unit) (arguments : Arguments, streams : (byte[] * Call list) list) : unit =
-            let observed = compareReset HostZlib.net11Compressor.Value arguments streams
+        let property (cover : string -> unit) (settings : DeflateSettings, streams : (byte[] * Call list) list) : unit =
+            let observed = compareReset HostZlib.net11Compressor.Value settings streams
 
             for (_, before), ((data, calls), after) in List.zip streams observed |> List.pairwise do
                 let ended = before |> List.exists (fun call -> call.Code = 1)
@@ -878,9 +856,9 @@ module TestDeflate =
                             "after an unfinished stream"
                     )
 
-                if List.map _.Output after <> outputAfresh arguments data calls then
+                if List.map _.Output after <> outputAfresh settings data calls then
                     cover "affected by an earlier stream"
-                    cover $"level %d{arguments.Level} affected"
+                    cover $"level %d{settings.Level} affected"
 
         let coverage =
             CoverageSample.check (Config.QuickThrowOnFailure.WithMaxTest cases) (Arb.fromGen genCase) property
@@ -896,85 +874,73 @@ module TestDeflate =
         if levels = DeflateLevels.OneToSix then
             coverage.Count "level 1 affected" |> shouldBeGreaterThan 5
 
-    /// `None` for arguments that only the host implements.
-    let private isAccepted (arguments : Arguments) (method : int) : bool option =
-        match
-            DeflateParameters.ofArguments
-                arguments.Level
-                method
-                arguments.WindowBits
-                arguments.MemLevel
-                arguments.Strategy
-        with
-        | DeflateArguments.Valid _ -> Some true
-        | DeflateArguments.Invalid -> Some false
-        | DeflateArguments.Unimplemented _ -> None
-
     [<Test>]
-    let ``the arguments that the host refuses are refused`` () : unit =
+    let ``the settings that the host refuses are refused`` () : unit =
         let extremes = [ Int32.MinValue ; Int32.MaxValue ]
 
-        let check (arguments : Arguments) (method : int) : unit =
-            let mutable stream = HostZlib.ZStream ()
+        for format in [ DeflateFormat.Raw ; DeflateFormat.Zlib ; DeflateFormat.Gzip ] do
+            for bits in 8..15 do
+                for memoryLevel in [ -1 ; 0 ; 1 ; 9 ; 10 ] @ extremes do
+                    // -1 is not a level, though it is how `deflateInit2` is asked for the default one.
+                    for level in [ -2 ; 0 ; 1 ; 9 ; 10 ] @ extremes do
+                        for strategy in DeflateStrategy.HuffmanOnly :: DeflateStrategy.RunLength :: seeking do
+                            let settings =
+                                { raw level strategy bits memoryLevel with
+                                    Format = format
+                                }
 
-            let code =
-                HostZlib.deflateInit2 (
-                    &stream,
-                    arguments.Level,
-                    method,
-                    arguments.WindowBits,
-                    arguments.MemLevel,
-                    arguments.Strategy
-                )
+                            let mutable stream = HostZlib.ZStream ()
 
-            HostZlib.deflateEnd &stream |> ignore<int>
+                            let code =
+                                HostZlib.deflateInit2 (
+                                    &stream,
+                                    level,
+                                    8,
+                                    HostZlib.deflateWindowBits format settings.Window,
+                                    memoryLevel,
+                                    HostZlib.strategyNumber strategy
+                                )
 
-            if code <> 0 then
-                code |> shouldEqual -2
+                            HostZlib.deflateEnd &stream |> ignore<int>
 
-            match isAccepted arguments method with
-            | Some accepted -> accepted |> shouldEqual (code = 0)
-            | None -> code |> shouldEqual 0
+                            match DeflateParameters.create settings with
+                            | Ok _
+                            | Error DeflateSettingsError.LevelNotImplemented -> code |> shouldEqual 0
+                            | Error _ -> code |> shouldEqual -2
 
-        for windowBits in [ -18 .. 34 ] @ extremes do
-            for memLevel in [ -1 ; 0 ; 1 ; 9 ; 10 ] @ extremes do
-                for level in [ -2 .. 1 ] @ [ 9 ; 10 ] @ extremes do
-                    for strategy in [ -1 .. 5 ] @ extremes do
-                        let arguments =
-                            {
-                                Level = level
-                                WindowBits = windowBits
-                                MemLevel = memLevel
-                                Strategy = strategy
-                            }
+    [<Test>]
+    let ``an error says what is wrong with the settings`` () : unit =
+        let refusal (settings : DeflateSettings) : DeflateSettingsError option =
+            match DeflateParameters.create settings with
+            | Ok _ -> None
+            | Error error -> Some error
 
-                        check arguments 8
+        for strategy in DeflateStrategy.HuffmanOnly :: DeflateStrategy.RunLength :: seeking do
+            for level in [ -1 ; 10 ] do
+                raw level strategy 15 8
+                |> refusal
+                |> shouldEqual (Some DeflateSettingsError.LevelOutOfRange)
 
-        for method in [ 0 ; 7 ; 9 ] @ extremes do
-            check
-                {
-                    Level = 0
-                    WindowBits = 15
-                    MemLevel = 8
-                    Strategy = 0
+            for memoryLevel in [ 0 ; 10 ] do
+                raw 6 strategy 15 memoryLevel
+                |> refusal
+                |> shouldEqual (Some DeflateSettingsError.MemoryLevelOutOfRange)
+
+            for format in [ DeflateFormat.Raw ; DeflateFormat.Gzip ] do
+                { raw 6 strategy 8 8 with
+                    Format = format
                 }
-                method
+                |> refusal
+                |> shouldEqual (Some DeflateSettingsError.WindowTooSmall)
 
-    [<Test>]
-    let ``the level that searches hardest is refused, and says so`` () : unit =
-        for strategy in [ 0 ; 1 ; 4 ] do
-            DeflateParameters.ofArguments 9 8 15 8 strategy
-            |> shouldEqual (DeflateArguments.Unimplemented $"level 9 with strategy %d{strategy}")
-
-    /// The numbers of zlib.h, and those on either side of them.
-    [<Test>]
-    let ``flushes are numbered as zlib numbers them`` () : unit =
-        for number in -2 .. 8 do
-            match DeflateFlush.ofInt number with
-            | Some flush ->
-                (number >= 0 && number <= 5) |> shouldEqual true
-                flushNumber flush |> shouldEqual number
-            | None -> (number < 0 || number > 5) |> shouldEqual true
+            raw 9 strategy 15 8
+            |> refusal
+            |> shouldEqual (
+                if List.contains strategy seeking then
+                    Some DeflateSettingsError.LevelNotImplemented
+                else
+                    None
+            )
 
     /// zlib never gives a code fewer than two symbols (`build_tree`): it adds the first that it can from 0, 1 and 2.
     [<TestCase("", "0 1", 1)>]
@@ -1003,11 +969,11 @@ module TestDeflate =
     /// A run fills an outcome's arrays afresh, so an old state can be run again.
     [<Test>]
     let ``running a state leaves it as it was`` () : unit =
-        let genAnyArguments =
+        let genAnySettings =
             Gen.elements [ DeflateLevels.Zero ; DeflateLevels.OneToSix ; DeflateLevels.SevenAndEight ]
-            |> Gen.bind genArguments
+            |> Gen.bind genSettings
 
-        let property ((arguments : Arguments, data : byte[]), calls : Call list) : unit =
+        let property ((settings : DeflateSettings, data : byte[]), calls : Call list) : unit =
             let run (state : DeflateState, offset : int) (call : Call) : (DeflateState * int) * string =
                 let offered = min call.OfferedIn (data.Length - offset)
 
@@ -1019,7 +985,7 @@ module TestDeflate =
 
                 (outcome.State, offset + int<int64> outcome.Consumed), Convert.ToHexString (outcome.Output.AsSpan ())
 
-            let start = Deflate.start build (parameters arguments), 0
+            let start = Deflate.start build (parameters settings), 0
 
             let outputs, _ =
                 List.mapFold (fun state call -> run state call |> fun (s, o) -> o, s) start calls
@@ -1031,5 +997,5 @@ module TestDeflate =
 
         Check.One (
             Config.QuickThrowOnFailure.WithMaxTest 100,
-            Prop.forAll (Arb.fromGen (Gen.zip (Gen.zip genAnyArguments genData) genCalls)) property
+            Prop.forAll (Arb.fromGen (Gen.zip (Gen.zip genAnySettings genData) genCalls)) property
         )

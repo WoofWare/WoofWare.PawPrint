@@ -185,7 +185,7 @@ public static unsafe class Program
 
     /// *Measured* on .NET 11: the shim clears the message, and moves nothing else in the stream. .NET 10 exports no such
     /// function.
-    [<TestCase("Store(s); s->AvailIn = 0; if (Deflate(s, 2) != 0 || Deflate(s, 2) != -5 || s->Msg == 0) return 2; byte* p = s->NextOut; if (DeflateReset(s) != 0 || s->Msg != 0 || s->NextOut != p || s->AvailOut != 59) return 3; s->AvailIn = 17; return Deflate(s, 4) == 1 && s->AvailOut == 37 && DeflateEnd(s) == 0 ? 0 : 4;")>]
+    [<TestCase("Store(s); s->AvailIn = 0; if (Deflate(s, 2) != 0 || Deflate(s, 2) != -5 || s->Msg == 0) return 2; byte* p = s->NextOut; if (DeflateReset(s) != 0 || s->Msg != 0 || s->NextOut != p || s->AvailOut != 59) return 3; s->AvailIn = 17; return Deflate(s, 4) == 1 && s->AvailOut == 37 && s->Msg == 0 && DeflateEnd(s) == 0 ? 0 : 4;")>]
     [<TestCase("return DeflateInit(s, 99, 8, 15, 8, 0) == -2 && DeflateReset(s) == -2 && s->Msg == 0 && DeflateEnd(s) == -2 ? 0 : 2;")>]
     let ``a reset answers as zlib does, where it is exported`` (body : string) : unit =
         match FrameworkUnderTest.runtime () with
