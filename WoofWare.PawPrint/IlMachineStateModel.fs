@@ -66,6 +66,15 @@ type RuntimeSetup =
         CheckFrameStackShapes : bool
     }
 
+/// What stands for one of Brotli's own `BrotliDecoderState`s.
+type BrotliContext =
+    {
+        Decoder : BrotliDecoderState
+        /// Whether a call has offered room for output but no buffer. Brotli answers that call and every one after it with an
+        /// error, and does nothing else.
+        HadBadArguments : bool
+    }
+
 /// Memory of the guest's that Zstandard refers to, and reads when a frame needs what is there.
 type ZstandardReference =
     {
@@ -102,7 +111,7 @@ type RuntimeHandles =
         ZLibStreams : ZLibStreamRegistry
         /// Every live `BrotliDecoderState` the compression natives have handed out to the guest, keyed by the native
         /// block whose address the guest holds.
-        BrotliDecoders : ImmutableDictionary<NativeMemoryBlockId, BrotliDecoderState>
+        BrotliDecoders : ImmutableDictionary<NativeMemoryBlockId, BrotliContext>
         /// Every live `ZSTD_DCtx`, likewise.
         ZstandardDecoders : ImmutableDictionary<NativeMemoryBlockId, ZstandardContext>
         /// Every live `ZSTD_CDict` and `ZSTD_DDict`, likewise.
@@ -333,7 +342,7 @@ type IlMachineState =
     member this.TypeHandles : TypeHandleRegistry = this.Handles.TypeHandles
     member this.ZLibStreams : ZLibStreamRegistry = this.Handles.ZLibStreams
 
-    member this.BrotliDecoders : ImmutableDictionary<NativeMemoryBlockId, BrotliDecoderState> =
+    member this.BrotliDecoders : ImmutableDictionary<NativeMemoryBlockId, BrotliContext> =
         this.Handles.BrotliDecoders
 
     member this.ZstandardDecoders : ImmutableDictionary<NativeMemoryBlockId, ZstandardContext> =

@@ -127,8 +127,8 @@ type private InflateMode =
     | GzipComment of flags : uint32
     | GzipHeaderCrc of flags : uint32
     | DictionaryId
-    /// The header asked for a preset dictionary. Nothing supplies one: the shim does not export
-    /// `inflateSetDictionary`.
+    /// The header asked for a preset dictionary. Nothing supplies one, because there is no
+    /// `inflateSetDictionary` here.
     | AwaitingDictionary
     | BlockHeader
     | StoredLength

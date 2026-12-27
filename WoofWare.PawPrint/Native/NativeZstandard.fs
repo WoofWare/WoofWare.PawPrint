@@ -41,7 +41,19 @@ module NativeZstandard =
         answerWith (sizeValue value)
 
     let private answerError (error : ZstandardError) : NativeCallContext -> IlMachineState -> NativeHandlerResult =
-        answerSize (ZstandardError.toResult error)
+        answerSize (ZstandardResult.ofError error)
+
+    let private outputOf (pointer : BufferPointer) (size : uint64) : ZstandardOutput =
+        if NativeCompression.isNull pointer then
+            ZstandardOutput.Null size
+        else
+            ZstandardOutput.Room size
+
+    /// What Zstandard answers of whole frames.
+    let private sizeOf (decompressed : ZstandardDecompressed) : uint64 =
+        match decompressed.Error with
+        | None -> uint64<int> decompressed.Output.Length
+        | Some error -> ZstandardResult.ofError error
 
     let private withDecoders
         (decoders : ImmutableDictionary<NativeMemoryBlockId, ZstandardContext>)
@@ -699,7 +711,7 @@ module NativeZstandard =
             let dictionary, readOfDictionary = readerOf ctx operation context.Reference state
 
             let outcome =
-                ZstandardDecoder.run dictionary given (NativeCompression.isNull target) room context.Decoder
+                ZstandardDecoder.run dictionary given (outputOf target room) context.Decoder
 
             let cells =
                 [
@@ -718,11 +730,6 @@ module NativeZstandard =
                     state
                 else
                     GuestStruct.store ctx buffer PositionOffset 8 (sizeValue (position + uint64<int64> count)) state
-
-            let result =
-                match outcome.Answer with
-                | Ok result -> result
-                | Error error -> ZstandardError.toResult error
 
             state
             |> writeOutput
@@ -743,7 +750,7 @@ module NativeZstandard =
             )
             |> move input inputPosition outcome.Consumed
             |> move output outputPosition outcome.Produced
-            |> answerSize result ctx
+            |> answerSize (ZstandardResult.ofResult outcome.Answer) ctx
         | _ -> NativeCall.refuseDeclaration ctx "nuint (nint, ZstdOutBuffer*, ZstdInBuffer*)"
 
     let private decompress (ctx : NativeCallContext) : NativeHandlerResult =
@@ -772,17 +779,11 @@ module NativeZstandard =
             let size = NativeSystemNative.sizeArgument operation instruction.Arguments.[3]
             let given, asked = inputFrom ctx operation input size state
 
-            let bytes, error =
-                ZstandardDecoder.decompress given (NativeCompression.isNull output) room
-
-            let result =
-                match error with
-                | None -> uint64<int> bytes.Length
-                | Some error -> ZstandardError.toResult error
+            let decompressed = ZstandardDecoder.decompress given (outputOf output room)
 
             state
-            |> writeOutput ctx operation (input, asked.Value) None (output, room) [] bytes
-            |> answerSize result ctx
+            |> writeOutput ctx operation (input, asked.Value) None (output, room) [] decompressed.Output
+            |> answerSize (sizeOf decompressed) ctx
         | _ -> NativeCall.refuseDeclaration ctx "nuint (byte*, nuint, byte*, nuint)"
 
     let private decompressUsingDDict (ctx : NativeCallContext) : NativeHandlerResult =
@@ -819,22 +820,23 @@ module NativeZstandard =
             let content, readOfDictionary =
                 readerOf ctx operation (Option.map snd dictionary) state
 
-            let bytes, error, decoder =
+            let decompressed, decoder =
                 ZstandardDecoder.decompressWith
                     (Option.map fst dictionary)
                     content
                     given
-                    (NativeCompression.isNull output)
-                    room
+                    (outputOf output room)
                     context.Decoder
 
-            let result =
-                match error with
-                | None -> uint64<int> bytes.Length
-                | Some error -> ZstandardError.toResult error
-
             state
-            |> writeOutput ctx operation (input, asked.Value) (readOfDictionary ()) (output, room) [] bytes
+            |> writeOutput
+                ctx
+                operation
+                (input, asked.Value)
+                (readOfDictionary ())
+                (output, room)
+                []
+                decompressed.Output
             |> withDecoders (
                 state.ZstandardDecoders.SetItem (
                     block,
@@ -843,7 +845,7 @@ module NativeZstandard =
                     }
                 )
             )
-            |> answerSize result ctx
+            |> answerSize (sizeOf decompressed) ctx
         | _ -> NativeCall.refuseDeclaration ctx "nuint (nint, byte*, nuint, byte*, nuint, nint)"
 
     let private decompressBound (ctx : NativeCallContext) : NativeHandlerResult =
@@ -864,7 +866,8 @@ module NativeZstandard =
             let size = NativeSystemNative.sizeArgument operation instruction.Arguments.[1]
             let given, _ = inputFrom ctx operation input size state
 
-            let bound = ZstandardDecoder.bound given
+            // `ZSTD_CONTENTSIZE_ERROR`.
+            let bound = ZstandardDecoder.bound given |> Option.defaultValue (0UL - 2UL)
             answerWith (EvalStackValue.Int64 (Int64Source.Verbatim (int64<uint64> bound))) ctx state
         | _ -> NativeCall.refuseDeclaration ctx "ulong (byte*, nuint)"
 
@@ -881,7 +884,7 @@ module NativeZstandard =
             let result =
                 NativeSystemNative.sizeArgument "ZSTD_isError" instruction.Arguments.[0]
 
-            NativeCompression.answer (if ZstandardError.isError result then 1 else 0) ctx state
+            NativeCompression.answer (if ZstandardResult.isError result then 1 else 0) ctx state
         | _ -> NativeCall.refuseDeclaration ctx "uint (nuint)"
 
     let private getErrorName (ctx : NativeCallContext) : NativeHandlerResult =
@@ -897,7 +900,7 @@ module NativeZstandard =
             let result = NativeSystemNative.sizeArgument operation instruction.Arguments.[0]
 
             let message, state =
-                NativeCompression.messageValue operation (Some (ZstandardError.describe result)) state
+                NativeCompression.messageValue operation (Some (ZstandardResult.describe result)) state
 
             answerWith message ctx state
         | _ -> NativeCall.refuseDeclaration ctx "nint (nuint)"
