@@ -71,10 +71,11 @@ with one is store it, compare it and pass it back.
 The hashes, HMAC and PBKDF2 are small, and follow SHA-256: F# in this repository, tested against the host. AES-GCM and
 the public-key algorithms are a larger commitment.
 
-1. **F# in this repository (chosen, for everything).** Immutable state, no dependency, and the host as an oracle for
+1. **F# in this repository (chosen, for everything, until 2026-12-27).** Immutable state, no dependency, and the host as an oracle for
    every input. RSA needs only `BigInteger`; elliptic curves need field and point arithmetic for each curve family.
-2. **A package of our own**, as `WoofWare.CorrectlyRoundedMath` is for `System.Math`. The same code, usable by others, at
-   the cost of a release for each change. The code needs nothing from PawPrint, so moving it out later is mechanical.
+2. **A package of our own (since 2026-12-27)**, as `WoofWare.CorrectlyRoundedMath` is for `System.Math`. The same code,
+   usable by others, at the cost of a release for each change. It was written here first, and
+   `docs/plans/2026-12-26-deterministic-crypto-package.md` has how it was moved out.
 3. **BouncyCastle.** Managed, and covers everything here. It becomes a dependency of a published package; its running
    states are mutable objects, which an interpreter state must copy at each step rather than hold; and where it chooses
    differently from OpenSSL, the choice is not ours to change.

@@ -338,7 +338,16 @@ public unsafe class Program
             if (Decrypt(key, IntPtr.Zero, p, 128, 1, sha256, p, 128) != 2 || p[0] != 'h' || p[1] != 'i') return 9;
             if (Encrypt(key, IntPtr.Zero, null, 0, 0, IntPtr.Zero, p, 128) != 128) return 10;
             if (Decrypt(key, IntPtr.Zero, p, 128, 0, IntPtr.Zero, p, 128) != 0) return 11;
+            // A ciphertext above the modulus is found before the key is used, even if it is not really one.
+            byte[] compositeDer = Convert.FromHexString("COMPOSITE");
+            IntPtr composite;
+            fixed (byte* d = compositeDer) composite = DecodePrivate(d, compositeDer.Length, 6);
+            if (composite == IntPtr.Zero) return 12;
+            for (int i = 0; i < 128; i++) p[i] = 0xFF;
+            if (Decrypt(composite, IntPtr.Zero, p, 128, 0, IntPtr.Zero, p, 128) != -1) return 13;
+            if (Decrypt(composite, IntPtr.Zero, p, 128, 1, sha256, p, 128) != -1) return 14;
 """
+                .Replace ("COMPOSITE", TestRsaSignatureNatives.compositeKey)
 
         (run version $"RsaEncryptionHandRolled%O{version}.cs" (handRolled body)).LatchedExitCode
         |> shouldEqual 0

@@ -169,6 +169,7 @@ public unsafe class Program
     [DllImport(Lib, EntryPoint = "CryptoNative_EnsureOpenSslInitialized")] static extern int EnsureOpenSslInitialized();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpSha256")] static extern IntPtr EvpSha256();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpAes128Cbc")] static extern IntPtr EvpAes128Cbc();
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpAes128Cfb128")] static extern IntPtr EvpAes128Cfb128();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpDes3Cbc")] static extern IntPtr EvpDes3Cbc();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpCipherCreate2")] static extern IntPtr Create(IntPtr type, byte* key, int keyLength, byte* iv, int enc);
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpCipherDestroy")] static extern void Destroy(IntPtr ctx);
@@ -381,6 +382,13 @@ public class Program
             if (Update(ctx, null, &length, zero, 15) != 1 || length != 0) return 22;
             if (Update(ctx, p + 33, &length, p + 32, 1) != 1 || length != 16) return 23;
             for (int i = 0; i < 16; i++) if (buffer[33 + i] != expected[i]) return 24;
+
+            // CFB can stop inside a block. It is CoreLib that refuses such a message.
+            IntPtr cfb = Create(EvpAes128Cfb128(), zero, 128, zero, 1);
+            if (SetPadding(cfb, 0) != 1) return 25;
+            if (Update(cfb, p, &length, zero, 5) != 1 || length != 5) return 26;
+            if (Final(cfb, null, &length) != 1 || length != 0) return 27;
+            Destroy(cfb);
 
             Destroy(ctx);
             Destroy(IntPtr.Zero);

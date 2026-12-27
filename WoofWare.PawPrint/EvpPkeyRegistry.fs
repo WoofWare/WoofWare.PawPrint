@@ -1,5 +1,7 @@
 namespace WoofWare.PawPrint
 
+open WoofWare.DeterministicCrypto
+
 /// What an `EC_KEY` has.
 [<RequireQualifiedAccess>]
 type EcKeyContent =
@@ -27,20 +29,96 @@ type EcKeyObject =
 
 type EcKeyRegistry = OpenSslObjectTable<EcKeyHandle, EcKeyObject>
 
-/// An RSA key, which OpenSSL holds in the same structure whether or not there is a private half.
+/// The numbers of an RSA key, or of half of one, which make a key or do not.
 [<RequireQualifiedAccess>]
+type ImportedRsa<'key, 'numbers> =
+    | Key of 'key
+    /// They do not, for this reason.
+    | NotKey of 'numbers * RsaKeyFault
+
+/// An RSA key, which OpenSSL holds in the same structure whether or not there is a private half. The shim imports numbers
+/// that do not make a key, so neither half has to be one.
 type RsaKeyContent =
-    | Public of RsaPublicKey
-    | Private of RsaPrivateKey
+    private
+        {
+            PublicHalf : ImportedRsa<RsaPublicKey, RsaPublicNumbers>
+            PrivateHalf : ImportedRsa<RsaPrivateKey, RsaPrivateNumbers> option
+        }
 
 [<RequireQualifiedAccess>]
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
 module RsaKeyContent =
-    /// The public half.
-    let publicKey (key : RsaKeyContent) : RsaPublicKey =
-        match key with
-        | RsaKeyContent.Public key -> key
-        | RsaKeyContent.Private key -> key.Public
+    let private publicHalfOf (numbers : RsaPublicNumbers) : ImportedRsa<RsaPublicKey, RsaPublicNumbers> =
+        match RsaPublicKey.ofNumbers numbers with
+        | Ok key -> ImportedRsa.Key key
+        | Error fault -> ImportedRsa.NotKey (numbers, fault)
+
+    /// A key with these numbers and no private half. If they do not make a key, `refusal` says whether that is an error.
+    /// To find whether they do takes much longer than to use one.
+    let ofPublicNumbers
+        (refusal : RsaKeyFault -> 'refusal option)
+        (numbers : RsaPublicNumbers)
+        : Result<RsaKeyContent, 'refusal>
+        =
+        let content =
+            {
+                PublicHalf = publicHalfOf numbers
+                PrivateHalf = None
+            }
+
+        match content.PublicHalf with
+        | ImportedRsa.Key _ -> Ok content
+        | ImportedRsa.NotKey (_, fault) ->
+            match refusal fault with
+            | Some refusal -> Error refusal
+            | None -> Ok content
+
+    let ofPrivateKey (key : RsaPrivateKey) : RsaKeyContent =
+        {
+            PublicHalf = ImportedRsa.Key (RsaPrivateKey.publicKey key)
+            PrivateHalf = Some (ImportedRsa.Key key)
+        }
+
+    /// A key with these numbers. If they do not make a key, `refusal` says whether that is an error. To find whether they
+    /// do takes much longer than to use one.
+    let ofPrivateNumbers
+        (refusal : RsaKeyFault -> 'refusal option)
+        (numbers : RsaPrivateNumbers)
+        : Result<RsaKeyContent, 'refusal>
+        =
+        match RsaPrivateKey.ofNumbers numbers with
+        | Ok key -> Ok (ofPrivateKey key)
+        | Error fault ->
+
+        match refusal fault with
+        | Some refusal -> Error refusal
+        | None ->
+            // Only now, because it takes long for a large modulus.
+            Ok
+                {
+                    PublicHalf = publicHalfOf numbers.Public
+                    PrivateHalf = Some (ImportedRsa.NotKey (numbers, fault))
+                }
+
+    let publicHalf (content : RsaKeyContent) : ImportedRsa<RsaPublicKey, RsaPublicNumbers> = content.PublicHalf
+
+    /// `None` if there is none.
+    let privateHalf (content : RsaKeyContent) : ImportedRsa<RsaPrivateKey, RsaPrivateNumbers> option =
+        content.PrivateHalf
+
+    let publicNumbers (content : RsaKeyContent) : RsaPublicNumbers =
+        match content.PublicHalf with
+        | ImportedRsa.Key key -> RsaPublicKey.numbers key
+        | ImportedRsa.NotKey (numbers, _) -> numbers
+
+    /// `None` if there is no private half.
+    let privateNumbers (content : RsaKeyContent) : RsaPrivateNumbers option =
+        content.PrivateHalf
+        |> Option.map (fun half ->
+            match half with
+            | ImportedRsa.Key key -> RsaPrivateKey.numbers key
+            | ImportedRsa.NotKey (numbers, _) -> numbers
+        )
 
 /// The key that an `EVP_PKEY` has.
 [<RequireQualifiedAccess>]

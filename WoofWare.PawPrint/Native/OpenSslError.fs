@@ -1,5 +1,7 @@
 namespace WoofWare.PawPrint
 
+open WoofWare.DeterministicCrypto
+
 /// Why a hash cannot be signed with an elliptic curve key.
 [<RequireQualifiedAccess>]
 type EcdsaSigningFailure =
@@ -65,16 +67,16 @@ module OpenSslError =
             OpenSslError.PassedNullParameter
             OpenSslError.HkdfNoOutput
             OpenSslError.HkdfWrongOutputLength
-            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.OutOfRange)
+            OpenSslError.InvalidRsaKey OpenSslRsaKeyFault.OutOfRange
             OpenSslError.InvalidRsaKey OpenSslRsaKeyFault.ModulusTooLarge
-            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.BadPublicExponent)
-            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.ModulusIsNotProduct)
-            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.PrimeIsOne)
-            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.ExponentsAreNotInverse)
-            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.BadDP)
-            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.BadDQ)
-            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.PrimesNotCoprime)
-            OpenSslError.InvalidRsaKey (OpenSslRsaKeyFault.Numbers RsaKeyFault.BadInverseQ)
+            OpenSslError.InvalidRsaKey OpenSslRsaKeyFault.BadPublicExponent
+            OpenSslError.InvalidRsaKey OpenSslRsaKeyFault.ModulusIsNotProduct
+            OpenSslError.InvalidRsaKey OpenSslRsaKeyFault.PrimeIsOne
+            OpenSslError.InvalidRsaKey OpenSslRsaKeyFault.ExponentsAreNotInverse
+            OpenSslError.InvalidRsaKey OpenSslRsaKeyFault.BadDP
+            OpenSslError.InvalidRsaKey OpenSslRsaKeyFault.BadDQ
+            OpenSslError.InvalidRsaKey OpenSslRsaKeyFault.PrimesNotCoprime
+            OpenSslError.InvalidRsaKey OpenSslRsaKeyFault.BadInverseQ
             OpenSslError.RsaSigning OpenSslRsaSigningFailure.NoPrivateKey
             OpenSslError.RsaSigning OpenSslRsaSigningFailure.WrongHashLength
             OpenSslError.RsaSigning (OpenSslRsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pkcs1)
@@ -121,16 +123,16 @@ module OpenSslError =
                 (fun reason _ _ text -> 0x01800000u + reason, $"bignum routines::%s{text}")
 
         match fault with
-        | OpenSslRsaKeyFault.Numbers RsaKeyFault.OutOfRange -> evp 0x72u "decode error"
+        | OpenSslRsaKeyFault.OutOfRange -> evp 0x72u "decode error"
         | OpenSslRsaKeyFault.ModulusTooLarge -> rsa 0x69u "modulus too large"
-        | OpenSslRsaKeyFault.Numbers RsaKeyFault.BadPublicExponent -> rsa 0x65u "bad e value"
-        | OpenSslRsaKeyFault.Numbers RsaKeyFault.ModulusIsNotProduct -> rsa 0x7Fu "n does not equal p q"
-        | OpenSslRsaKeyFault.Numbers RsaKeyFault.PrimeIsOne -> bignum 0x67u "BN_div" 0x6Bu "div by zero"
-        | OpenSslRsaKeyFault.Numbers RsaKeyFault.ExponentsAreNotInverse -> rsa 0x7Bu "d e not congruent to 1"
-        | OpenSslRsaKeyFault.Numbers RsaKeyFault.BadDP -> rsa 0x7Cu "dmp1 not congruent to d"
-        | OpenSslRsaKeyFault.Numbers RsaKeyFault.BadDQ -> rsa 0x7Du "dmq1 not congruent to d"
-        | OpenSslRsaKeyFault.Numbers RsaKeyFault.PrimesNotCoprime -> bignum 0x6Cu "BN_mod_inverse" 0x6Eu "no inverse"
-        | OpenSslRsaKeyFault.Numbers RsaKeyFault.BadInverseQ -> rsa 0x7Eu "iqmp not inverse of q"
+        | OpenSslRsaKeyFault.BadPublicExponent -> rsa 0x65u "bad e value"
+        | OpenSslRsaKeyFault.ModulusIsNotProduct -> rsa 0x7Fu "n does not equal p q"
+        | OpenSslRsaKeyFault.PrimeIsOne -> bignum 0x67u "BN_div" 0x6Bu "div by zero"
+        | OpenSslRsaKeyFault.ExponentsAreNotInverse -> rsa 0x7Bu "d e not congruent to 1"
+        | OpenSslRsaKeyFault.BadDP -> rsa 0x7Cu "dmp1 not congruent to d"
+        | OpenSslRsaKeyFault.BadDQ -> rsa 0x7Du "dmq1 not congruent to d"
+        | OpenSslRsaKeyFault.PrimesNotCoprime -> bignum 0x6Cu "BN_mod_inverse" 0x6Eu "no inverse"
+        | OpenSslRsaKeyFault.BadInverseQ -> rsa 0x7Eu "iqmp not inverse of q"
 
     /// The code and text of a failure to sign, the text without the code.
     let private rsaSigningReport (version : OpenSslVersion) (failure : OpenSslRsaSigningFailure) : uint32 * string =

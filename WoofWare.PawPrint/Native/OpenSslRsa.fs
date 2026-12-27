@@ -1,13 +1,25 @@
 namespace WoofWare.PawPrint
 
+open System
 open System.Collections.Immutable
+open System.Formats.Asn1
 open System.Numerics
+open WoofWare.DeterministicCrypto
 
-/// What the shim's `QuickRsaCheck` can find wrong with a key.
+/// What the shim's `QuickRsaCheck` can find wrong with a key. All but the first are faults that `RsaKeyFault` has too, and
+/// mean what they do there.
 [<RequireQualifiedAccess>]
 type OpenSslRsaKeyFault =
     | ModulusTooLarge
-    | Numbers of RsaKeyFault
+    | OutOfRange
+    | BadPublicExponent
+    | ModulusIsNotProduct
+    | PrimeIsOne
+    | ExponentsAreNotInverse
+    | BadDP
+    | BadDQ
+    | PrimesNotCoprime
+    | BadInverseQ
 
 /// Why OpenSSL does not use a public key that the shim has imported.
 [<RequireQualifiedAccess>]
@@ -60,25 +72,52 @@ module OpenSslRsa =
     [<Literal>]
     let private MaxModulusBits = 16384
 
-    /// What the shim's `QuickRsaCheck` finds wrong with a key none of whose numbers is negative, or the first of the
-    /// things wrong with it in the order the shim looks for them. It does not look at whether the primes are prime.
-    let importFault (key : RsaKeyContent) : OpenSslRsaKeyFault option =
-        if RsaPublicKey.bits (RsaKeyContent.publicKey key) > MaxModulusBits then
-            Some OpenSslRsaKeyFault.ModulusTooLarge
-        else
+    /// The number of bits in the modulus.
+    let bits (key : RsaPublicNumbers) : int =
+        int<int64> (key.Modulus.GetBitLength ())
 
-        match key with
-        | RsaKeyContent.Public key -> RsaPublicKey.check key
-        | RsaKeyContent.Private key -> RsaPrivateKey.check key
-        |> function
-            | Ok () -> None
-            | Error fault -> Some (OpenSslRsaKeyFault.Numbers fault)
+    /// The number of bytes in the modulus, which a signature or a ciphertext has too.
+    let size (key : RsaPublicNumbers) : int = (bits key + 7) / 8
+
+    /// What the shim's `QuickRsaCheck` says of numbers with this fault, or nothing if it does not look for it.
+    let private importFault (fault : RsaKeyFault) : OpenSslRsaKeyFault option =
+        match fault with
+        | RsaKeyFault.OutOfRange -> Some OpenSslRsaKeyFault.OutOfRange
+        | RsaKeyFault.BadPublicExponent -> Some OpenSslRsaKeyFault.BadPublicExponent
+        | RsaKeyFault.ModulusIsNotProduct -> Some OpenSslRsaKeyFault.ModulusIsNotProduct
+        | RsaKeyFault.PrimeIsOne -> Some OpenSslRsaKeyFault.PrimeIsOne
+        | RsaKeyFault.ExponentsAreNotInverse -> Some OpenSslRsaKeyFault.ExponentsAreNotInverse
+        | RsaKeyFault.BadDP -> Some OpenSslRsaKeyFault.BadDP
+        | RsaKeyFault.BadDQ -> Some OpenSslRsaKeyFault.BadDQ
+        | RsaKeyFault.PrimesNotCoprime -> Some OpenSslRsaKeyFault.PrimesNotCoprime
+        | RsaKeyFault.BadInverseQ -> Some OpenSslRsaKeyFault.BadInverseQ
+        // The package looks for these after all the others, so numbers with one of these have none of those.
+        | RsaKeyFault.PublicExponentNotBelowModulus
+        | RsaKeyFault.ModulusIsEven
+        | RsaKeyFault.PrimeIsComposite
+        | RsaKeyFault.ModulusIsPrimePower -> None
+
+    /// The key that the shim imports for these numbers, none of which can be negative, or the first thing that its
+    /// `QuickRsaCheck` finds wrong with them.
+    let importPublic (numbers : RsaPublicNumbers) : Result<RsaKeyContent, OpenSslRsaKeyFault> =
+        // First, as the shim does it, and because the rest takes long for a large modulus.
+        if bits numbers > MaxModulusBits then
+            Error OpenSslRsaKeyFault.ModulusTooLarge
+        else
+            RsaKeyContent.ofPublicNumbers importFault numbers
+
+    /// The key that the shim imports for these numbers, none of which can be negative, or the first thing that its
+    /// `QuickRsaCheck` finds wrong with them. It does not look at whether the primes are prime.
+    let importPrivate (numbers : RsaPrivateNumbers) : Result<RsaKeyContent, OpenSslRsaKeyFault> =
+        if bits numbers.Public > MaxModulusBits then
+            Error OpenSslRsaKeyFault.ModulusTooLarge
+        else
+            RsaKeyContent.ofPrivateNumbers importFault numbers
 
     /// Why OpenSSL does not use the key, or the first reason in the order it looks for them.
-    let publicKeyFault (key : RsaPublicKey) : OpenSslRsaPublicKeyFault option =
+    let publicKeyFault (key : RsaPublicNumbers) : OpenSslRsaPublicKeyFault option =
         // `OPENSSL_RSA_SMALL_MODULUS_BITS` and `OPENSSL_RSA_MAX_PUBEXP_BITS`.
-        let exponentIsTooLarge =
-            RsaPublicKey.bits key > 3072 && key.PublicExponent.GetBitLength () > 64L
+        let exponentIsTooLarge = bits key > 3072 && key.PublicExponent.GetBitLength () > 64L
 
         if key.PublicExponent >= key.Modulus || exponentIsTooLarge then
             Some OpenSslRsaPublicKeyFault.BadExponent
@@ -89,21 +128,82 @@ module OpenSslRsa =
 
     /// The PKCS#8 that OpenSSL 1.1.1 writes for a key without a private half, which is not a valid one: it leaves out
     /// the numbers there are not. Later versions write none.
-    let publicKeyAsPkcs8 (key : RsaPublicKey) : ImmutableArray<byte> =
-        Der.sequence
-            [
-                Der.integer BigInteger.Zero
-                // The `AlgorithmIdentifier` for `rsaEncryption`.
-                ImmutableArray.CreateRange (System.Convert.FromHexString "300D06092A864886F70D0101010500")
-                Der.value
-                    Der.OctetStringTag
-                    (Der.sequence
-                        [
-                            Der.integer BigInteger.Zero
-                            Der.integer key.Modulus
-                            Der.integer key.PublicExponent
-                        ])
-            ]
+    let publicKeyAsPkcs8 (key : RsaPublicNumbers) : ImmutableArray<byte> =
+        let sequence (writer : AsnWriter) (contents : unit -> unit) : unit =
+            let scope = writer.PushSequence ()
+            contents ()
+            scope.Dispose ()
+
+        let numbers = AsnWriter AsnEncodingRules.DER
+
+        sequence
+            numbers
+            (fun () ->
+                numbers.WriteInteger BigInteger.Zero
+                numbers.WriteInteger key.Modulus
+                numbers.WriteInteger key.PublicExponent
+            )
+
+        let writer = AsnWriter AsnEncodingRules.DER
+
+        sequence
+            writer
+            (fun () ->
+                writer.WriteInteger BigInteger.Zero
+
+                sequence
+                    writer
+                    (fun () ->
+                        // `rsaEncryption`.
+                        writer.WriteObjectIdentifier "1.2.840.113549.1.1.1"
+                        writer.WriteNull ()
+                    )
+
+                writer.WriteOctetString (ReadOnlySpan<byte> (numbers.Encode ()))
+            )
+
+        ImmutableArray.CreateRange (writer.Encode ())
+
+    let private usable (operation : string) (half : ImportedRsa<'key, 'numbers>) : 'key =
+        match half with
+        | ImportedRsa.Key key -> key
+        | ImportedRsa.NotKey (_, fault) ->
+            failwith
+                $"%s{operation}: the numbers of this RSA key have the fault %O{fault}. .NET imports such a key without a word, but it is not one, and PawPrint does not model what OpenSSL does with it. Use a key that `openssl pkey -check` finds valid."
+
+    /// The public half, for `operation` to use. Refuses by name numbers that do not make a key. OpenSSL has its own answer
+    /// for some of those, so look at `publicKeyFault` first.
+    let usablePublicKey (operation : string) (key : RsaKeyContent) : RsaPublicKey =
+        usable operation (RsaKeyContent.publicHalf key)
+
+    /// The private half, which there must be, for `operation` to use. Refuses by name numbers that do not make a key.
+    let usablePrivateKey (operation : string) (key : RsaKeyContent) : RsaPrivateKey =
+        match RsaKeyContent.privateHalf key with
+        | Some half -> usable operation half
+        | None -> failwith $"logic error: %s{operation}: a public key passed for one with a private half"
+
+    /// Whether the modulus of `key` has room for the encoding of a hash by `algorithm`.
+    let private hasRoom (algorithm : DigestAlgorithm) (scheme : RsaSignatureScheme) (key : RsaPublicNumbers) : bool =
+        let digestSize = DigestAlgorithm.digestSize algorithm
+
+        match scheme with
+        | RsaSignatureScheme.Pkcs1 ->
+            // How much longer the DigestInfo is than the digest in it.
+            let overhead =
+                match algorithm with
+                | DigestAlgorithm.Sha1 -> 15
+                | DigestAlgorithm.Md5 -> 18
+                | DigestAlgorithm.Sha256
+                | DigestAlgorithm.Sha384
+                | DigestAlgorithm.Sha512
+                | DigestAlgorithm.Sha3_256
+                | DigestAlgorithm.Sha3_384
+                | DigestAlgorithm.Sha3_512 -> 19
+
+            // And `RSA_PKCS1_PADDING_SIZE`.
+            size key >= overhead + digestSize + 11
+        // A salt as long as the digest, and two bytes, in one bit less than the modulus has.
+        | RsaSignatureScheme.Pss -> (bits key - 1 + 7) / 8 >= 2 * digestSize + 2
 
     /// Why OpenSSL does not sign a hash of `hashLength` bytes by `algorithm`, or the first reason in the order that
     /// `version` looks for them.
@@ -116,9 +216,9 @@ module OpenSslRsa =
         : OpenSslRsaSigningFailure option
         =
         let noPrivateKey =
-            match key with
-            | RsaKeyContent.Public _ -> Some OpenSslRsaSigningFailure.NoPrivateKey
-            | RsaKeyContent.Private _ -> None
+            match RsaKeyContent.privateHalf key with
+            | None -> Some OpenSslRsaSigningFailure.NoPrivateKey
+            | Some _ -> None
 
         let wrongHashLength =
             if hashLength <> DigestAlgorithm.digestSize algorithm then
@@ -127,7 +227,7 @@ module OpenSslRsa =
                 None
 
         let keyTooSmall =
-            if RsaSignature.hasRoom algorithm scheme (RsaKeyContent.publicKey key) then
+            if hasRoom algorithm scheme (RsaKeyContent.publicNumbers key) then
                 None
             else
                 Some (OpenSslRsaSigningFailure.KeyTooSmall scheme)
@@ -140,27 +240,40 @@ module OpenSslRsa =
 
     /// Whether OpenSSL looks at a signature of `signatureLength` bytes by `key`. It takes a PSS signature with fewer
     /// bytes than the modulus as the number they make, so that zeros at its start can be left out.
-    let canHaveLength (scheme : RsaSignatureScheme) (signatureLength : int) (key : RsaPublicKey) : bool =
+    let canHaveLength (scheme : RsaSignatureScheme) (signatureLength : int) (key : RsaPublicNumbers) : bool =
         match scheme with
-        | RsaSignatureScheme.Pkcs1 -> signatureLength = RsaPublicKey.size key
-        | RsaSignatureScheme.Pss -> signatureLength > 0 && signatureLength <= RsaPublicKey.size key
+        | RsaSignatureScheme.Pkcs1 -> signatureLength = size key
+        | RsaSignatureScheme.Pss -> signatureLength > 0 && signatureLength <= size key
 
-    /// Whether OpenSSL accepts `signature` as one of `hash` by `key`, which must have no `importFault`.
+    /// Whether OpenSSL accepts `signature` as one of `hash` by `key`, for `operation`. Refuses by name a key that
+    /// `usablePublicKey` does, unless OpenSSL has its own reason not to use it.
     let verify
+        (operation : string)
         (algorithm : DigestAlgorithm)
         (scheme : RsaSignatureScheme)
         (hash : ImmutableArray<byte>)
         (signature : ImmutableArray<byte>)
-        (key : RsaPublicKey)
+        (key : RsaKeyContent)
         : bool
         =
-        if not (canHaveLength scheme signature.Length key) || (publicKeyFault key).IsSome then
+        let numbers = RsaKeyContent.publicNumbers key
+
+        // Whether the numbers are a key matters only to a signature that gets past all of these.
+        if
+            not (canHaveLength scheme signature.Length numbers)
+            || (publicKeyFault numbers).IsSome
+            || not (hasRoom algorithm scheme numbers)
+            || BigInteger (signature.AsSpan (), isUnsigned = true, isBigEndian = true)
+               >= numbers.Modulus
+        then
             false
         else
 
         // Put back the zeros that were left out.
-        let zeros = Array.zeroCreate<byte> (RsaPublicKey.size key - signature.Length)
-        RsaSignature.verify algorithm scheme hash (signature.InsertRange (0, zeros)) key
+        let zeros = Array.zeroCreate<byte> (size numbers - signature.Length)
+
+        usablePublicKey operation key
+        |> RsaSignature.verify algorithm scheme hash (signature.InsertRange (0, zeros))
 
     let padding (scheme : RsaEncryptionScheme) : RsaEncryptionPadding =
         match scheme with
@@ -172,11 +285,17 @@ module OpenSslRsa =
     let encryptionFailure
         (scheme : RsaEncryptionScheme)
         (messageLength : int)
-        (key : RsaPublicKey)
+        (key : RsaPublicNumbers)
         : OpenSslRsaEncryptionFailure option
         =
         let tooLong =
-            if messageLength > RsaEncryption.maxMessageLength scheme key then
+            // The padding's shortest length: `RSA_PKCS1_PADDING_SIZE`, or two digests and two bytes.
+            let overhead =
+                match scheme with
+                | RsaEncryptionScheme.Pkcs1 -> 11
+                | RsaEncryptionScheme.Oaep algorithm -> 2 * DigestAlgorithm.digestSize algorithm + 2
+
+            if messageLength > size key - overhead then
                 Some (OpenSslRsaEncryptionFailure.MessageTooLong (padding scheme))
             else
                 None
