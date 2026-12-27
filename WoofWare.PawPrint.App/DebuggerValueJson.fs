@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint
 open System
 open System.Globalization
 open System.Text.Json
+open WoofWare.DeterministicCrypto
 
 /// What the structured value encoding reads besides the value itself: enough to name the type of
 /// the heap object a reference points at, and the field a static byref addresses.

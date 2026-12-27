@@ -1,6 +1,7 @@
 namespace WoofWare.PawPrint
 
 open System.Collections.Immutable
+open WoofWare.DeterministicCrypto
 
 /// How far one `EVP_CIPHER_CTX` for a block cipher without authentication has got.
 [<RequireQualifiedAccess>]

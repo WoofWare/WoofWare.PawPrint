@@ -250,10 +250,6 @@ public unsafe class Program
                 if (HkdfDeriveKey(hkdf, p, 20, sha256, p, -1, null, 5, o, 40) != 1) return 14;
                 if (!Same(expected, other, 48)) return 15;
 
-                // A short key is accepted, even by the half that is given a pseudorandom key.
-                if (HkdfExpand(hkdf, p, 5, sha256, p, 6, o, 40) != 1) return 16;
-                if (HkdfExpand(hkdf, p, 0, sha256, p, 6, o, 40) != 1) return 17;
-
                 // A null key fails, whatever is done with it.
                 if (HkdfDeriveKey(hkdf, null, 0, sha256, p, 5, p, 6, f, 40) != 0) return 18;
                 if (HkdfExpand(hkdf, null, 0, sha256, p, 6, f, 40) != 0) return 19;
@@ -409,6 +405,10 @@ public unsafe class Program
             "a null key with a length",
             "HkdfExtract(hkdf, null, 3, sha256, md, 3, md, 32);",
             [ "CryptoNative_HkdfExtract" ; "ikm" ]
+            // OpenSSL accepts this.
+            "a pseudorandom key shorter than the digest",
+            "HkdfExpand(hkdf, md, 31, sha256, md, 3, md, 40);",
+            [ "CryptoNative_HkdfExpand" ; "pseudorandom key is 31 bytes" ]
             "a negative output length",
             "HkdfExtract(hkdf, md, 3, sha256, md, 3, md, -1);",
             [ "CryptoNative_HkdfExtract" ; "destinationLength" ]
@@ -430,6 +430,7 @@ public unsafe class Program
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpKdfFetch")] static extern IntPtr EvpKdfFetch(byte* algorithm, int* haveFeature);
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpKdfFree")] static extern void EvpKdfFree(IntPtr kdf);
     [DllImport(Lib, EntryPoint = "CryptoNative_HkdfExtract")] static extern int HkdfExtract(IntPtr kdf, byte* ikm, int ikmLength, byte* algorithm, byte* salt, int saltLength, byte* destination, int destinationLength);
+    [DllImport(Lib, EntryPoint = "CryptoNative_HkdfExpand")] static extern int HkdfExpand(IntPtr kdf, byte* prk, int prkLength, byte* algorithm, byte* info, int infoLength, byte* destination, int destinationLength);
 
     public static int Main(string[] args)
     {

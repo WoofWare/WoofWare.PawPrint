@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint.Test
 open System.Text
 open FsUnitTyped
 open NUnit.Framework
+open WoofWare.DeterministicCrypto
 open WoofWare.PawPrint
 
 /// RSA keys made through `RSA`, and through the OpenSSL shim's entry point under it. The guest here answered
