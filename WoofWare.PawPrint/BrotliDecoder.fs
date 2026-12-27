@@ -310,7 +310,8 @@ type private Reading<'step, 'value> =
 /// faster, further ahead. It stops doing so while there is still at least a byte it has not asked for, and
 /// asking for that leaves it where this is.)
 [<Sealed>]
-type private BrotliBits (state : BrotliDecoderState, input : int64 -> byte, availableIn : int64) =
+type private BrotliBits (state : BrotliDecoderState, input : ByteSource) =
+    let availableIn = int64<uint64> (min input.Length (uint64<int64> Int64.MaxValue))
     let tail = ResizeArray<byte> state.Tail
     let mutable hold = state.Hold
     let mutable holdBits = state.HoldBits
@@ -337,7 +338,7 @@ type private BrotliBits (state : BrotliDecoderState, input : int64 -> byte, avai
     member _.NextByte () : byte =
         let b =
             if tail.Count = 0 then
-                input next
+                (input.Read next 1).[0]
             else
                 tail.[int<int64> next]
 
@@ -416,7 +417,7 @@ type private BrotliBits (state : BrotliDecoderState, input : int64 -> byte, avai
         if consumed = availableIn then
             false
         else
-            tail.Add (input consumed)
+            tail.Add ((input.Read consumed 1).[0])
             consumed <- consumed + 1L
             next <- 0L
             last <- int64<int> tail.Count
@@ -425,7 +426,7 @@ type private BrotliBits (state : BrotliDecoderState, input : int64 -> byte, avai
     /// Moves what is left of the input to the tail.
     member _.KeepRest () : unit =
         for index in next .. last - 1L do
-            tail.Add (input index)
+            tail.Add ((input.Read index 1).[0])
 
         consumed <- last
         next <- 0L
@@ -822,8 +823,8 @@ module private BrotliHeader =
 
 /// One call of `BrotliDecoder.run`. Never outlives the call.
 [<Sealed>]
-type private BrotliRun (state : BrotliDecoderState, input : int64 -> byte, availableIn : int64, availableOut : uint64) =
-    let bits = BrotliBits (state, input, availableIn)
+type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availableOut : uint64) =
+    let bits = BrotliBits (state, input)
     let decoded = ResizeArray<byte> ()
     let mutable mode = state.Mode
     let mutable windowBits = state.WindowBits
@@ -1750,19 +1751,12 @@ module BrotliDecoder =
         | BrotliMode.Done -> state.Failed || state.Sent = state.Decoded
         | _ -> false
 
-    /// `BrotliDecoderDecompressStream`, offered the `availableIn` bytes `input 0L`, `input 1L`, ... and room for
-    /// `availableOut` bytes. `input` is asked for no byte past the first `availableIn`, but may be asked for one
-    /// that is not then consumed, or for one twice.
+    /// `BrotliDecoderDecompressStream`, offered `input` and room for `availableOut` bytes. `input` may be asked for a
+    /// byte that is not then consumed, or for one twice.
     ///
     /// Raises for a metablock that has more commands or distances than one block can hold, but only one type of block for
     /// them. What the library does with it depends on how the input is divided.
-    let run
-        (input : int64 -> byte)
-        (availableIn : uint64)
-        (availableOut : uint64)
-        (state : BrotliDecoderState)
-        : BrotliOutcome
-        =
+    let run (input : ByteSource) (availableOut : uint64) (state : BrotliDecoderState) : BrotliOutcome =
         if state.Failed then
             {
                 State = state
@@ -1771,4 +1765,4 @@ module BrotliDecoder =
                 Output = ImmutableArray.Empty
             }
         else
-            BrotliRun(state, input, int64<uint64> (min availableIn (uint64<int64> Int64.MaxValue)), availableOut).Run ()
+            BrotliRun(state, input, availableOut).Run ()

@@ -1,6 +1,6 @@
 # WoofWare.DeterministicCompression: the compression algorithms as a package of their own
 
-Status: agreed. Stages 1 to 3 are done. On 2026-12-27 Patrick chose the repository of its own, the name, one package for the three
+Status: agreed. Stages 1 to 4 are done. On 2026-12-27 Patrick chose the repository of its own, the name, one package for the three
 formats, the argument that names a library's version, refusals as results, and cleaning up here before the move.
 
 `docs/plans/2026-12-22-compression-primitives.md` put the compressor and the decoders in this repository, in modules that use
@@ -100,17 +100,19 @@ links.
 
 ### How input is given
 
-`Inflate` and `BrotliDecoder` take a function from a position to a byte, `Deflate` one from a position and a length to some
+`Inflate` and `BrotliDecoder` took a function from a position to a byte, `Deflate` one from a position and a length to some
 bytes, and Zstandard a record of a size and such a function.
 
-1. **One type for all of them (chosen)**: a length, and a way to read some of the bytes. A function makes one from an
+1. **One type for all of them (chosen)**, `ByteSource`: a length, and a way to read some of the bytes. A function makes one from an
    `ImmutableArray<byte>`, which is what most callers have. PawPrint makes one that reads the guest's memory. What each decoder
    promises to ask for, and in what order, is documented on it, as now.
 2. **`ImmutableArray<byte>`.** The simplest, but PawPrint would have to read all that the guest offers at each call, though a call
    may consume very little of it. A guest may also say that it offers more than it has, which does no harm if the stream ends
    first, and `TestBrotliNativeRefusals` holds PawPrint to accepting that.
 
-Whether that type needs a way to read a single byte, beside the one to read several, is for that stage to measure.
+It has no way of its own to read a single byte, as `Inflate` and `BrotliDecoder` do. *Measured* over 2.5 MB held in memory, reading
+several bytes, but one at a time, made `Inflate` 14% slower and `BrotliDecoder` 17%. A second function would have to agree with
+the first, and nothing could check that it did.
 
 ### How a call that cannot be answered is reported
 

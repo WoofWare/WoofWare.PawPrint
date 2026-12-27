@@ -661,14 +661,10 @@ module TestBrotliDecoder =
                             finally
                                 ArrayPool<byte>.Shared.Return output
 
-                        let read (index : int64) : byte =
-                            if index < 0L || index >= int64<int> offered then
-                                failwith $"asked for byte %d{index} of %d{offered}"
+                        let input =
+                            ByteSource.ofImmutableArray (ImmutableArray.Create<byte> (data, offset, offered))
 
-                            data.[offset + int<int64> index]
-
-                        let outcome =
-                            BrotliDecoder.run read (uint64<int> offered) (uint64<int> call.OfferedOut) state
+                        let outcome = BrotliDecoder.run input (uint64<int> call.OfferedOut) state
 
                         state <- outcome.State
 
@@ -1165,17 +1161,25 @@ module TestBrotliDecoder =
 
         let opening = writer.ToArray ()
 
-        let read (index : int64) : byte =
+        let byteAt (index : int64) : byte =
             if index < int64<int> header then
                 opening.[int<int64> index]
             else
                 opening.[header + int<int64> ((index - int64<int> header) % 11L)]
 
+        /// `length` bytes from `start` on.
+        let from (start : int64) (length : int64) : ByteSource =
+            ByteSource.create
+                (uint64<int64> length)
+                (fun position count ->
+                    Array.init count (fun i -> byteAt (start + position + int64<int> i))
+                    |> ImmutableCollectionsMarshal.AsImmutableArray
+                )
+
         // All but the last byte of as many as one block holds, and then more.
         let offered = int64<int> header + 11L * (1L <<< 21) - 1L
 
-        let before =
-            BrotliDecoder.run read (uint64<int64> offered) 100UL BrotliDecoder.start
+        let before = BrotliDecoder.run (from 0L offered) 100UL BrotliDecoder.start
 
         before.Result |> shouldEqual BrotliResult.NeedsMoreInput
         before.Consumed |> shouldEqual offered
@@ -1183,7 +1187,7 @@ module TestBrotliDecoder =
 
         let exc =
             Assert.Throws<Exception> (fun () ->
-                BrotliDecoder.run (fun index -> read (offered + index)) 100UL 100UL before.State
+                BrotliDecoder.run (from offered 100L) 100UL before.State
                 |> ignore<BrotliOutcome>
             )
 
@@ -1266,8 +1270,7 @@ module TestBrotliDecoder =
 
                 let outcome =
                     BrotliDecoder.run
-                        (fun i -> stream.[int<int64> i])
-                        (uint64<int> offered)
+                        (ByteSource.ofImmutableArray (ImmutableArray.Create<byte> (stream, 0, offered)))
                         (uint64<int> room)
                         BrotliDecoder.start
 

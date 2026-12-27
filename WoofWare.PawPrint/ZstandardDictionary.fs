@@ -4,14 +4,6 @@ open System
 open System.Buffers.Binary
 open System.Collections.Immutable
 
-/// Bytes that a call is given, of which only what it asks for is read.
-type ZstandardInput =
-    {
-        Size : uint64
-        /// Some of the bytes: how many, from which.
-        Read : int64 -> int -> ImmutableArray<byte>
-    }
-
 /// One state of the decoder of a sequence's literal lengths, match lengths or offsets.
 [<Struct>]
 type internal SequenceState =
@@ -256,17 +248,17 @@ module ZstandardDictionary =
 
     /// `ZSTD_createDDict_byReference`: a dictionary, which is only content unless it begins as those with tables do. None
     /// if it has tables and they are corrupted.
-    let read (dictionary : ZstandardInput) : ZstandardDictionary option =
+    let read (dictionary : ByteSource) : ZstandardDictionary option =
         let hasTables =
-            dictionary.Size >= uint64<int> HeaderSize
+            dictionary.Length >= uint64<int> HeaderSize
             && BinaryPrimitives.ReadUInt32LittleEndian ((dictionary.Read 0L 4).AsSpan ()) = Magic
 
         if not hasTables then
-            Some (ofContent dictionary.Size)
+            Some (ofContent dictionary.Length)
         else
 
         let start =
-            min dictionary.Size (uint64<int> MostTables)
+            min dictionary.Length (uint64<int> MostTables)
             |> int<uint64>
             |> dictionary.Read 0L
             |> Seq.toArray
@@ -303,7 +295,7 @@ module ZstandardDictionary =
         else
 
         let recent = Array.init 3 (fun i -> word (position + 4 * i))
-        let content = dictionary.Size - uint64<int> (position + 12)
+        let content = dictionary.Length - uint64<int> (position + 12)
 
         if
             recent
@@ -314,7 +306,7 @@ module ZstandardDictionary =
             Some
                 {
                     Id = word 4
-                    Size = dictionary.Size
+                    Size = dictionary.Length
                     Entropy =
                         {
                             Literals = Some literals
