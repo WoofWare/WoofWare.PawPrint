@@ -96,13 +96,17 @@ module TestInflate =
 
                         let mutable nextRead = 0L
 
-                        let read (i : int64) : byte =
-                            i |> shouldEqual nextRead
-                            nextRead <- nextRead + 1L
-                            data.[offset + int<int64> i]
+                        let read (from : int64) (count : int) : ImmutableArray<byte> =
+                            from |> shouldEqual nextRead
+                            nextRead <- nextRead + int64<int> count
+                            ImmutableArray.Create<byte> (data, offset + int<int64> from, count)
 
                         let outcome =
-                            Inflate.run call.Finish read (uint32<int> offered) (uint32<int> call.OfferedOut) state
+                            Inflate.run
+                                call.Finish
+                                (ByteSource.create (uint64<int> offered) read)
+                                (uint32<int> call.OfferedOut)
+                                state
 
                         nextRead |> shouldEqual outcome.Consumed
 

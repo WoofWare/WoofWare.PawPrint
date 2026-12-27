@@ -156,10 +156,9 @@ module private ZstandardHistory =
                     | ZstandardPast.Output _ -> DictionaryCold.Yes
             }
 
-/// Adds to a `ZstandardHistory`, of which `dictionary` answers some of the bytes of any dictionary: how many, from
-/// which. Never outlives the call.
+/// Adds to a `ZstandardHistory`, of which `dictionary` is the content of any dictionary. Never outlives the call.
 [<Sealed>]
-type private ZstandardWindow (history : ZstandardHistory, dictionary : int64 -> int -> ImmutableArray<byte>) =
+type private ZstandardWindow (history : ZstandardHistory, dictionary : ByteSource) =
     let mutable history = history
     // What follows the current segment.
     let mutable fresh = Array.zeroCreate<byte> 256
@@ -271,7 +270,7 @@ type private ZstandardWindow (history : ZstandardHistory, dictionary : int64 -> 
 
             match history.Past with
             | ZstandardPast.Nothing -> failwith "BUG: a match refers further back than the window reaches"
-            | ZstandardPast.Dictionary _ -> (dictionary first copied).CopyTo target
+            | ZstandardPast.Dictionary _ -> (dictionary.Read first copied).CopyTo target
             | ZstandardPast.Output previous ->
                 // The segment before began at the start of the buffer, as every one does that a match can refer to.
                 if first < history.CurrentStart + blockStart + scratch then
@@ -1080,7 +1079,7 @@ module private ZstandardFrame =
         frame.DictionaryId <> 0u && frame.DictionaryId <> id
 
     /// As much as could be a header, of the `left` bytes of the input from `position`.
-    let peek (input : ZstandardInput) (position : int64) (left : uint64) : ImmutableArray<byte> =
+    let peek (input : ByteSource) (position : int64) (left : uint64) : ImmutableArray<byte> =
         if left = 0UL then
             ImmutableArray.Empty
         else
@@ -1095,7 +1094,7 @@ module private ZstandardFrame =
             | FrameHeaderAnswer.Invalid _ -> prefix
 
     /// `readSkippableFrameSize`.
-    let skippableSize (input : ZstandardInput) (position : int64) (left : uint64) : Result<uint64, ZstandardError> =
+    let skippableSize (input : ByteSource) (position : int64) (left : uint64) : Result<uint64, ZstandardError> =
         if left < uint64<int> SkippableHeaderSize then
             Error ZstandardError.SourceSizeWrong
         else
@@ -1113,7 +1112,7 @@ module private ZstandardFrame =
     /// `ZSTD_findFrameSizeInfo`: how much of the `left` bytes from `position` one frame takes, and the most it could
     /// output.
     let measure
-        (input : ZstandardInput)
+        (input : ByteSource)
         (position : int64)
         (left : uint64)
         : Result<struct (uint64 * uint64), ZstandardError>
@@ -1174,7 +1173,7 @@ module private ZstandardOneShot =
     let private frame
         (dictionary : ZstandardDictionary option)
         (window : ZstandardWindow)
-        (input : ZstandardInput)
+        (input : ByteSource)
         (position : int64)
         (left : uint64)
         (output : ResizeArray<byte>)
@@ -1313,9 +1312,9 @@ module private ZstandardOneShot =
     /// and is answered as it then is.
     let run
         (dictionary : ZstandardDictionary option)
-        (content : int64 -> int -> ImmutableArray<byte>)
+        (content : ByteSource)
         (last : ZstandardHistory)
-        (input : ZstandardInput)
+        (input : ByteSource)
         (position : int64)
         (size : uint64)
         (isNull : bool)
@@ -1481,13 +1480,7 @@ type ZstandardReset =
 /// One call of `ZSTD_decompressStream`.
 [<Sealed>]
 type private ZstandardRun
-    (
-        state : ZstandardDecoderState,
-        content : int64 -> int -> ImmutableArray<byte>,
-        input : ZstandardInput,
-        isNull : bool,
-        availableOut : uint64
-    )
+    (state : ZstandardDecoderState, content : ByteSource, input : ByteSource, isNull : bool, availableOut : uint64)
     =
     let mutable dictionary = state.Dictionary
     let mutable streamStage = state.StreamStage
@@ -1514,7 +1507,7 @@ type private ZstandardRun
     let mutable movesOnFailure = false
     let written = ResizeArray<byte> ()
 
-    let left () : uint64 = input.Size - consumed
+    let left () : uint64 = input.Length - consumed
 
     let room () : uint64 =
         availableOut - uint64<int> written.Count
@@ -1719,7 +1712,7 @@ type private ZstandardRun
             else
                 // This looks for a frame at the start of this call's input, though the header may have come in an
                 // earlier call.
-                match ZstandardFrame.measure input 0L input.Size with
+                match ZstandardFrame.measure input 0L input.Length with
                 | Ok (struct (size, _)) -> Some size
                 | Error _ -> None
 
@@ -2070,16 +2063,16 @@ module ZstandardDecoder =
         else
             refer (DictionaryUse.Once (ZstandardDictionary.ofContent size)) state
 
-    /// `ZSTD_decompressStream`. `dictionary` answers some of the bytes of what the decoder last came to refer to: how many,
-    /// from which. It is asked for them only if a match refers to them. That `output` is null is noticed only if a whole frame is
+    /// `ZSTD_decompressStream`. `dictionary` is what the decoder last came to refer to, or empty if that is nothing. It is
+    /// asked only for what a match refers to. That `output` is null is noticed only if a whole frame is
     /// decoded at once. Otherwise there may be output with nowhere to go.
     ///
     /// Throws on a match which refers so far back that the C might find other bytes there than were output, on a block that
     /// outputs more than it may, if the C might then overwrite what it is yet to read, and on a corrupted block whose error
     /// depends on where in memory dictionaries are.
     let run
-        (dictionary : int64 -> int -> ImmutableArray<byte>)
-        (input : ZstandardInput)
+        (dictionary : ByteSource)
+        (input : ByteSource)
         (output : ZstandardOutput)
         (state : ZstandardDecoderState)
         : ZstandardOutcome
@@ -2087,25 +2080,33 @@ module ZstandardDecoder =
         ZstandardRun(state, dictionary, input, output.IsNull, output.Size).Run ()
 
     /// `ZSTD_decompress_usingDDict`, of whole frames one after another, which may each refer to `dictionary`, instead of
-    /// to any that the decoder refers to: what they come to, and the decoder afterwards. `content` answers some of the bytes of
-    /// `dictionary`: how many, from which.
+    /// to any that the decoder refers to: what they come to, and the decoder afterwards. `content` is what
+    /// `dictionary` was read from, or empty if there is none.
     ///
     /// Throws if the decoder is within a frame, on a block that outputs more than it may, if the C might then overwrite
     /// what it is yet to read, and on a corrupted block whose error depends on where in memory dictionaries are.
     let decompressWith
         (dictionary : ZstandardDictionary option)
-        (content : int64 -> int -> ImmutableArray<byte>)
-        (input : ZstandardInput)
+        (content : ByteSource)
+        (input : ByteSource)
         (output : ZstandardOutput)
         (state : ZstandardDecoderState)
         : ZstandardDecompressed * ZstandardDecoderState
         =
+        let size =
+            match dictionary with
+            | None -> 0UL
+            | Some dictionary -> dictionary.Size
+
+        if content.Length <> size then
+            invalidArg (nameof content) $"a dictionary of %d{size} bytes was not read from %d{content.Length}"
+
         if isWithinFrame state then
             failwith
                 "ZstandardDecoder: refusing to decode whole frames with a decoder that is within another, whose state Zstandard would write over."
 
         let written, error, history =
-            ZstandardOneShot.run dictionary content state.History input 0L input.Size output.IsNull output.Size
+            ZstandardOneShot.run dictionary content state.History input 0L input.Length output.IsNull output.Size
 
         {
             Output = written
@@ -2118,21 +2119,18 @@ module ZstandardDecoder =
     /// `ZSTD_decompress`, of whole frames one after another.
     ///
     /// Throws on a block that outputs more than it may, if the C might then overwrite what it is yet to read.
-    let decompress (input : ZstandardInput) (output : ZstandardOutput) : ZstandardDecompressed =
-        let noContent (_ : int64) (_ : int) : ImmutableArray<byte> =
-            failwith "BUG: Zstandard frames without a dictionary referred to one"
-
-        decompressWith None noContent input output start |> fst
+    let decompress (input : ByteSource) (output : ZstandardOutput) : ZstandardDecompressed =
+        decompressWith None ByteSource.empty input output start |> fst
 
     /// `ZSTD_decompressBound`: the most that whole frames could output, modulo 2^64, or `None` if they are not whole
     /// frames.
-    let bound (input : ZstandardInput) : uint64 option =
+    let bound (input : ByteSource) : uint64 option =
         let rec go (taken : uint64) (total : uint64) : uint64 option =
-            if taken = input.Size then
+            if taken = input.Length then
                 Some total
             else
 
-            match ZstandardFrame.measure input (int64<uint64> taken) (input.Size - taken) with
+            match ZstandardFrame.measure input (int64<uint64> taken) (input.Length - taken) with
             // A frame that says it outputs so much is taken to be corrupted.
             | Ok (struct (_, bound)) when bound = ZstandardFrame.InvalidSize -> None
             | Ok (struct (size, bound)) -> go (taken + size) (total + bound)

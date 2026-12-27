@@ -444,6 +444,37 @@ module NativeCompression =
 
         ManagedPointerByteView.addByteOffset state byteType (Checked.int count) pointer
 
+    /// The guest's `size` bytes at `pointer`, which `name` describes, and how far from there has been read by then. Only what is
+    /// asked for is read, so a size that promises more than the buffer holds is noticed only if that is needed, and `pointer`
+    /// is looked at only if something is.
+    let internal inputFrom
+        (ctx : NativeCallContext)
+        (operation : string)
+        (name : string)
+        (pointer : Lazy<BufferPointer>)
+        (size : uint64)
+        (state : IlMachineState)
+        : ByteSource * int64 ref
+        =
+        let read = ref 0L
+
+        ByteSource.create
+            size
+            (fun position count ->
+                read.Value <- max read.Value (position + int64<int> count)
+
+                let source =
+                    NativeSystemNative.requireUnscreenedStorage operation name pointer.Value
+
+                NativeSystemNative.readBytesThrough
+                    ctx
+                    operation
+                    (advance ctx operation state position source)
+                    count
+                    state
+            ),
+        read
+
     /// Write what a call output, store in the guest's stream how far the call got, and store `message` as its `msg`.
     let private storeTransfer
         (ctx : NativeCallContext)
@@ -551,11 +582,8 @@ module NativeCompression =
                 failwith
                     $"%s{operation}: refusing flush %d{flush} (Z_BLOCK or Z_TREES), which stops at a block's boundary. CoreLib's FlushCode has neither, so this is a hand-rolled P/Invoke."
 
-            // Only the bytes zlib consumes are read, so an `availIn` that promises more input than the buffer
-            // holds is noticed only if zlib would have run out of the buffer.
-            let read (index : int64) : byte =
-                let source = NativeSystemNative.requireUnscreenedStorage operation "nextIn" nextIn
-                (NativeSystemNative.readBytesThrough ctx operation (advance ctx operation state index source) 1 state).[0]
+            let input, _ =
+                inputFrom ctx operation "nextIn" (lazy nextIn) (uint64<uint32> availableIn) state
 
             // `availOut` may promise more room than the buffer has. The write below refuses output that does not fit,
             // and one byte too many is enough for that, so nothing beyond it need be inflated.
@@ -565,8 +593,7 @@ module NativeCompression =
                 | Some _
                 | None -> availableOut
 
-            let outcome =
-                Inflate.run (flush = FinishFlush) read availableIn outputLimit inflater
+            let outcome = Inflate.run (flush = FinishFlush) input outputLimit inflater
 
             let code =
                 match outcome.Code with
@@ -724,18 +751,10 @@ module NativeCompression =
                 |> answer StreamErrorCode ctx
             | ZLibStream.Deflating (deflater, message), Some flush ->
 
-            // As for `inflate`, only the bytes zlib consumes are read.
-            let read (offset : int64) (count : int) : ImmutableArray<byte> =
-                let source = NativeSystemNative.requireUnscreenedStorage operation "nextIn" nextIn
+            let input, _ =
+                inputFrom ctx operation "nextIn" (lazy nextIn) (uint64<uint32> availableIn) state
 
-                NativeSystemNative.readBytesThrough
-                    ctx
-                    operation
-                    (advance ctx operation state offset source)
-                    count
-                    state
-
-            let outcome = Deflate.run flush read availableIn availableOut deflater
+            let outcome = Deflate.run flush input availableOut deflater
 
             // A call that succeeds leaves the message of one that did not.
             let code, message =
@@ -863,23 +882,7 @@ module NativeCompression =
         (state : IlMachineState)
         : BrotliOutcome * IlMachineState
         =
-        let byteType =
-            NativeCall.requiredByteConcreteType operation ctx.BaseClassTypes state
-
-        let source =
-            lazy (NativeSystemNative.requireUnscreenedStorage operation "the input" input.Value)
-
-        // Only the bytes the decoder asks for are read, so an input length that promises more than the buffer holds
-        // is noticed only if the decoder runs out of the buffer.
-        let inputRead = ref 0L
-
-        let read (index : int64) : byte =
-            inputRead.Value <- max inputRead.Value (index + 1L)
-
-            let pointer =
-                ManagedPointerByteView.addByteOffset state byteType (Checked.int index) source.Value
-
-            (NativeSystemNative.readBytesThrough ctx operation pointer 1 state).[0]
+        let given, read = inputFrom ctx operation "the input" input availableIn state
 
         // As for `inflate`: one byte more than fits is enough for the write below to refuse.
         let outputLimit =
@@ -887,15 +890,17 @@ module NativeCompression =
             | Some room -> min availableOut (uint64<int64> room + 1UL)
             | None -> availableOut
 
-        let outcome = BrotliDecoder.run read availableIn outputLimit decoder
+        let outcome = BrotliDecoder.run given outputLimit decoder
 
         let ranges =
             [
                 yield! List.map cellRange cells
 
                 // It may have read a little more than it says it consumed, or, if it failed, much more.
-                if inputRead.Value > 0L then
-                    "the input it read", source.Value, inputRead.Value
+                if read.Value > 0L then
+                    "the input it read",
+                    NativeSystemNative.requireUnscreenedStorage operation "the input" input.Value,
+                    read.Value
 
                 if not outcome.Output.IsEmpty then
                     "the output",
