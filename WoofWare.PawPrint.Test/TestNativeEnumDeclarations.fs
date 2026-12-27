@@ -345,16 +345,17 @@ public static unsafe class Program
                         nullPointer "int*" count
                     ]
                     efault
-            native
-                "SendMessage"
-                "int"
-                [
-                    descriptor "socket"
-                    nullPointer "void*" "messageHeader"
-                    int32 "flags"
-                    nullPointer "long*" "sent"
-                ]
-                efault
+            for entryPoint, count in [ "ReceiveMessage", "received" ; "SendMessage", "sent" ] do
+                native
+                    entryPoint
+                    "int"
+                    [
+                        descriptor "socket"
+                        nullPointer "void*" "messageHeader"
+                        int32 "flags"
+                        nullPointer "long*" count
+                    ]
+                    efault
             native
                 "SetSockOpt"
                 "int"

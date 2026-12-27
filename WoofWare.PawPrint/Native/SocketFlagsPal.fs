@@ -2,10 +2,11 @@ namespace WoofWare.PawPrint
 
 open WoofWare.PosixKernel
 
-/// The `SocketFlags` numbering `SystemNative_Receive` and `SystemNative_Send`
-/// take their flags argument in (`pal_networking.h`), and the shim's
-/// conversion of it to the flavour's own flag word
-/// (`ConvertSocketFlagsPalToPlatform`, `pal_networking.c`).
+/// The `SocketFlags` numbering that `SystemNative_Receive`, `SystemNative_Send`
+/// and their `Message` forms take their flags argument in
+/// (`pal_networking.h`), and the shim's conversions between it and the
+/// flavour's own flag word (`ConvertSocketFlagsPalToPlatform` and
+/// `ConvertSocketFlagsPlatformToPal`, `pal_networking.c`).
 ///
 /// The shim admits seven flags, each under an `#ifdef` of the platform's
 /// `MSG_*` name, and answers `Error_ENOTSUP` for a word holding any other bit
@@ -48,3 +49,27 @@ module SocketFlagsPal =
             supported
             |> List.fold (fun word (pal, number) -> if palFlags &&& pal <> 0 then word ||| number else word) 0
             |> Some
+
+    /// The flags of `table` that `ofPlatform` keeps.
+    let reported : MessageFlag list =
+        [
+            MessageFlag.OutOfBand
+            MessageFlag.DontRoute
+            MessageFlag.Truncate
+            MessageFlag.ControlTruncate
+        ]
+
+    /// The PAL word that the shim reports for the `msg_flags` word `flags` that
+    /// `recvmsg(2)` wrote in `flavour`'s numbering. It drops every flag but
+    /// those of `reported`.
+    let ofPlatform (flavour : SimulatedUnixFlavour) (flags : int) : int =
+        table
+        |> List.filter (fun (_, flag) -> List.contains flag reported)
+        |> List.fold
+            (fun word (pal, flag) ->
+                match MessageFlag.number flavour flag with
+                | Some number when flags &&& number <> 0 -> word ||| pal
+                | Some _
+                | None -> word
+            )
+            0

@@ -147,7 +147,7 @@ module NativeMonitor =
             | Some (NativeLocals.MonitorSleep sleep) -> SyncBlockMonitor.resume ctx.Thread addr sleep ctx.State |> Some
             | Some (NativeLocals.AcceptAddressLength _)
             | Some (NativeLocals.PollEntries _)
-            | Some (NativeLocals.SendMessageHeader _)
+            | Some (NativeLocals.MessageHeader _)
             | Some (NativeLocals.VectoredTransferLoop _)
             | Some NativeLocals.SocketEventWaitLoop
             | Some NativeLocals.AwaitingReturnToUser
