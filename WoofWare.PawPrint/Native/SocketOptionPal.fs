@@ -11,6 +11,8 @@ type KernelSocketOption =
     | NoDelay
     | Ipv6Only
     | Linger
+    | ReceiveTimeout
+    | SendTimeout
 
 /// What the shim's `SystemNative_SetSockOpt` and `SystemNative_GetSockOpt` do
 /// with a managed `SocketOptionLevel` and `SocketOptionName`, once past their
@@ -98,8 +100,8 @@ module SocketOptionPal =
             | 0x1002 -> unmodelled "SO_RCVBUF"
             | 0x1003 -> unmodelled "SO_SNDLOWAT"
             | 0x1004 -> unmodelled "SO_RCVLOWAT"
-            | 0x1005 -> unmodelled "SO_SNDTIMEO"
-            | 0x1006 -> unmodelled "SO_RCVTIMEO"
+            | 0x1005 -> ShimSocketOption.Kernel KernelSocketOption.SendTimeout
+            | 0x1006 -> ShimSocketOption.Kernel KernelSocketOption.ReceiveTimeout
             | 0x1007 -> ShimSocketOption.Kernel KernelSocketOption.Error
             | 0x1008 -> ShimSocketOption.Unmodelled "PawPrint does not do what the shim does for SO_TYPE"
             | _ -> ShimSocketOption.NotSupported
@@ -154,6 +156,29 @@ module SocketOptionPal =
             SimulatedUnixPlatform.ipv6OptionLevel platform, SimulatedUnixPlatform.ipv6OnlyOption platform
         | KernelSocketOption.Linger ->
             SimulatedUnixPlatform.socketOptionLevel platform, SimulatedUnixPlatform.lingerOption platform
+        | KernelSocketOption.ReceiveTimeout ->
+            SimulatedUnixPlatform.socketOptionLevel platform, SimulatedUnixPlatform.receiveTimeoutOption platform
+        | KernelSocketOption.SendTimeout ->
+            SimulatedUnixPlatform.socketOptionLevel platform, SimulatedUnixPlatform.sendTimeoutOption platform
+
+    /// The `struct timeval` of `milliseconds`, not negative, that
+    /// `SystemNative_SetReceiveTimeout` and `SystemNative_SetSendTimeout` pass:
+    /// `tv_sec` then `tv_usec`, each a little-endian eight bytes. Darwin's
+    /// `tv_usec` is four, and the four after it are padding, which it ignores.
+    let encodeTimeout (milliseconds : int) : byte[] =
+        let bytes = Array.zeroCreate<byte> 16
+
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian (
+            System.Span<byte> (bytes, 0, 8),
+            int64 (milliseconds / 1000)
+        )
+
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian (
+            System.Span<byte> (bytes, 8, 8),
+            int64 (milliseconds % 1000) * 1000L
+        )
+
+        bytes
 
     /// The option `SystemNative_SetLingerOption` and `SystemNative_GetLingerOption`
     /// make their syscall at: `SO_LINGER_SEC` on Darwin, whose `SO_LINGER` is

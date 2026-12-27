@@ -931,6 +931,115 @@ class Program
             |> shouldEqual (lineContaining "// MAIN PROLOGUE" source)
         }
 
+    /// The session once `reached` holds of it, which the guest is run until, `steps` steps (at most
+    /// the million that one call takes) at a time.
+    let private runUntil
+        (client : HttpClient)
+        (steps : int)
+        (what : string)
+        (reached : JsonElement -> bool)
+        : Task<JsonElement>
+        =
+        task {
+            let mutable session : JsonElement option = None
+            let mutable remaining = 30_000_000
+
+            while session.IsNone && remaining > 0 do
+                remaining <- remaining - steps
+
+                let! response = client.PostAsync ($"run?maxSteps=%d{steps}", emptyContent ())
+                response.StatusCode |> shouldEqual HttpStatusCode.OK
+
+                let! state = client.GetAsync "state"
+                state.StatusCode |> shouldEqual HttpStatusCode.OK
+                use! stateJson = jsonDocument state
+                let candidate = stateJson.RootElement.GetProperty "session"
+
+                if reached candidate then
+                    // Cloned because the document it belongs to is disposed at the end of this
+                    // iteration.
+                    session <- Some (candidate.Clone ())
+
+            return
+                match session with
+                | Some session -> session
+                | None ->
+                    failwith $"the guest did not reach the state in which it %s{what} within 30 million debugger steps"
+        }
+
+    /// The structured statuses of the threads of `session` that are of `kind`.
+    let private statusesOfKind (kind : string) (session : JsonElement) : JsonElement list =
+        session.GetProperty("threads").EnumerateArray ()
+        |> Seq.map (fun thread -> thread.GetProperty "status")
+        |> Seq.filter (fun status ->
+            status.ValueKind = JsonValueKind.Object
+            && status.GetProperty("kind").GetString () = kind
+        )
+        |> Seq.toList
+
+    /// Two threads asleep receiving from UDP sockets, one of which has a timeout, while `Main`
+    /// goes on running, so that the clock never jumps to the deadline.
+    let private timedReceiveSource =
+        """
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+class Program
+{
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Socket")]
+    static extern unsafe int Socket(int family, int type, int protocol, IntPtr* socket);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_SetReceiveTimeout")]
+    static extern int SetReceiveTimeout(IntPtr socket, int millisecondsTimeout);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Receive")]
+    static extern unsafe int Receive(IntPtr socket, byte* buffer, int count, int flags, int* received);
+
+    static unsafe void ReceiveOnce(int millisecondsTimeout)
+    {
+        IntPtr socket;
+        if (Socket(2, 2, 17, &socket) != 0) return;
+        if (SetReceiveTimeout(socket, millisecondsTimeout) != 0) return;
+        byte buffer;
+        int received;
+        Receive(socket, &buffer, 1, 0, &received);
+    }
+
+    static int Main(string[] args)
+    {
+        new Thread(() => ReceiveOnce(0)).Start();
+        new Thread(() => ReceiveOnce(2000000000)).Start();
+        while (true) { Thread.Yield(); }
+    }
+}
+"""
+
+    [<Test>]
+    let ``Debugger HTTP says when a receive with a timeout gives up`` () : Task =
+        task {
+            use server = startServer timedReceiveSource
+            use client = client server (Some token)
+
+            let receives = statusesOfKind "blockedInDatagramReceive"
+            // `Main` spins, so steps beyond the state wanted are wasted.
+            let! session =
+                runUntil client 50_000 "has two receives asleep" (fun session -> (receives session).Length = 2)
+
+            let deadlines =
+                receives session
+                |> List.choose (fun status ->
+                    match status.TryGetProperty "deadlineTicks" with
+                    | true, deadline -> Some (deadline.GetInt64 ())
+                    | false, _ -> None
+                )
+
+            match deadlines with
+            // Two thousand million milliseconds, in ticks of 100 ns, from some time after boot.
+            | [ deadline ] -> deadline |> shouldBeGreaterThan 20_000_000_000_000L
+            | other -> failwith $"expected exactly one receive to have a deadline, got %A{other}"
+        }
+
     /// Parks for ever in `SystemNative_WaitForSocketEvents`, on a `dup` of the port so that the
     /// description the wait holds (3) is not the descriptor it was called through (4).
     let private socketParkSource =
@@ -975,42 +1084,14 @@ class Program
             use server = startServer socketParkSource
             use client = client server (Some token)
 
-            // `run` stops of its own accord at the deadlock; the loop is only because one call
-            // is capped at a million steps and reaching the park costs more than that.
-            let mutable session : JsonElement option = None
-            let mutable remaining = 30
+            let! session =
+                runUntil
+                    client
+                    1_000_000
+                    "deadlocks"
+                    (fun session -> session.GetProperty("status").GetString () = "deadlocked")
 
-            while session.IsNone && remaining > 0 do
-                remaining <- remaining - 1
-
-                let! response = client.PostAsync ("run?maxSteps=1000000", emptyContent ())
-                response.StatusCode |> shouldEqual HttpStatusCode.OK
-
-                let! state = client.GetAsync "state"
-                state.StatusCode |> shouldEqual HttpStatusCode.OK
-                use! stateJson = jsonDocument state
-                let candidate = stateJson.RootElement.GetProperty "session"
-
-                if candidate.GetProperty("status").GetString () = "deadlocked" then
-                    // Cloned because the document it belongs to is disposed at the end of this
-                    // iteration.
-                    session <- Some (candidate.Clone ())
-
-            let session =
-                match session with
-                | Some session -> session
-                | None -> failwith "the socket-park guest did not deadlock within 30 million debugger steps"
-
-            let parked =
-                session.GetProperty("threads").EnumerateArray ()
-                |> Seq.map (fun thread -> thread.GetProperty "status")
-                |> Seq.filter (fun status ->
-                    status.ValueKind = JsonValueKind.Object
-                    && status.GetProperty("kind").GetString () = "blockedOnSocketEvents"
-                )
-                |> Seq.toList
-
-            match parked with
+            match statusesOfKind "blockedOnSocketEvents" session with
             | [ status ] ->
                 // The open file description, which is 3; the descriptor the guest waited through
                 // is 4, so a renderer reporting the number the call named would say that instead.

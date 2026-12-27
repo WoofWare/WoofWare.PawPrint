@@ -10495,6 +10495,40 @@ module NativeSystemNative =
                 ctx
                 "int (nint socket, int socketOptionLevel, int socketOptionName, byte* optionValue, int* optionLen), which may return an enum over int, and where socketOptionLevel and socketOptionName may each be an enum over int"
 
+    /// `setsockopt(2)`, made by the shim for `operation`, of an option at `level`
+    /// and `name` whose value is `value`, a local of the shim's own, and whose
+    /// length is its size.
+    let private setsockoptOfLocal
+        (ctx : NativeCallContext)
+        (operation : string)
+        (fd : int)
+        (level : int)
+        (name : int)
+        (value : byte[])
+        =
+        let state = ctx.State
+
+        try
+            match
+                UnixSocket.setsockopt
+                    (state.Kernel.Caller ctx.Thread)
+                    fd
+                    level
+                    name
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    (uint32 value.Length)
+                    state.Kernel.System
+            with
+            | CallProgress.Answered answer -> answer
+            | CallProgress.NeedsCopyIn paused ->
+                let range = PausedSetSockOpt.copyRange paused
+
+                UnixSocket.setsockoptWithValue (ImmutableArray.Create (value, range.FirstByte, range.ByteCount)) paused
+        with :? UnmodelledException as e ->
+            KernelRefusal.fail
+                $"%s{operation}: fd %d{fd}: the shim's setsockopt of option %d{name} at level %d{level} was refused"
+                e
+
     let private setLingerOption (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -10535,37 +10569,13 @@ module NativeSystemNative =
 
             let fd = fdArgument operation instruction.Arguments.[0]
             let level, name = SocketOptionPal.lingerOptionNumbered platform
-            let unix = state.Kernel.System
 
             let lingerValue =
                 Array.append
                     (SimulatedUnixPlatform.encodeCInt platform option.OnOff)
                     (SimulatedUnixPlatform.encodeCInt platform option.Seconds)
 
-            // The `struct linger` is the shim's own local, and it passes its size.
-            let answer =
-                try
-                    match
-                        UnixSocket.setsockopt
-                            (state.Kernel.Caller ctx.Thread)
-                            fd
-                            level
-                            name
-                            (UserBuffer.Mapped KernelAddress.ByValue)
-                            8u
-                            unix
-                    with
-                    | CallProgress.Answered answer -> answer
-                    | CallProgress.NeedsCopyIn paused ->
-                        let range = PausedSetSockOpt.copyRange paused
-
-                        UnixSocket.setsockoptWithValue
-                            (ImmutableArray.Create (lingerValue, range.FirstByte, range.ByteCount))
-                            paused
-                with :? UnmodelledException as e ->
-                    KernelRefusal.fail
-                        $"%s{operation}: fd %d{fd}: the shim's setsockopt of its own struct linger was refused"
-                        e
+            let answer = setsockoptOfLocal ctx operation fd level name lingerValue
 
             match answer with
             | SetSockOptAnswer.Set, unix ->
@@ -10586,6 +10596,59 @@ module NativeSystemNative =
                 else
                     complete (UnixErrorPal.toPal error) state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, LingerOption*), which may return an enum over int"
+
+    /// `SystemNative_SetReceiveTimeout` or `SystemNative_SetSendTimeout`, named
+    /// `operation`, which set `option`.
+    let private setTimeout
+        (operation : string)
+        (option : KernelSocketOption)
+        (ctx : NativeCallContext)
+        : NativeHandlerResult
+        =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_SetReceiveTimeout(intptr_t socket, int32_t millisecondsTimeout)`
+        // and `SystemNative_SetSendTimeout` (`SetTimeoutOption`,
+        // pal_networking.c:1397): EINVAL for a negative timeout, ahead of the
+        // descriptor and leaving errno alone, then `setsockopt(2)` of a
+        // `struct timeval` of the shim's own.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            let milliseconds = NativeCall.int32Argument operation instruction.Arguments.[1]
+
+            let complete (error : UnixError option) (state : IlMachineState) : NativeHandlerResult =
+                let palError =
+                    match error with
+                    | None -> UnixErrorPal.palSuccess
+                    | Some error -> UnixErrorPal.toPal error
+
+                state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            if milliseconds < 0 then
+                complete (Some UnixError.EINVAL) state
+            else
+
+            let platform = state.Kernel.UnixPlatform
+            let fd = fdArgument operation instruction.Arguments.[0]
+            let level, name = SocketOptionPal.numbered platform option
+
+            match setsockoptOfLocal ctx operation fd level name (SocketOptionPal.encodeTimeout milliseconds) with
+            | SetSockOptAnswer.Set, unix -> state.MapKernel (EmulatedKernel.withUnix unix) |> complete None
+            | SetSockOptAnswer.Failed error, unix ->
+                let errno =
+                    UnixError.toRawErrnoUnder (SimulatedUnixPlatform.rawErrnoNumbering platform) error
+
+                state.MapKernel (
+                    EmulatedKernel.withUnix unix
+                    >> EmulatedKernel.withLastSystemError ctx.Thread errno
+                )
+                |> complete (Some error)
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int), either of whose ints may be an enum over int"
 
     let private getLingerOption (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -13305,6 +13368,10 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetRawSockOpt"), getRawSockOpt
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetLingerOption"), setLingerOption
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetLingerOption"), getLingerOption
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetReceiveTimeout"),
+            setTimeout "SystemNative_SetReceiveTimeout" KernelSocketOption.ReceiveTimeout
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetSendTimeout"),
+            setTimeout "SystemNative_SetSendTimeout" KernelSocketOption.SendTimeout
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CreateSocketEventPort"), createSocketEventPort
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CloseSocketEventPort"), closeSocketEventPort
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CreateSocketEventBuffer"), createSocketEventBuffer

@@ -35,7 +35,7 @@ unsafe class Program
     const int PalEACCES = 0x10002;
     const int PalEPERM = 0x10042;
 
-    // `HostSendFile.incomparable`: a sandbox denies sendfile, or the socket buffers
+    // `HostSocketSend.incomparable`: a sandbox denies sendfile, or the socket buffers
     // are so large that a connection nobody reads took the whole of `large`.
     const int Incomparable = 77;
 
