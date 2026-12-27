@@ -5,12 +5,12 @@ open NUnit.Framework
 
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
-module TestHostSendFile =
+module TestHostSocketSend =
 
     [<Test>]
-    let ``a guest that sends a file is not compared exactly where it says its host cannot run it`` () : unit =
-        for fileName in HostSendFile.affectedGuests do
-            match HostSendFile.skipReason fileName (RealRuntimeResult.NormalExit HostSendFile.incomparable) with
+    let ``a guest that fills a connection is not compared exactly where it says its host cannot run it`` () : unit =
+        for fileName in HostSocketSend.affectedGuests do
+            match HostSocketSend.skipReason fileName (RealRuntimeResult.NormalExit HostSocketSend.incomparable) with
             | Some reason -> reason |> shouldContainText fileName
             | None -> failwith $"%s{fileName} would be compared"
 
@@ -20,9 +20,9 @@ module TestHostSendFile =
                     RealRuntimeResult.NormalExit 100
                     RealRuntimeResult.UnhandledException "report"
                 ] do
-                HostSendFile.skipReason fileName real |> shouldEqual None
+                HostSocketSend.skipReason fileName real |> shouldEqual None
 
     [<Test>]
     let ``any other guest is compared whatever it exits with`` () : unit =
-        HostSendFile.skipReason "SocketSendReceive.cs" (RealRuntimeResult.NormalExit HostSendFile.incomparable)
+        HostSocketSend.skipReason "SocketSendReceive.cs" (RealRuntimeResult.NormalExit HostSocketSend.incomparable)
         |> shouldEqual None

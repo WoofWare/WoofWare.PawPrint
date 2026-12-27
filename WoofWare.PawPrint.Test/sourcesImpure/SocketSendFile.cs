@@ -30,7 +30,7 @@ unsafe class Program
     const int PalEBADF = 0x10008;
     const int PalEPIPE = 0x10043;
 
-    // `HostSendFile.incomparable`: a sandbox denies sendfile, or the socket buffers
+    // `HostSocketSend.incomparable`: a sandbox denies sendfile, or the socket buffers
     // are so large that a connection nobody reads took the whole of `large`.
     const int Incomparable = 77;
 

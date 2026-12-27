@@ -184,6 +184,19 @@ module DebuggerServer =
         | ThreadStatus.BlockedInSyscall ->
             writer.WriteStartObject ()
 
+            /// The time at which `parked`, a call on a socket, gives up, if it
+            /// ever does.
+            let writeSocketDeadline (parked : ParkedSyscall<_>) : unit =
+                let rec deadlines (condition : WakeCondition) : int64 list =
+                    match condition with
+                    | WakeCondition.Primitive (WakePrimitive.DeadlinePassed deadline) -> [ deadline ]
+                    | WakeCondition.Primitive _ -> []
+                    | WakeCondition.AnyOf (first, rest) -> first :: rest |> List.collect deadlines
+
+                match deadlines (WakeCondition.ofPark parked) with
+                | [] -> ()
+                | deadlines -> writer.WriteNumber ("deadlineTicks", ClockPal.firstTickAtOrAfter (List.min deadlines))
+
             // `kind` names the syscall, which the status no longer does: the
             // record is where that lives, and reporting "blockedInSyscall" for
             // every park would tell a debugger client strictly less than it used
@@ -300,7 +313,7 @@ module DebuggerServer =
                 match parked.Deadline with
                 | None -> ()
                 | Some deadline -> writer.WriteNumber ("deadlineTicks", ClockPal.firstTickAtOrAfter deadline)
-            | Some (ParkedSyscall.Accept parked) ->
+            | Some (ParkedSyscall.Accept parked as park) ->
                 writer.WriteString ("kind", "blockedInAccept")
 
                 match parked.Listener with
@@ -308,6 +321,8 @@ module DebuggerServer =
                     writer.WriteNumber ("listener", listener)
                     writer.WriteNumber ("fd", fd)
                 | SleepTarget.EndedByClose (SocketId socket) -> writer.WriteNumber ("endedByCloseOnSocket", socket)
+
+                writeSocketDeadline park
             | Some (ParkedSyscall.PipeRead parked) ->
                 writer.WriteString ("kind", "blockedInPipeRead")
 
@@ -329,7 +344,7 @@ module DebuggerServer =
 
                 writer.WriteNumber ("count", parked.Count)
                 writer.WriteNumber ("written", parked.Written)
-            | Some (ParkedSyscall.ConnectionRead parked) ->
+            | Some (ParkedSyscall.ConnectionRead parked as park) ->
                 writer.WriteString ("kind", "blockedInConnectionRead")
 
                 match parked.Socket with
@@ -339,7 +354,9 @@ module DebuggerServer =
                 | SleepTarget.EndedByClose (SocketId socket) -> writer.WriteNumber ("endedByCloseOnSocket", socket)
 
                 writer.WriteNumber ("count", parked.Count)
-            | Some (ParkedSyscall.ConnectionWrite parked) ->
+
+                writeSocketDeadline park
+            | Some (ParkedSyscall.ConnectionWrite parked as park) ->
                 writer.WriteString ("kind", "blockedInConnectionWrite")
 
                 match parked.Socket with
@@ -350,7 +367,9 @@ module DebuggerServer =
 
                 writer.WriteNumber ("count", parked.Count)
                 writer.WriteNumber ("written", parked.Written)
-            | Some (ParkedSyscall.SendFile parked) ->
+
+                writeSocketDeadline park
+            | Some (ParkedSyscall.SendFile parked as park) ->
                 writer.WriteString ("kind", "blockedInSendFile")
 
                 match parked.Output with
@@ -361,6 +380,8 @@ module DebuggerServer =
 
                 writer.WriteNumber ("count", parked.ToSend)
                 writer.WriteNumber ("written", parked.Sent)
+
+                writeSocketDeadline park
             | Some ParkedSyscall.SigSuspend -> writer.WriteString ("kind", "blockedInSigsuspend")
             | Some (ParkedSyscall.Sleep parked) ->
                 writer.WriteString ("kind", "blockedInSleep")
@@ -383,7 +404,9 @@ module DebuggerServer =
                 match parked.Deadline with
                 | Some deadline -> writer.WriteNumber ("deadlineTicks", ClockPal.firstTickAtOrAfter deadline)
                 | None -> ()
-            | Some (ParkedSyscall.DatagramReceive _) -> writer.WriteString ("kind", "blockedInDatagramReceive")
+            | Some (ParkedSyscall.DatagramReceive _ as park) ->
+                writer.WriteString ("kind", "blockedInDatagramReceive")
+                writeSocketDeadline park
             | Some (ParkedSyscall.DatagramSend _) -> writer.WriteString ("kind", "blockedInDatagramSend")
             | Some (ParkedSyscall.Connect _) -> writer.WriteString ("kind", "blockedInConnect")
             | Some (ParkedSyscall.Futex parked) ->
