@@ -1,6 +1,7 @@
 namespace WoofWare.PawPrint
 
 open System.Collections.Immutable
+open WoofWare.DeterministicCrypto
 
 /// What one HMAC context is doing.
 [<RequireQualifiedAccess>]

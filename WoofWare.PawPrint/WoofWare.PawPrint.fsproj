@@ -29,35 +29,6 @@
     <Compile Include="FloatToInteger.fs" />
     <Compile Include="Corelib.fs" />
     <Compile Include="TaggedPointerBits.fs" />
-    <Compile Include="RandomSource.fs" />
-    <Compile Include="EcCurve.fs" />
-    <Compile Include="MerkleDamgard.fs" />
-    <Compile Include="Md5.fs" />
-    <Compile Include="Sha1.fs" />
-    <Compile Include="Sha256.fs" />
-    <Compile Include="Sha512.fs" />
-    <Compile Include="Sha3.fs" />
-    <Compile Include="DigestState.fs" />
-    <Compile Include="HmacState.fs" />
-    <Compile Include="Pbkdf2.fs" />
-    <Compile Include="Hkdf.fs" />
-    <Compile Include="Kbkdf.fs" />
-    <Compile Include="Der.fs" />
-    <Compile Include="Primality.fs" />
-    <Compile Include="RsaKey.fs" />
-    <Compile Include="RsaOctets.fs" />
-    <Compile Include="RsaSignature.fs" />
-    <Compile Include="RsaEncryption.fs" />
-    <Compile Include="RsaKeyGeneration.fs" />
-    <Compile Include="EcKey.fs" />
-    <Compile Include="EcdsaSignature.fs" />
-    <Compile Include="CipherDirection.fs" />
-    <Compile Include="AesBlockCipher.fs" />
-    <Compile Include="AesGcmState.fs" />
-    <Compile Include="ChaCha20Poly1305State.fs" />
-    <Compile Include="TripleDesBlockCipher.fs" />
-    <Compile Include="BlockCipherState.fs" />
-    <Compile Include="AeadMessage.fs" />
     <Compile Include="AbstractMachineDomain.fs" />
     <Compile Include="NativeAddressSpace.fsi" />
     <Compile Include="NativeAddressSpace.fs" />
@@ -367,6 +338,7 @@
     <!-- The correctly rounded System.Math and System.MathF functions, developed at
          https://github.com/WoofWare/WoofWare.CorrectlyRoundedMath. -->
     <PackageReference Include="WoofWare.CorrectlyRoundedMath" Version="0.1.1" />
+    <PackageReference Include="WoofWare.DeterministicCrypto" Version="0.1.1" />
     <!-- How a real .NET host reads runtimeconfig files, developed at
          https://github.com/WoofWare/WoofWare.DotnetRuntimeLocator. The rest of that package reads
          the machine it runs on, which the library must not: TestNoHostReads denies it. Projects that

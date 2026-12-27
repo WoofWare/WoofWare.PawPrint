@@ -1,5 +1,7 @@
 namespace WoofWare.PawPrint
 
+open WoofWare.DeterministicCrypto
+
 /// What an `EC_KEY` has.
 [<RequireQualifiedAccess>]
 type EcKeyContent =
@@ -27,20 +29,72 @@ type EcKeyObject =
 
 type EcKeyRegistry = OpenSslObjectTable<EcKeyHandle, EcKeyObject>
 
-/// An RSA key, which OpenSSL holds in the same structure whether or not there is a private half.
+/// The numbers of an RSA key, or of half of one, which make a key or do not.
 [<RequireQualifiedAccess>]
+type ImportedRsa<'key, 'numbers> =
+    | Key of 'key
+    /// They do not, for this reason.
+    | NotKey of 'numbers * RsaKeyFault
+
+/// An RSA key, which OpenSSL holds in the same structure whether or not there is a private half. The shim imports numbers
+/// that do not make a key, so neither half has to be one.
 type RsaKeyContent =
-    | Public of RsaPublicKey
-    | Private of RsaPrivateKey
+    private
+        {
+            PublicHalf : ImportedRsa<RsaPublicKey, RsaPublicNumbers>
+            PrivateHalf : ImportedRsa<RsaPrivateKey, RsaPrivateNumbers> option
+        }
 
 [<RequireQualifiedAccess>]
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
 module RsaKeyContent =
-    /// The public half.
-    let publicKey (key : RsaKeyContent) : RsaPublicKey =
-        match key with
-        | RsaKeyContent.Public key -> key
-        | RsaKeyContent.Private key -> key.Public
+    let private publicHalfOf (numbers : RsaPublicNumbers) : ImportedRsa<RsaPublicKey, RsaPublicNumbers> =
+        match RsaPublicKey.ofNumbers numbers with
+        | Ok key -> ImportedRsa.Key key
+        | Error fault -> ImportedRsa.NotKey (numbers, fault)
+
+    /// There is no private half. To find whether the numbers make a key takes much longer than to use one.
+    let ofPublicNumbers (numbers : RsaPublicNumbers) : RsaKeyContent =
+        {
+            PublicHalf = publicHalfOf numbers
+            PrivateHalf = None
+        }
+
+    let ofPrivateKey (key : RsaPrivateKey) : RsaKeyContent =
+        {
+            PublicHalf = ImportedRsa.Key (RsaPrivateKey.publicKey key)
+            PrivateHalf = Some (ImportedRsa.Key key)
+        }
+
+    /// To find whether the numbers make a key takes much longer than to use one.
+    let ofPrivateNumbers (numbers : RsaPrivateNumbers) : RsaKeyContent =
+        match RsaPrivateKey.ofNumbers numbers with
+        | Ok key -> ofPrivateKey key
+        | Error fault ->
+            {
+                PublicHalf = publicHalfOf numbers.Public
+                PrivateHalf = Some (ImportedRsa.NotKey (numbers, fault))
+            }
+
+    let publicHalf (content : RsaKeyContent) : ImportedRsa<RsaPublicKey, RsaPublicNumbers> = content.PublicHalf
+
+    /// `None` if there is none.
+    let privateHalf (content : RsaKeyContent) : ImportedRsa<RsaPrivateKey, RsaPrivateNumbers> option =
+        content.PrivateHalf
+
+    let publicNumbers (content : RsaKeyContent) : RsaPublicNumbers =
+        match content.PublicHalf with
+        | ImportedRsa.Key key -> RsaPublicKey.numbers key
+        | ImportedRsa.NotKey (numbers, _) -> numbers
+
+    /// `None` if there is no private half.
+    let privateNumbers (content : RsaKeyContent) : RsaPrivateNumbers option =
+        content.PrivateHalf
+        |> Option.map (fun half ->
+            match half with
+            | ImportedRsa.Key key -> RsaPrivateKey.numbers key
+            | ImportedRsa.NotKey (numbers, _) -> numbers
+        )
 
 /// The key that an `EVP_PKEY` has.
 [<RequireQualifiedAccess>]

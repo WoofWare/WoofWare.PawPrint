@@ -1,6 +1,7 @@
 # WoofWare.DeterministicCrypto: the cryptographic algorithms as a package of their own
 
-Status: agreed, and no stage is done. Patrick made the first two decisions below on 2026-12-26.
+Status: every stage is done, and PawPrint takes the package at 0.1.1. Patrick made the first two decisions below on
+2026-12-26. What changed after the plan was agreed is under "What turned out otherwise".
 
 `docs/plans/2026-12-22-crypto-primitives.md` and `docs/plans/2026-12-23-public-key-crypto.md` put the algorithms in
 this repository, and noted that moving them out later would be mechanical. This is the plan for moving them out, as
@@ -121,8 +122,8 @@ argument.
 | `RsaSignature.signPkcs1` and its siblings need the caller to have asked for `failures` | they answer with a `Result` | |
 | Some functions give `byte[]`, and some `ImmutableArray<byte>` | `ImmutableArray<byte>` throughout | |
 
-An RSA key stays a record that anyone can fill in, because PawPrint has to hold the bad ones that OpenSSL accepts. Its
-`check` finds faults in the order that it does now, which the package documents and tests as its own, and looks before
+An RSA key stays a record that anyone can fill in, because PawPrint has to hold the bad ones that OpenSSL accepts (but
+see "What turned out otherwise"). Its `check` finds faults in the order that it does now, which the package documents and tests as its own, and looks before
 all of them for a negative number, which it now trusts its caller not to have. `RsaKeyGenerationMethod` stays too: both
 of its methods, and the lengths they use, are published ones.
 
@@ -160,6 +161,24 @@ tests of `NativeCryptoNative.fs`.
    and closes Decision A of the symmetric plan in favour of its second option. The tests here that run a guest stay.
 
 Between stages 6 and 7 there are two copies, so no algorithm changes here in that time.
+
+## What turned out otherwise
+
+Reviews of the package before its first release made it stricter than the code that left here, so stage 7 is not a pure
+move. The package keeps to the standards, and PawPrint makes up the difference where OpenSSL does not:
+
+* **RSA keys.** `RsaPublicKey` and `RsaPrivateKey` are made only by functions that check their numbers, down to whether
+  the primes are prime. .NET imports keys that fail this, so what an `EVP_PKEY` holds here is, for each half, the
+  package's key or else the numbers and what is wrong with them. The check is made once, at import, because it takes far
+  longer than a use of the key. OpenSSL's own errors that need only the numbers are still found first; past those, PawPrint
+  refuses by name to use what is not a key. That now includes a public modulus that is a prime or a power of one, and a
+  private key whose public exponent is not below its modulus, which it used to compute with.
+* **HKDF.** The package wants a pseudorandom key at least as long as the digest. OpenSSL takes a shorter one and CoreLib
+  does not, so PawPrint refuses by name a hand-rolled P/Invoke that passes one.
+* **Full-block CFB.** The package's `isComplete` is true only after a whole block. OpenSSL lets the message end anywhere,
+  so `CryptoNative_EvpCipherFinalEx` asks whether any input is held back.
+* **DER** is internal to the package. The one structure that PawPrint writes for itself, OpenSSL 1.1.1's PKCS#8 of a
+  public key, uses .NET's `AsnWriter`.
 
 ## What only Patrick can do
 
