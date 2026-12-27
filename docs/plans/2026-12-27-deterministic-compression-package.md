@@ -1,7 +1,7 @@
 # WoofWare.DeterministicCompression: the compression algorithms as a package of their own
 
-Status: no stage is done. On 2026-12-27 Patrick decided that the algorithms and their tests go to a repository of their own. The
-other choices below, and the name, are proposals until he has seen them.
+Status: agreed, and no stage is done. On 2026-12-27 Patrick chose the repository of its own, the name, one package for the three
+formats, the argument that names a library's version, refusals as results, and cleaning up here before the move.
 
 `docs/plans/2026-12-22-compression-primitives.md` put the compressor and the decoders in this repository, in modules that use
 nothing of PawPrint's, so that they could be moved out later. This is the plan for moving them out, as
@@ -27,7 +27,7 @@ nothing of PawPrint's, so that they could be moved out later. This is the plan f
   11's native library. On macOS, in Release, all 92 passed.
 
 What stays is about 2,200 lines: `Native/NativeCompression.fs`, `Native/NativeZstandard.fs` and `ZLibStreamRegistry.fs`. PawPrint
-has not been built against the library. Stage 7 does that.
+has not been built against the library. Stage 8 does that.
 
 ## What the package is
 
@@ -37,7 +37,7 @@ Pure functions over immutable values, which read nothing of the host:
 * zlib's `inflate`, and `deflate` at the levels that PawPrint has;
 * the decoders of Brotli and of Zstandard, with Zstandard's dictionaries and prefixes.
 
-It starts with what PawPrint has by stage 6, and nothing more.
+It starts with what PawPrint has by stage 7, and nothing more.
 
 **It promises what particular versions of particular libraries do**: zlib-ng 2.2.5 and Brotli 1.1.0, which are in
 .NET 10 and 11, and Zstandard 1.5.7, which is in .NET 11. Its siblings promise what a standard says, but no standard says which of the many valid streams a compressor
@@ -63,7 +63,7 @@ would not know that it had.
 
 ### How many packages
 
-1. **One (chosen).** The three formats share almost no code, but they have one purpose, one kind of test and one oracle, which is
+1. **One (Patrick's choice).** The three formats share almost no code, but they have one purpose, one kind of test and one oracle, which is
    the runtime's `libSystem.IO.Compression.Native`.
 2. **One for each format**, so that each could follow its library's versions. That is three repositories to look after, for what a
    user who wants only one of them gains by not having the others.
@@ -84,11 +84,19 @@ are null. "What to clean up" lists it.
 On 2026-12-27 dotnet/runtime's main branch had zlib-ng 2.3.3, Brotli 1.1.1 and Zstandard 1.6.0, so a later .NET will need
 other answers, while PawPrint goes on emulating .NET 10 and 11. So the package will have to hold two versions of a library at once.
 
-1. **One version of each now, and an argument that names the version once there is a second (chosen).** The argument goes to the
-   function that starts a stream, and the stream keeps it. Adding it breaks the API, which a prerelease may do.
-2. **That argument from the start**, with one case. It would be there before anyone knew what differs between two versions, and that
-   decides whether they can share code at all.
+1. **An argument that names the version, from the start (Patrick's choice).** Each library has a union of its versions, which for now
+   has one case: `ZlibVersion.ZlibNg_2_2_5`, for example. The function that starts a stream takes it, and the stream keeps it, so
+   that no later call can name another. A function that needs no stream, such as the one that decodes whole Zstandard frames, takes
+   it too. Where a later version is already known to answer differently, as zlib-ng does after a reset, the code matches on the
+   version, so that a second case does not compile until someone has decided what it does there. Everywhere else it does not ask:
+   whether two versions can share the rest is for whoever adds the second to find out, and if they cannot, the union is what
+   chooses between two implementations.
+2. **One version of each now, and that argument once there is a second.** Less to write now, but every caller would have relied on a
+   version that it did not name, and the package's API would break when the second came.
 3. **A package version for each library version.** PawPrint cannot reference two versions of one package.
+
+PawPrint chooses the version by a match on `EmulatedRuntime`, so that a new runtime does not compile until someone has said what it
+links.
 
 ### How input is given
 
@@ -109,7 +117,7 @@ Whether that type needs a way to read a single byte, beside the one to read seve
 Some answers of the libraries depend on what the package cannot know, such as what was left in a buffer, or where in memory a
 dictionary is. Those calls throw.
 
-1. **A case of the result (chosen)**, which says what could not be decided. PawPrint's handlers turn it into the `failwith` that a
+1. **A case of the result (Patrick's choice)**, which says what could not be decided. PawPrint's handlers turn it into the `failwith` that a
    guest's run stops with now. A caller cannot overlook it, and the signature says which functions have it.
 2. **An exception of a type of its own.** Nothing changes for the handlers. A caller finds out from the documentation, or when it
    happens.
@@ -118,7 +126,7 @@ What is a bug in the package itself goes on throwing.
 
 ### Whether to clean up before the move or after it
 
-1. **Before, in this repository (chosen)**, for the reasons in the cryptographic plan: the guest tests check each change along with
+1. **Before, in this repository (Patrick's choice)**, for the reasons in the cryptographic plan: the guest tests check each change along with
    its only consumer, and the move is then only a move. CI has the tests for that much longer.
 2. **After, in the package.** The tests leave sooner, but each change then takes a pull request there, a release, and a pull request
    here.
@@ -146,7 +154,7 @@ What is a bug in the package itself goes on throwing.
 
 ## Stages
 
-One pull request each. The first five are here, change no answer that a guest can see, and are checked by the guest tests of the
+One pull request each. The first six are here, change no answer that a guest can see, and are checked by the guest tests of the
 two handlers' files.
 
 1. **The licences of zlib-ng, Brotli and Zstandard**, which the code follows closely, and which this repository's licence files do not
@@ -160,23 +168,23 @@ two handlers' files.
    block whose error depends on where dictionaries are, and whole frames given to a decoder that is within another. Guests that
    reach the other three (a Zstandard match from too far back, a Zstandard block that outputs too much, and a Brotli metablock that
    outlasts its only block) are added first where one is small enough to write, to hold the handlers to the same messages.
-6. **The new repository.** The files as they then are, under a new namespace. The build, CI, analysers, API baseline and packaging are
+6. **The version of each library as an argument.** The handlers choose it from the runtime that is emulated.
+7. **The new repository.** The files as they then are, under a new namespace. The build, CI, analysers, API baseline and packaging are
    `WoofWare.DeterministicCrypto`'s, with its test that the library's IL refers only to listed members of the base library. In addition:
    * the tests need .NET 11's `libSystem.IO.Compression.Native` as well as .NET 10's, so the devshell has both, and names the
      second in an environment variable. A test that needs it fails without it, rather than being skipped;
    * CI on Linux and on macOS, because the gzip header differs between them;
    * tests in Debug and Release.
-7. **PawPrint takes the package**, and deletes its copy and the tests that moved. This needs the first version to be on nuget.org.
+8. **PawPrint takes the package**, and deletes its copy and the tests that moved. This needs the first version to be on nuget.org.
    Its pull request shows by script that nothing but names changed. It touches the project file, `nix/deps.json`,
    `scripts/package-dependencies.json` and the footprint, and closes Decision A of the compression plan. The guest tests and the tests
    of refusals stay.
 
-Between stages 6 and 7 there are two copies, so no algorithm changes here in that time.
+Between stages 7 and 8 there are two copies, so no algorithm changes here in that time.
 
-Stages 6 and 7 wait until PawPrint has taken `WoofWare.DeterministicCrypto`, whose repository and pull request are the pattern for these.
+Stages 7 and 8 wait until PawPrint has taken `WoofWare.DeterministicCrypto`, whose repository and pull request are the pattern for these.
 
 ## What only Patrick can do
 
-* Confirm the name. No package was called `WoofWare.DeterministicCompression` on 2026-12-27.
-* Create the repository on GitHub, with a `main-deploy` environment and the `NUGET_USER` secret that the siblings' workflows use, and
-  allow that workflow to publish the package on nuget.org. It publishes on every push to `main`, so the first is the first release.
+* Create `WoofWare/WoofWare.DeterministicCompression` on GitHub, with a `main-deploy` environment and the `NUGET_USER` secret that the siblings' workflows use, and
+  allow that workflow to publish the package on nuget.org, where nothing had the name on 2026-12-27. It publishes on every push to `main`, so the first is the first release.
