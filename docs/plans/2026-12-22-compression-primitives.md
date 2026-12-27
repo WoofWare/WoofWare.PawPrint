@@ -133,6 +133,8 @@ of C. Changes to it and to its handler land together while its interface is stil
 of a release for each change, and an existing managed port. No port of classic zlib gives the vendored version's bytes, because
 zlib-ng's match search, hashing and levels differ from it.
 
+The move to a package is planned in `docs/plans/2026-12-27-deterministic-compression-package.md`.
+
 ### B. Whether to do the Brotli and Zstandard encoders at all
 
 Decided on 2026-12-23: not for now. They are the largest pieces and the least often reached by a program under test. Both
