@@ -184,6 +184,13 @@ module DebuggerServer =
         | ThreadStatus.BlockedInSyscall ->
             writer.WriteStartObject ()
 
+            let writeSocketDeadline (deadline : SocketDeadline) : unit =
+                match deadline with
+                | SocketDeadline.At deadline ->
+                    writer.WriteNumber ("deadlineTicks", ClockPal.firstTickAtOrAfter deadline)
+                | SocketDeadline.Never
+                | SocketDeadline.BeyondClock -> ()
+
             // `kind` names the syscall, which the status no longer does: the
             // record is where that lives, and reporting "blockedInSyscall" for
             // every park would tell a debugger client strictly less than it used
@@ -308,6 +315,8 @@ module DebuggerServer =
                     writer.WriteNumber ("listener", listener)
                     writer.WriteNumber ("fd", fd)
                 | SleepTarget.EndedByClose (SocketId socket) -> writer.WriteNumber ("endedByCloseOnSocket", socket)
+
+                writeSocketDeadline parked.Deadline
             | Some (ParkedSyscall.PipeRead parked) ->
                 writer.WriteString ("kind", "blockedInPipeRead")
 
@@ -339,6 +348,8 @@ module DebuggerServer =
                 | SleepTarget.EndedByClose (SocketId socket) -> writer.WriteNumber ("endedByCloseOnSocket", socket)
 
                 writer.WriteNumber ("count", parked.Count)
+
+                writeSocketDeadline parked.Deadline
             | Some (ParkedSyscall.ConnectionWrite parked) ->
                 writer.WriteString ("kind", "blockedInConnectionWrite")
 
@@ -350,6 +361,8 @@ module DebuggerServer =
 
                 writer.WriteNumber ("count", parked.Count)
                 writer.WriteNumber ("written", parked.Written)
+
+                writeSocketDeadline parked.Deadline
             | Some (ParkedSyscall.SendFile parked) ->
                 writer.WriteString ("kind", "blockedInSendFile")
 
@@ -361,6 +374,8 @@ module DebuggerServer =
 
                 writer.WriteNumber ("count", parked.ToSend)
                 writer.WriteNumber ("written", parked.Sent)
+
+                writeSocketDeadline parked.Deadline
             | Some ParkedSyscall.SigSuspend -> writer.WriteString ("kind", "blockedInSigsuspend")
             | Some (ParkedSyscall.Sleep parked) ->
                 writer.WriteString ("kind", "blockedInSleep")

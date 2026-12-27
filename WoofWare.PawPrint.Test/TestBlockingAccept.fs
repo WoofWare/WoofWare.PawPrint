@@ -200,6 +200,7 @@ class NeverConnected
                             match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
                             | SimulatedUnixFlavour.Linux -> true
                             | SimulatedUnixFlavour.Darwin -> false
+                        Deadline = SocketDeadline.Never
                     }
             )
         )
