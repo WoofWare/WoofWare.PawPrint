@@ -9875,6 +9875,122 @@ module NativeSystemNative =
                 ctx
                 "int (nint socket, MessageHeader* messageHeader, int flags, long* received), which may return an enum over int, and where flags may be an enum over int"
 
+    let private tryGetIPPacketInformation (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_TryGetIPPacketInformation(MessageHeader*
+        // messageHeader, int32_t isIPv4, IPPacketInformation* packetInfo)`
+        // (pal_networking.c): 0 for a null pointer; otherwise, of the first control
+        // message in the header's `ControlBuffer` that holds a packet's
+        // information of the family asked for, stores the address the packet was
+        // sent to and the interface it came by, and answers 1; or answers 0 having
+        // stored nothing. It makes no system call that can succeed: converting the
+        // header asks the kind of socket -1 if there are more than IOV_MAX iovecs,
+        // which leaves EBADF in errno.
+        | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "SystemNative_TryGetIPPacketInformation"
+
+            let headerArgument =
+                bufferPointerArgument operation "messageHeader" instruction.Arguments.[0]
+
+            let isIPv4 = NativeCall.int32Argument operation instruction.Arguments.[1] <> 0
+
+            let informationArgument =
+                bufferPointerArgument operation "packetInfo" instruction.Arguments.[2]
+
+            let complete (found : int) (state : IlMachineState) : NativeHandlerResult =
+                state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim found)) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            match headerArgument, informationArgument with
+            | BufferPointer.RawAddress 0UL, _
+            | _, BufferPointer.RawAddress 0UL -> complete 0 state
+            | _ ->
+
+            let flavour = SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform
+            let caller = requireStorage operation "messageHeader" headerArgument
+
+            let state =
+                if int32Cell ctx operation caller MessageHeaderField.vectorCount "IOVectorCount" state > 1024 then
+                    withErrnoOnly ctx UnixError.EBADF state
+                else
+                    state
+
+            let controlLength =
+                int32Cell ctx operation caller MessageHeaderField.controlBufferLen "ControlBufferLen" state
+                |> uint32
+
+            let control = pointerCell ctx operation caller 16 "ControlBuffer" state
+
+            let bytesAt (offset : int) (count : int) : ImmutableArray<byte> =
+                let storage = requireStorage operation "ControlBuffer" control
+                readBytesThrough ctx operation (bufferFieldAt ctx operation storage offset state) count state
+
+            let headerAt (offset : int) : ControlMessageHeader =
+                bytesAt offset (ControlMessagePal.headerSize flavour)
+                |> ControlMessagePal.parseHeader flavour
+
+            let level, messageType = ControlMessagePal.packetInformation flavour isIPv4
+
+            let rec find (offset : int option) : (int * ControlMessageHeader) option =
+                match offset with
+                | None -> None
+                | Some offset ->
+                    let header = headerAt offset
+
+                    if header.Length = 0UL then
+                        None
+                    elif header.Level = level && header.Type = messageType then
+                        Some (offset, header)
+                    else
+                        ControlMessagePal.next flavour controlLength headerAt offset header |> find
+
+            let found =
+                match control with
+                | BufferPointer.RawAddress 0UL -> None
+                | _ -> find (ControlMessagePal.first flavour controlLength)
+
+            let size =
+                if isIPv4 then
+                    SimulatedUnixPlatform.internetPacketInformationSize
+                else
+                    SimulatedUnixPlatform.internetV6PacketInformationSize
+
+            match found with
+            // The message is judged by its whole length, header included.
+            | Some (offset, header) when header.Length >= uint64 size ->
+                let data (at : int) (count : int) : ImmutableArray<byte> =
+                    bytesAt (offset + ControlMessagePal.headerSize flavour + at) count
+
+                let store (at : int) (bytes : ImmutableArray<byte>) (state : IlMachineState) : IlMachineState =
+                    let information = requireStorage operation "packetInfo" informationArgument
+                    writeBytesThrough ctx operation (bufferFieldAt ctx operation information at state) bytes state
+
+                // `IPPacketInformation` is an `IPAddress`, whose 16 bytes of
+                // address, `IsIPv6` and `ScopeId` it stores no more of than this,
+                // and the interface's index at 24. `struct in_pktinfo` is the index,
+                // an address of the machine's own and the packet's destination, and
+                // `struct in6_pktinfo` the destination and then the index.
+                if isIPv4 then
+                    state |> store 0 (data 8 4) |> store 24 (data 0 4) |> complete 1
+                else
+                    state
+                    |> store 0 (data 0 16)
+                    |> store 16 (ImmutableArray.Create<byte> (1uy, 0uy, 0uy, 0uy))
+                    |> store 24 (data 16 4)
+                    |> complete 1
+            | Some _
+            | None -> complete 0 state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (MessageHeader* messageHeader, int isIPv4, IPPacketInformation* packetInfo)"
+
     let private getBytesAvailable (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -13359,6 +13475,8 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Send"), send
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SendFile"), sendFile
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReceiveMessage"), receiveMessage
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_TryGetIPPacketInformation"),
+            tryGetIPPacketInformation
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SendMessage"), sendMessage
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetBytesAvailable"), getBytesAvailable
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetSockOpt"), setSockOpt
