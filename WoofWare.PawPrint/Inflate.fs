@@ -191,8 +191,8 @@ type InflateOutcome =
 
 /// The registers of one call of `Inflate.run`. Never outlives the call.
 [<Sealed>]
-type private InflateRun (state : InflateState, input : int64 -> byte, availableIn : uint32, availableOut : uint32) =
-    let availableIn = int64<uint32> availableIn
+type private InflateRun (state : InflateState, input : ByteSource, availableOut : uint32) =
+    let availableIn = int64<uint32> (ByteSource.length32 input)
     let availableOut = int64<uint32> availableOut
     let mutable hold = state.Hold
     let mutable holdBits = state.HoldBits
@@ -207,7 +207,7 @@ type private InflateRun (state : InflateState, input : int64 -> byte, availableI
     member _.InputLeft : int64 = availableIn - consumed
 
     member _.NextByte () : byte =
-        let b = input consumed
+        let b = (input.Read consumed 1).[0]
         consumed <- consumed + 1L
         b
 
@@ -325,20 +325,13 @@ module Inflate =
         Seq.init byteCount (fun i -> byte<uint32> (value >>> (8 * i)))
         |> ImmutableArray.CreateRange
 
-    /// `inflate`, offered the `availableIn` bytes `input 0L`, `input 1L`, ... and room for
-    /// `availableOut` bytes. `input` is asked once for each byte consumed, in order, and for no other.
+    /// `inflate`, offered `input` and room for `availableOut` bytes. `input` is asked once for each byte consumed, in order,
+    /// and for no other. It must have fewer than 2^32 bytes.
     ///
     /// `finish` is whether the call's `flush` is `Z_FINISH`. Every other `flush` means the same as every other here,
     /// but for `Z_BLOCK` and `Z_TREES`, which this does not implement.
-    let run
-        (finish : bool)
-        (input : int64 -> byte)
-        (availableIn : uint32)
-        (availableOut : uint32)
-        (state : InflateState)
-        : InflateOutcome
-        =
-        let run = InflateRun (state, input, availableIn, availableOut)
+    let run (finish : bool) (input : ByteSource) (availableOut : uint32) (state : InflateState) : InflateOutcome =
+        let run = InflateRun (state, input, availableOut)
         let output = run.Output
 
         let mutable mode = state.Mode

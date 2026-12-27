@@ -143,14 +143,17 @@ module TestDeflate =
 
                         let read (from : int64) (count : int) : ImmutableArray<byte> =
                             from |> shouldEqual nextRead
-                            count |> shouldBeGreaterThan 0
                             nextRead <- nextRead + int64<int> count
                             ImmutableArray.Create<byte> (data, offset + int<int64> from, count)
 
                         let before = state
 
                         let outcome =
-                            Deflate.run call.Flush read (uint32<int> offered) (uint32<int> call.OfferedOut) before
+                            Deflate.run
+                                call.Flush
+                                (ByteSource.create (uint64<int> offered) read)
+                                (uint32<int> call.OfferedOut)
+                                before
 
                         nextRead |> shouldEqual outcome.Consumed
 
@@ -753,15 +756,12 @@ module TestDeflate =
 
         [
             for call in calls do
-                let start = offset
-
-                let read (from : int64) (count : int) : ImmutableArray<byte> =
-                    ImmutableArray.Create<byte> (data, start + int<int64> from, count)
-
                 let offered = min call.OfferedIn (data.Length - offset)
 
-                let outcome =
-                    Deflate.run call.Flush read (uint32<int> offered) (uint32<int> call.OfferedOut) state
+                let input =
+                    ByteSource.ofImmutableArray (ImmutableArray.Create<byte> (data, offset, offered))
+
+                let outcome = Deflate.run call.Flush input (uint32<int> call.OfferedOut) state
 
                 state <- outcome.State
                 offset <- offset + int<int64> outcome.Consumed
@@ -977,11 +977,10 @@ module TestDeflate =
             let run (state : DeflateState, offset : int) (call : Call) : (DeflateState * int) * string =
                 let offered = min call.OfferedIn (data.Length - offset)
 
-                let read (from : int64) (count : int) : ImmutableArray<byte> =
-                    ImmutableArray.Create<byte> (data, offset + int<int64> from, count)
+                let input =
+                    ByteSource.ofImmutableArray (ImmutableArray.Create<byte> (data, offset, offered))
 
-                let outcome =
-                    Deflate.run call.Flush read (uint32<int> offered) (uint32<int> call.OfferedOut) state
+                let outcome = Deflate.run call.Flush input (uint32<int> call.OfferedOut) state
 
                 (outcome.State, offset + int<int64> outcome.Consumed), Convert.ToHexString (outcome.Output.AsSpan ())
 
