@@ -9957,7 +9957,7 @@ module NativeSystemNative =
                     then
                         Some (offset, length)
                     else
-                        ControlMessagePal.next flavour controlLength lengthAt offset length |> find
+                        ControlMessagePal.next flavour controlLength offset length |> find
 
             let found =
                 match control with
@@ -9973,6 +9973,10 @@ module NativeSystemNative =
             match found with
             // The message is judged by its whole length, header included.
             | Some (offset, length) when length >= uint64 size ->
+                if ControlMessagePal.isDisputed flavour controlLength offset length then
+                    failwith
+                        $"%s{operation}: the control message at %d{offset} holds the packet information asked for, but says it is %d{length} bytes long, which with its padding runs past the end of the %d{controlLength} bytes of control buffer. Whether Linux's shim finds such a message depends on the C library it was built with."
+
                 let store (at : int) (bytes : ImmutableArray<byte>) (state : IlMachineState) : IlMachineState =
                     let information = requireStorage operation "packetInfo" informationArgument
                     writeBytesThrough ctx operation (bufferFieldAt ctx operation information at state) bytes state

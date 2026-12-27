@@ -9,9 +9,9 @@ open WoofWare.PosixKernel
 /// in a buffer: the C library's `CMSG_*` macros, and the messages that carry a
 /// datagram's packet information.
 ///
-/// The walk is glibc's as the shim was compiled with it, and Darwin's; musl's
-/// admits a last message that says it is longer than the buffer, where glibc's
-/// does not.
+/// The macros are compiled into the shim, so on Linux the walk is that of the C
+/// library it was built with. Builds disagree about whether to visit a message
+/// that says it runs past the end of the buffer: `isDisputed` says which those are.
 [<RequireQualifiedAccess>]
 module ControlMessagePal =
 
@@ -68,16 +68,9 @@ module ControlMessagePal =
 
     /// `CMSG_NXTHDR`: the offset of the message after the one at `offset`, which
     /// says it is `length` bytes long and not 0, in a control buffer of
-    /// `controlLength` bytes. `lengthAt` reads the `cmsg_len` at an offset, and is
-    /// asked only for that of a header that lies within the buffer.
-    let next
-        (flavour : SimulatedUnixFlavour)
-        (controlLength : uint32)
-        (lengthAt : int -> uint64)
-        (offset : int)
-        (length : uint64)
-        : int option
-        =
+    /// `controlLength` bytes. Its header lies within the buffer, though it may be
+    /// one that not every build of the shim visits (`isDisputed`).
+    let next (flavour : SimulatedUnixFlavour) (controlLength : uint32) (offset : int) (length : uint64) : int option =
         let controlLength = uint64 controlLength
 
         match flavour with
@@ -99,13 +92,7 @@ module ControlMessagePal =
             if successor + uint64 (headerSize flavour) > controlLength then
                 None
             else
-
-            let successor = representable flavour length successor
-
-            if uint64 successor + aligned (lengthAt successor) > controlLength then
-                None
-            else
-                Some successor
+                Some (representable flavour length successor)
         | SimulatedUnixFlavour.Darwin ->
             // The padding is added in 64 bits, though `cmsg_len` has 32.
             let successor = uint64 offset + ((length + 3UL) &&& ~~~3UL)
@@ -114,6 +101,21 @@ module ControlMessagePal =
                 None
             else
                 Some (representable flavour length successor)
+
+    /// Whether builds of the flavour's shim disagree about visiting the message at
+    /// `offset`, which says it is `length` bytes long, in a control buffer of
+    /// `controlLength` bytes. One that does not visit it ends the walk there, and so
+    /// would one that does if it is not the message sought.
+    let isDisputed (flavour : SimulatedUnixFlavour) (controlLength : uint32) (offset : int) (length : uint64) : bool =
+        match flavour with
+        | SimulatedUnixFlavour.Darwin -> false
+        | SimulatedUnixFlavour.Linux ->
+            // Measured: Microsoft's build, from an older glibc, does not visit a
+            // message whose padded length runs past the end, unless it is the
+            // first; one built with glibc 2.44 does; and one built with musl does
+            // unless the buffer ends with the message's header.
+            let room = uint64 controlLength - uint64 offset
+            offset > 0 && (length > room || ((length + 7UL) &&& ~~~7UL) > room)
 
     /// The `cmsg_level` and `cmsg_type` of the message that holds a datagram's
     /// `struct in_pktinfo` (`IPPROTO_IP`, `IP_PKTINFO`), or if not `isIPv4` its

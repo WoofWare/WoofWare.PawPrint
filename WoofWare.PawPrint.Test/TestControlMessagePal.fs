@@ -16,9 +16,9 @@ module TestControlMessagePal =
         [ SimulatedUnixFlavour.Linux ; SimulatedUnixFlavour.Darwin ]
 
     /// Where the message after a first one of `length` bytes is, in as long a buffer
-    /// as there can be, whose later messages say they are 16 bytes long.
+    /// as there can be.
     let private afterFirst (flavour : SimulatedUnixFlavour) (length : uint64) : int option =
-        ControlMessagePal.next flavour UInt32.MaxValue (fun _ -> 16UL) 0 length
+        ControlMessagePal.next flavour UInt32.MaxValue 0 length
 
     let private refusal (flavour : SimulatedUnixFlavour) (length : uint64) : string =
         Assert.Throws<Exception>(fun () -> afterFirst flavour length |> ignore<int option>).Message
@@ -42,6 +42,31 @@ module TestControlMessagePal =
             let message = refusal flavour length
             message |> shouldContainText $"says it is %d{length} bytes long"
             message |> shouldContainText $"none further than %d{furthest} bytes"
+
+    /// Measured on the shim built by Microsoft, by Nix with glibc 2.44, and by
+    /// Microsoft with musl. `PacketInformation.cs` checks where they agree.
+    [<Test>]
+    let ``Linux builds disagree only about a later message that runs past the buffer`` () : unit =
+        let disputed = ControlMessagePal.isDisputed SimulatedUnixFlavour.Linux
+
+        // The second message, at 24, is 28 bytes long, padded to 32.
+        disputed 56u 24 28UL |> shouldEqual false
+        disputed 56u 24 32UL |> shouldEqual false
+
+        for controlLength, length in [ 55u, 28UL ; 40u, 28UL ; 56u, 33UL ; 56u, 1000UL ; 56u, UInt64.MaxValue ] do
+            disputed controlLength 24 length |> shouldEqual true
+
+            // Every build visits the first.
+            disputed controlLength 0 length |> shouldEqual false
+
+            ControlMessagePal.isDisputed SimulatedUnixFlavour.Darwin controlLength 24 length
+            |> shouldEqual false
+
+        // With no room for its header, no build does.
+        ControlMessagePal.next SimulatedUnixFlavour.Linux 39u 0 24UL |> shouldEqual None
+
+        ControlMessagePal.next SimulatedUnixFlavour.Linux 40u 0 24UL
+        |> shouldEqual (Some 24)
 
     [<Test>]
     let ``a Linux length whose address arithmetic could wrap is refused by name`` () : unit =

@@ -149,22 +149,19 @@ unsafe class Program
         foreach (int length in new[] { -Header, 1 - Header, -1, 0, 1, Alignment, Alignment + 1, 1000 })
         {
             // The first message's data is 4 bytes, and its padding.
-            int data = Darwin ? 4 : 8;
-            bool reached = length > 0 && length <= data;
+            bool reached = length > 0 && length <= Other().Length - Header;
             if (!Finds(reached ? Found4(1) : null, Concat(Other(length), V4(1)))) return 33;
         }
 
-        // On Darwin the second must have its header within the buffer, and on
-        // Linux all that it says it has.
+        // The second must have its header within the buffer. If it has, but says it
+        // runs past the end, then on Linux the answer depends on the C library the
+        // shim was built with, so is not asked for.
         byte[] two = Concat(Other(), V4(1));
-        int most = Darwin ? 12 : 0;
+        int data = V4(1).Length - Header;
         for (int cut = 0; cut <= two.Length; cut++)
-            if (!Finds(cut <= most ? Found4(1) : null, two, two.Length - cut)) return 34;
-        foreach (int length in new[] { 0, 11, 12, Header + 12, Header + 16, Header + 17, 1000 })
-        {
-            bool fits = Darwin || length <= Header + 16;
-            if (!Finds(length >= 12 && fits ? Found4(1) : null, Concat(Other(), V4(1, length - Header)))) return 35;
-        }
+            if ((Darwin || cut == 0 || cut > data) && !Finds(cut <= data ? Found4(1) : null, two, two.Length - cut)) return 34;
+        foreach (int length in new[] { 0, 11, 12, Header + 12, Header + data, Header + data + 1, 1000 })
+            if ((Darwin || length <= Header + data) && !Finds(length >= 12 ? Found4(1) : null, Concat(Other(), V4(1, length - Header)))) return 35;
 
         // A message of no length ends the walk.
         if (!Finds(null, Concat(Other(), Other(-Header), V4(1)))) return 36;
