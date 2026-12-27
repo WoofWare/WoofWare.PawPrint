@@ -485,6 +485,11 @@
     "hash": "sha256-RlQg5Rx3zfImj3P3rlmfeUPUReb2lQhfZCXaT45DBys="
   },
   {
+    "pname": "WoofWare.DeterministicCrypto",
+    "version": "0.1.1",
+    "hash": "sha256-u2xEVtFsWK+u52zTYuMBulcdIguEsiOpLfvlcW27/MQ="
+  },
+  {
     "pname": "WoofWare.DotnetRuntimeLocator",
     "version": "0.11.1",
     "hash": "sha256-snBq5DPBYcF73mRAFl5TsNMA1m752mLFtmqtM+xruxU="

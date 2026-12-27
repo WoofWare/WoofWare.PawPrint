@@ -1,5 +1,7 @@
 namespace WoofWare.PawPrint
 
+open WoofWare.DeterministicCrypto
+
 /// The OpenSSL that `libSystem.Security.Cryptography.Native.OpenSsl` loads on the simulated machine.
 /// Only a release that real .NET has been run against is a case, and
 /// `docs/plans/2026-12-22-crypto-primitives.md` records what it did there. A case stands for the release

@@ -4,6 +4,7 @@ open System
 open System.Buffers.Binary
 open System.Collections.Immutable
 open System.Text
+open WoofWare.DeterministicCrypto
 
 /// The `libSystem.Security.Cryptography.Native.OpenSsl` shim: the EVP digest entry points
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
@@ -1407,7 +1408,12 @@ module NativeCryptoNative =
         let output =
             match mode with
             | HkdfMode.ExtractOnly -> Hkdf.extract algorithm salt key
-            | HkdfMode.ExpandOnly -> Hkdf.expand algorithm key info destination.Length
+            | HkdfMode.ExpandOnly ->
+                if key.Length < DigestAlgorithm.digestSize algorithm then
+                    failwith
+                        $"%s{operation}: the pseudorandom key is %d{key.Length} bytes, and RFC 5869 wants at least the %d{DigestAlgorithm.digestSize algorithm} of a digest by %O{algorithm}. OpenSSL takes a shorter one, but CoreLib refuses it before the call, so this is a hand-rolled P/Invoke, and PawPrint does not model it."
+
+                Hkdf.expand algorithm key info destination.Length
             | HkdfMode.ExtractAndExpand ->
                 Hkdf.expand algorithm (Hkdf.extract algorithm salt key) info destination.Length
 
@@ -2303,7 +2309,8 @@ module NativeCryptoNative =
                         (OpenSslObjectTable.set operation handle (EvpCipherContext.Block finalised) state.EvpCiphers)
                         state
 
-                if BlockCipherState.isComplete context.State then
+                // Not `isComplete`: OpenSSL lets full-block CFB stop inside a block, and it is CoreLib that does not.
+                if BlockCipherState.heldBack context.State = 0 then
                     succeeded state
                 else
                     pushInt32 0 ctx state
@@ -2599,7 +2606,7 @@ module NativeCryptoNative =
                 RsaKeyGeneration.generate method bits (openSslRandom operation ctx) state.Kernel
 
             state.MapKernel (fun _ -> kernel)
-            |> answerNewPkey (EvpPkeyContent.Rsa (RsaKeyContent.Private key)) ctx
+            |> answerNewPkey (EvpPkeyContent.Rsa (RsaKeyContent.Private (RsaPrivateKey.numbers key))) ctx
         | _ -> NativeCall.refuseDeclaration ctx "nint (int)"
 
     let private evpPkeyDestroy (ctx : NativeCallContext) : NativeHandlerResult =
@@ -2681,7 +2688,7 @@ module NativeCryptoNative =
 
             let bits =
                 match pkeyContent operation "pkey" instruction.Arguments.[0] state with
-                | EvpPkeyContent.Rsa key -> RsaPublicKey.bits (RsaKeyContent.publicKey key)
+                | EvpPkeyContent.Rsa key -> OpenSslRsa.bits (RsaKeyContent.publicNumbers key)
                 | EvpPkeyContent.Ec key ->
                     EcCurve.bits (EcKeyContent.curve (OpenSslObjectTable.get operation key state.EcKeys).Key)
                 | EvpPkeyContent.Empty -> refuseEmptyPkey operation "pkey"
@@ -2713,7 +2720,7 @@ module NativeCryptoNative =
     /// The key as PKCS#8, or `None` if `version` writes none because there is no private half.
     let private pkcs8OfRsa (version : OpenSslVersion) (key : RsaKeyContent) : ImmutableArray<byte> option =
         match key with
-        | RsaKeyContent.Private key -> Some (RsaPrivateKey.toPkcs8 key)
+        | RsaKeyContent.Private key -> Some (RsaPrivateNumbers.toPkcs8 key)
         | RsaKeyContent.Public key ->
             if OpenSslVersion.writesPkcs8WithoutPrivateKey version then
                 Some (OpenSslRsa.publicKeyAsPkcs8 key)
@@ -2798,7 +2805,7 @@ module NativeCryptoNative =
             let key =
                 pkeyArgument "CryptoNative_GetSubjectPublicKeyInfoSize" "pkey" instruction.Arguments.[0] state
 
-            pushInt32 (RsaPublicKey.toSubjectPublicKeyInfo (RsaKeyContent.publicKey key)).Length ctx state
+            pushInt32 (RsaPublicNumbers.toSubjectPublicKeyInfo (RsaKeyContent.publicNumbers key)).Length ctx state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
     /// Refuses a null `destination`, for an entry point that hands it to an OpenSSL function which then only
@@ -2879,7 +2886,7 @@ module NativeCryptoNative =
         // -1.
         let args = ctx.Instruction.Arguments
         let version = state.Kernel.OpenSslVersion
-        let length = RsaPublicKey.size (RsaKeyContent.publicKey call.Key)
+        let length = OpenSslRsa.size (RsaKeyContent.publicNumbers call.Key)
         requireDestination operation args.[6]
         let destinationLength = NativeCall.int32Argument operation args.[7]
 
@@ -2887,13 +2894,18 @@ module NativeCryptoNative =
             failwith
                 $"%s{operation}: destinationLen is %d{destinationLength}, and a signature by this key has %d{length} bytes. CoreLib checks this for itself, so this is a hand-rolled P/Invoke, and PawPrint does not model the error OpenSSL reports."
 
-        match OpenSslRsa.signingFailure version call.Algorithm call.Scheme call.HashLength call.Key with
+        let key =
+            match call.Key with
+            | RsaKeyContent.Public _ -> None
+            | RsaKeyContent.Private key -> Some (OpenSslRsa.usablePrivateKey operation key)
+
+        match OpenSslRsa.signingFailure version call.Algorithm call.Scheme call.HashLength key with
         | Some failure -> state |> failedWith (OpenSslError.RsaSigning failure) ctx |> pushInt32 -1 ctx
         | None ->
 
-        match call.Key with
-        | RsaKeyContent.Public _ -> failwith $"logic error: %s{operation}: a public key passed for one that can sign"
-        | RsaKeyContent.Private key ->
+        match key with
+        | None -> failwith $"logic error: %s{operation}: a public key passed for one that can sign"
+        | Some key ->
 
         let hash = call.Hash ()
 
@@ -2907,9 +2919,6 @@ module NativeCryptoNative =
                 RsaSignature.signPss call.Algorithm hash salt key, state.MapKernel (fun _ -> kernel)
 
         match signature with
-        | Error RsaSigningFailure.PrimesNotOddPrimes ->
-            failwith
-                $"%s{operation}: P and Q of this RSA key are not two odd primes. .NET imports such a key without a word, but OpenSSL then fails or signs wrongly, and PawPrint does not model that. Use a key that `openssl pkey -check` finds valid."
         | Error RsaSigningFailure.WrongHashLength
         | Error RsaSigningFailure.KeyTooSmall ->
             failwith $"logic error: %s{operation}: the hash passed for one that this key can sign"
@@ -2939,7 +2948,7 @@ module NativeCryptoNative =
         else
 
         let args = ctx.Instruction.Arguments
-        let key = RsaKeyContent.publicKey call.Key
+        let key = RsaKeyContent.publicNumbers call.Key
         let signatureLength = NativeCall.int32Argument operation args.[7]
 
         if signatureLength < 0 then
@@ -2954,7 +2963,7 @@ module NativeCryptoNative =
             bytesArgument ctx operation "signature" args.[6] "signatureLen" signatureLength state
 
         let isGood =
-            OpenSslRsa.verify call.Algorithm call.Scheme (call.Hash ()) signature key
+            OpenSslRsa.verify operation call.Algorithm call.Scheme (call.Hash ()) signature key
 
         pushInt32 (if isGood then 1 else 0) ctx state
 
@@ -3000,7 +3009,7 @@ module NativeCryptoNative =
             requireDestination operation args.[6]
             let destinationLength = NativeCall.int32Argument operation args.[7]
 
-            let size = RsaPublicKey.size (RsaKeyContent.publicKey key)
+            let size = OpenSslRsa.size (RsaKeyContent.publicNumbers key)
 
             if destinationLength < size then
                 failwith
@@ -3050,11 +3059,13 @@ module NativeCryptoNative =
         | None -> NativeCall.refuseDeclaration ctx "int (nint, nint, byte*, int, int, nint, byte*, int)"
         | Some call ->
 
-        let key = RsaKeyContent.publicKey call.Key
+        let key = RsaKeyContent.publicNumbers call.Key
 
         match OpenSslRsa.encryptionFailure call.Scheme call.SourceLength key with
         | Some failure -> state |> failedWith (OpenSslError.RsaEncryption failure) ctx |> pushInt32 -1 ctx
         | None ->
+
+        let key = OpenSslRsa.usablePublicKey operation key
 
         let encrypted, kernel =
             match call.Scheme with
@@ -3082,7 +3093,7 @@ module NativeCryptoNative =
         | None -> NativeCall.refuseDeclaration ctx "int (nint, nint, byte*, int, int, nint, byte*, int)"
         | Some call ->
 
-        let size = RsaPublicKey.size (RsaKeyContent.publicKey call.Key)
+        let size = OpenSslRsa.size (RsaKeyContent.publicNumbers call.Key)
 
         if call.SourceLength <> size then
             failwith
@@ -3106,15 +3117,12 @@ module NativeCryptoNative =
                 fail (OpenSslRsaDecryptionFailure.NoPrivateKey padding)
         | RsaKeyContent.Private key ->
 
-        match RsaEncryption.decrypt call.Scheme (call.Source ()) key with
+        match RsaEncryption.decrypt call.Scheme (call.Source ()) (OpenSslRsa.usablePrivateKey operation key) with
         | Ok message -> answerRsaEncryptionCall operation ctx call message state
         | Error RsaDecryptionFailure.CiphertextOutOfRange ->
             // Its length has been seen to be right.
             fail (OpenSslRsaDecryptionFailure.CiphertextTooLarge padding)
         | Error RsaDecryptionFailure.BadPadding -> fail (OpenSslRsaDecryptionFailure.BadPadding padding)
-        | Error RsaDecryptionFailure.PrimesNotOddPrimes ->
-            failwith
-                $"%s{operation}: P and Q of this RSA key are not two odd primes. .NET imports such a key without a word, but OpenSSL then fails or decrypts wrongly, and PawPrint does not model that. Use a key that `openssl pkey -check` finds valid."
 
     /// OpenSSL's names for a curve: its short name, its object identifier, and its `NID_`.
     let private namesOfCurve (curve : EcCurve) : struct (string * string * int) =
@@ -4662,7 +4670,7 @@ module NativeCryptoNative =
             decodePkey
                 "CryptoNative_DecodeSubjectPublicKeyInfo"
                 "SubjectPublicKeyInfo"
-                (RsaPublicKey.tryOfSubjectPublicKeyInfo >> Option.map RsaKeyContent.Public)
+                (RsaPublicNumbers.tryOfSubjectPublicKeyInfo >> Option.map RsaKeyContent.Public)
             NativeIdentity.PInvoke (
                 "libSystem.Security.Cryptography.Native.OpenSsl",
                 "CryptoNative_DecodePkcs8PrivateKey"
@@ -4670,7 +4678,7 @@ module NativeCryptoNative =
             decodePkey
                 "CryptoNative_DecodePkcs8PrivateKey"
                 "PKCS#8 PrivateKeyInfo"
-                (RsaPrivateKey.tryOfPkcs8 >> Option.map RsaKeyContent.Private)
+                (RsaPrivateNumbers.tryOfPkcs8 >> Option.map RsaKeyContent.Private)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_RsaGenerateKey"),
             rsaGenerateKey
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpPkeyDestroy"),
@@ -4702,7 +4710,7 @@ module NativeCryptoNative =
             ),
             encodePkey
                 "CryptoNative_EncodeSubjectPublicKeyInfo"
-                (fun _ -> RsaKeyContent.publicKey >> RsaPublicKey.toSubjectPublicKeyInfo)
+                (fun _ -> RsaKeyContent.publicNumbers >> RsaPublicNumbers.toSubjectPublicKeyInfo)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_RsaSignHash"),
             rsaSignHash
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_RsaVerifyHash"),

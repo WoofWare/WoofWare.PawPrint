@@ -5,6 +5,7 @@ open System.Collections.Immutable
 open System.Security.Cryptography
 open FsUnitTyped
 open NUnit.Framework
+open WoofWare.DeterministicCrypto
 open WoofWare.PawPrint
 
 /// The HMAC context behind the OpenSSL HMAC natives, held to what OpenSSL's contract permits.

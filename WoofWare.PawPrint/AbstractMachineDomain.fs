@@ -1,5 +1,7 @@
 namespace WoofWare.PawPrint
 
+open WoofWare.DeterministicCrypto
+
 type ThreadId =
     | ThreadId of int
 

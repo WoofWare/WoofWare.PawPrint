@@ -5,6 +5,7 @@ open System.Collections.Immutable
 open System.Security.Cryptography
 open FsUnitTyped
 open NUnit.Framework
+open WoofWare.DeterministicCrypto
 open WoofWare.PawPrint
 
 /// The `EVP_MD_CTX` table behind the OpenSSL digest natives. Digests are checked against the

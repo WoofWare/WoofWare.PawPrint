@@ -1,5 +1,7 @@
 namespace WoofWare.PawPrint
 
+open WoofWare.DeterministicCrypto
+
 /// What an `EC_KEY` has.
 [<RequireQualifiedAccess>]
 type EcKeyContent =
@@ -27,17 +29,18 @@ type EcKeyObject =
 
 type EcKeyRegistry = OpenSslObjectTable<EcKeyHandle, EcKeyObject>
 
-/// An RSA key, which OpenSSL holds in the same structure whether or not there is a private half.
+/// An RSA key, which OpenSSL holds in the same structure whether or not there is a private half. These are the numbers and
+/// not a key, because the shim imports some that do not make one.
 [<RequireQualifiedAccess>]
 type RsaKeyContent =
-    | Public of RsaPublicKey
-    | Private of RsaPrivateKey
+    | Public of RsaPublicNumbers
+    | Private of RsaPrivateNumbers
 
 [<RequireQualifiedAccess>]
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
 module RsaKeyContent =
     /// The public half.
-    let publicKey (key : RsaKeyContent) : RsaPublicKey =
+    let publicNumbers (key : RsaKeyContent) : RsaPublicNumbers =
         match key with
         | RsaKeyContent.Public key -> key
         | RsaKeyContent.Private key -> key.Public

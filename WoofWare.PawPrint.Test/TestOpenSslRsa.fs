@@ -2,11 +2,11 @@ namespace WoofWare.PawPrint.Test
 
 open System
 open System.Collections.Immutable
-open System.Formats.Asn1
 open System.Numerics
 open System.Security.Cryptography
 open FsUnitTyped
 open NUnit.Framework
+open WoofWare.DeterministicCrypto
 open WoofWare.PawPrint
 
 /// Where OpenSSL, or .NET's shim over it, has rules for RSA of its own. Each was measured on real .NET 10 and 11 over
@@ -45,7 +45,9 @@ module TestOpenSslRsa =
 
         fst (RsaKeyGeneration.generate RsaKeyGenerationMethod.Traditional 1024 source 0)
 
-    let private publicKey (bits : int) (exponent : BigInteger) : RsaPublicKey =
+    let private numbers : RsaPrivateNumbers = RsaPrivateKey.numbers key
+
+    let private publicKey (bits : int) (exponent : BigInteger) : RsaPublicNumbers =
         {
             Modulus = BigInteger.Pow (two, bits - 1) + BigInteger.One
             PublicExponent = exponent
@@ -58,7 +60,7 @@ module TestOpenSslRsa =
 
     [<Test>]
     let ``a key with too many bits is not imported, whatever else is wrong`` () : unit =
-        let import (key : RsaPublicKey) =
+        let import (key : RsaPublicNumbers) =
             OpenSslRsa.importFault (RsaKeyContent.Public key)
 
         let tooLarge = Some OpenSslRsaKeyFault.ModulusTooLarge
@@ -67,15 +69,15 @@ module TestOpenSslRsa =
         import (publicKey 16385 two) |> shouldEqual tooLarge
 
         import (publicKey 16384 two)
-        |> shouldEqual (Some (OpenSslRsaKeyFault.Numbers RsaKeyFault.BadPublicExponent))
+        |> shouldEqual (Some OpenSslRsaKeyFault.BadPublicExponent)
 
-        OpenSslRsa.importFault (RsaKeyContent.Private key) |> shouldEqual None
+        OpenSslRsa.importFault (RsaKeyContent.Private numbers) |> shouldEqual None
 
         OpenSslRsa.importFault (
             RsaKeyContent.Private
-                { key with
+                { numbers with
                     Public =
-                        { key.Public with
+                        { numbers.Public with
                             Modulus = (publicKey 16385 f4).Modulus
                         }
                 }
@@ -84,11 +86,11 @@ module TestOpenSslRsa =
 
         OpenSslRsa.importFault (
             RsaKeyContent.Private
-                { key with
-                    DP = key.DP + BigInteger.One
+                { numbers with
+                    DP = numbers.DP + BigInteger.One
                 }
         )
-        |> shouldEqual (Some (OpenSslRsaKeyFault.Numbers RsaKeyFault.BadDP))
+        |> shouldEqual (Some OpenSslRsaKeyFault.BadDP)
 
     [<Test>]
     let ``a public key is used within limits that import does not check`` () : unit =
@@ -96,8 +98,8 @@ module TestOpenSslRsa =
         let e64 = BigInteger.Pow (two, 63) + BigInteger.One
         let badExponent = Some OpenSslRsaPublicKeyFault.BadExponent
 
-        let withExponent (exponent : BigInteger) : RsaPublicKey =
-            { key.Public with
+        let withExponent (exponent : BigInteger) : RsaPublicNumbers =
+            { numbers.Public with
                 PublicExponent = exponent
             }
 
@@ -106,11 +108,11 @@ module TestOpenSslRsa =
                 publicKey 3072 e65, None
                 publicKey 3101 e64, None
                 publicKey 3101 e65, badExponent
-                key.Public, None
-                withExponent (key.Public.Modulus - two), None
-                withExponent key.Public.Modulus, badExponent
-                { key.Public with
-                    Modulus = key.Public.Modulus + BigInteger.One
+                numbers.Public, None
+                withExponent (numbers.Public.Modulus - two), None
+                withExponent numbers.Public.Modulus, badExponent
+                { numbers.Public with
+                    Modulus = numbers.Public.Modulus + BigInteger.One
                 },
                 Some OpenSslRsaPublicKeyFault.EvenModulus
             ] do
@@ -128,22 +130,25 @@ module TestOpenSslRsa =
             | Error failure -> failwith $"No signature: %O{failure}"
 
         let lambda =
-            let p, q = key.P - BigInteger.One, key.Q - BigInteger.One
+            let p, q = numbers.P - BigInteger.One, numbers.Q - BigInteger.One
             p * q / BigInteger.GreatestCommonDivisor (p, q)
 
         // This exponent does the same as the key's own.
         let tooLarge =
-            { key.Public with
-                PublicExponent = f4 + lambda * (key.Public.Modulus / lambda + BigInteger.One)
+            { numbers.Public with
+                PublicExponent = f4 + lambda * (numbers.Public.Modulus / lambda + BigInteger.One)
             }
 
-        RsaSignature.verify algorithm RsaSignatureScheme.Pkcs1 hash signature tooLarge
-        |> shouldEqual true
+        let recovered =
+            BigInteger.ModPow (BigInteger 2, tooLarge.PublicExponent, tooLarge.Modulus)
 
-        OpenSslRsa.verify algorithm RsaSignatureScheme.Pkcs1 hash signature tooLarge
+        recovered
+        |> shouldEqual (BigInteger.ModPow (BigInteger 2, f4, tooLarge.Modulus))
+
+        OpenSslRsa.verify "test" algorithm RsaSignatureScheme.Pkcs1 hash signature tooLarge
         |> shouldEqual false
 
-        OpenSslRsa.verify algorithm RsaSignatureScheme.Pkcs1 hash signature key.Public
+        OpenSslRsa.verify "test" algorithm RsaSignatureScheme.Pkcs1 hash signature numbers.Public
         |> shouldEqual true
 
     /// Signs one hash after another until a signature starts with two zeros.
@@ -168,7 +173,7 @@ module TestOpenSslRsa =
                 |> Seq.find (fun (_, signature) -> signature.[0] = 0uy)
 
             let verify (signature : ImmutableArray<byte>) : bool =
-                OpenSslRsa.verify algorithm scheme hash signature key.Public
+                OpenSslRsa.verify "test" algorithm scheme hash signature numbers.Public
 
             verify signature |> shouldEqual true
             verify (signature.RemoveAt 0) |> shouldEqual (scheme = RsaSignatureScheme.Pss)
@@ -181,12 +186,12 @@ module TestOpenSslRsa =
         let algorithm = DigestAlgorithm.Sha256
         let noPrivateKey = Some OpenSslRsaSigningFailure.NoPrivateKey
         let wrongLength = Some OpenSslRsaSigningFailure.WrongHashLength
-        let ours = RsaKeyContent.Private key
-        let theirs = RsaKeyContent.Public key.Public
+        let ours = Some key
+        let theirs = None
 
         for version in everyVersion do
             for scheme in [ RsaSignatureScheme.Pkcs1 ; RsaSignatureScheme.Pss ] do
-                let failure (algorithm : DigestAlgorithm) (length : int) (key : RsaKeyContent) =
+                let failure (algorithm : DigestAlgorithm) (length : int) (key : RsaPrivateKey option) =
                     OpenSslRsa.signingFailure version algorithm scheme length key
 
                 failure algorithm 32 ours |> shouldEqual None
@@ -203,10 +208,6 @@ module TestOpenSslRsa =
                     | OpenSslVersion.V3_6_5 -> wrongLength
                 )
 
-                // Too small for the hash as well.
-                failure algorithm 32 (RsaKeyContent.Public (publicKey 480 f4))
-                |> shouldEqual noPrivateKey
-
             // 1024 bits have room for PKCS#1 with SHA-512, and not for PSS.
             OpenSslRsa.signingFailure version DigestAlgorithm.Sha512 RsaSignatureScheme.Pss 64 ours
             |> shouldEqual (Some (OpenSslRsaSigningFailure.KeyTooSmall RsaSignatureScheme.Pss))
@@ -219,7 +220,7 @@ module TestOpenSslRsa =
 
     [<Test>]
     let ``the first reason not to encrypt depends on the scheme`` () : unit =
-        let key = key.Public
+        let key = numbers.Public
         let sha256 = RsaEncryptionScheme.Oaep DigestAlgorithm.Sha256
         let pkcs1 = RsaEncryptionScheme.Pkcs1
 
@@ -270,26 +271,62 @@ module TestOpenSslRsa =
     /// What is written is a structure without the numbers there are not, and nothing reads it as a key.
     [<Test>]
     let ``OpenSSL 1.1.1 writes a PKCS#8 for a public key`` () : unit =
-        let writer = AsnWriter AsnEncodingRules.DER
-        let contents = AsnWriter AsnEncodingRules.DER
+        let key =
+            {
+                Modulus = 3233I
+                PublicExponent = 17I
+            }
 
-        do
-            use _sequence = contents.PushSequence ()
-            contents.WriteInteger BigInteger.Zero
-            contents.WriteInteger key.Public.Modulus
-            contents.WriteInteger key.Public.PublicExponent
+        let written = OpenSslRsa.publicKeyAsPkcs8 key
 
-        do
-            use _sequence = writer.PushSequence ()
-            writer.WriteInteger BigInteger.Zero
+        // The outer version and the algorithm, and then an OCTET STRING of the inner version and the two numbers.
+        written
+        |> Seq.toArray
+        |> Convert.ToHexString
+        |> shouldEqual "3020020100300D06092A864886F70D0101010500040C300A02010002020CA1020111"
 
-            do
-                use _algorithm = writer.PushSequence ()
-                writer.WriteObjectIdentifier "1.2.840.113549.1.1.1"
-                writer.WriteNull ()
+        RsaPrivateNumbers.tryOfPkcs8 written |> shouldEqual None
 
-            writer.WriteOctetString (ReadOnlySpan<byte> (contents.Encode ()))
+    /// .NET imports each of these, and none is a key.
+    [<Test>]
+    let ``what is imported and is not a key is refused by name`` () : unit =
+        let refused (fault : string) (f : unit -> unit) : unit =
+            let exn = Assert.Catch (fun () -> f ())
+            exn.Message |> shouldContainText "CryptoNative_Test"
+            exn.Message |> shouldContainText fault
 
-        let written = OpenSslRsa.publicKeyAsPkcs8 key.Public
-        Seq.toArray written |> shouldEqual (writer.Encode ())
-        RsaPrivateKey.tryOfPkcs8 written |> shouldEqual None
+        let composite =
+            {
+                Public =
+                    {
+                        Modulus = 255I
+                        PublicExponent = 5I
+                    }
+                Exponent = 45I
+                P = 15I
+                Q = 17I
+                DP = 3I
+                DQ = 13I
+                InverseQ = 8I
+            }
+
+        OpenSslRsa.importFault (RsaKeyContent.Private composite) |> shouldEqual None
+
+        refused
+            "PrimeIsComposite"
+            (fun () ->
+                OpenSslRsa.usablePrivateKey "CryptoNative_Test" composite
+                |> ignore<RsaPrivateKey>
+            )
+
+        let prime =
+            { numbers.Public with
+                Modulus = numbers.P
+            }
+
+        OpenSslRsa.importFault (RsaKeyContent.Public prime) |> shouldEqual None
+        OpenSslRsa.publicKeyFault prime |> shouldEqual None
+
+        refused
+            "ModulusIsPrimePower"
+            (fun () -> OpenSslRsa.usablePublicKey "CryptoNative_Test" prime |> ignore<RsaPublicKey>)
