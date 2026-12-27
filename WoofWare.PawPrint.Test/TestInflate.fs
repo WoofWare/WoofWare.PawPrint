@@ -41,13 +41,15 @@ module TestInflate =
         | InflateCode.BufferError -> -5
 
     /// Runs each `calls` over its `data` on the host, and on `Inflate`, comparing each call. One host stream reads
-    /// them all, reset to each `windowBits` in turn, wherever the last was left. What each call showed.
-    let private compareInTurn (streams : (int * byte[] * Call list) list) : Observed list =
+    /// them all, reset to each format in turn, wherever the last was left. What each call showed.
+    let private compareInTurn (streams : (InflateFormat * byte[] * Call list) list) : Observed list =
         let mutable stream = HostZlib.ZStream ()
         let observed = ResizeArray<Observed> ()
 
         try
-            for index, (windowBits, data, calls) in List.indexed streams do
+            for index, (format, data, calls) in List.indexed streams do
+                let windowBits = HostZlib.inflateWindowBits format
+
                 if index = 0 then
                     HostZlib.inflateInit2 (&stream, windowBits) |> shouldEqual 0
                 else
@@ -59,9 +61,7 @@ module TestInflate =
                 let input = GCHandle.Alloc (Array.append data [| 0uy |], GCHandleType.Pinned)
 
                 try
-                    let mutable state =
-                        InflateParameters.ofWindowBits windowBits |> Option.get |> Inflate.start
-
+                    let mutable state = Inflate.start format
                     let mutable offset = 0
 
                     for call in calls do
@@ -125,8 +125,10 @@ module TestInflate =
             HostZlib.inflateEnd &stream |> ignore<int>
 
     /// `compareInTurn` of one stream.
-    let private compare (windowBits : int) (data : byte[]) (calls : Call list) : Observed list =
-        compareInTurn [ windowBits, data, calls ]
+    let private compare (format : InflateFormat) (data : byte[]) (calls : Call list) : Observed list =
+        compareInTurn [ format, data, calls ]
+
+    let private raw : InflateFormat = InflateFormat.Raw WindowBits.largest
 
     let private genByte : Gen<byte> = Gen.choose (0, 255) |> Gen.map byte<int>
 
@@ -170,31 +172,35 @@ module TestInflate =
                     Array.init length (fun i -> block.[i % block.Length])
         }
 
-    /// The window sizes each format is written with, and one the inflater may be given to read it.
-    let private genWindowBits : Gen<int * int> =
+    /// A format and window to write with, and one the inflater may be given to read it.
+    let private genFormat : Gen<(DeflateFormat * WindowBits) * InflateFormat> =
         gen {
             let! bits = Gen.frequency [ 3, Gen.constant 15 ; 1, Gen.choose (9, 14) ]
             let! readBits = Gen.frequency [ 3, Gen.constant bits ; 1, Gen.choose (bits, 15) ; 1, Gen.choose (8, 15) ]
-            let! format = Gen.choose (0, 4)
+            let window = HostZlib.window bits
+            let readWindow = HostZlib.window readBits
 
-            return
-                match format with
-                | 0 -> -bits, -readBits
-                | 1 -> bits, readBits
-                | 2 -> bits + 16, readBits + 16
-                | 3 -> bits, readBits + 32
-                | _ -> bits + 16, readBits + 32
+            return!
+                Gen.elements
+                    [
+                        (DeflateFormat.Raw, window), InflateFormat.Raw readWindow
+                        (DeflateFormat.Zlib, window), InflateFormat.Zlib (Some readWindow)
+                        (DeflateFormat.Gzip, window), InflateFormat.Gzip readWindow
+                        (DeflateFormat.Zlib, window), InflateFormat.ZlibOrGzip (Some readWindow)
+                        (DeflateFormat.Gzip, window), InflateFormat.ZlibOrGzip (Some readWindow)
+                    ]
         }
 
-    let private genStream : Gen<int * byte[]> =
+    let private genStream : Gen<InflateFormat * byte[]> =
         gen {
-            let! writeBits, readBits = genWindowBits
+            let! (writeFormat, writeWindow), readFormat = genFormat
             let! level = Gen.choose (0, 9)
             let! memLevel = Gen.elements [ 1 ; 8 ; 9 ]
             let! strategy = Gen.choose (0, 4)
             let! data = genData
             let! trailing = Gen.frequency [ 3, Gen.constant [||] ; 1, Gen.arrayOfLength 5 genByte ]
-            return readBits, Array.append (HostZlib.compress level writeBits memLevel strategy data) trailing
+            let writeBits = HostZlib.deflateWindowBits writeFormat writeWindow
+            return readFormat, Array.append (HostZlib.compress level writeBits memLevel strategy data) trailing
         }
 
     /// Calls enough to get through any stream here, or nearly.
@@ -231,8 +237,8 @@ module TestInflate =
 
     [<Test>]
     let ``a valid stream inflates as on the host, however it is divided`` () : unit =
-        let property (cover : bool -> unit) ((readBits : int, stream : byte[]), calls : Call list) : unit =
-            compare readBits stream (calls @ [ whole ; whole ]) |> ended |> cover
+        let property (cover : bool -> unit) ((format : InflateFormat, stream : byte[]), calls : Call list) : unit =
+            compare format stream (calls @ [ whole ; whole ]) |> ended |> cover
 
         let coverage =
             CoverageSample.check
@@ -270,8 +276,8 @@ module TestInflate =
                 return readBits, corrupted
             }
 
-        let property (cover : string -> unit) ((readBits : int, stream : byte[]), calls : Call list) : unit =
-            compare readBits stream (calls @ [ whole ; whole ])
+        let property (cover : string -> unit) ((format : InflateFormat, stream : byte[]), calls : Call list) : unit =
+            compare format stream (calls @ [ whole ; whole ])
             |> List.choose _.Message
             |> List.tryHead
             |> Option.iter cover
@@ -361,7 +367,7 @@ module TestInflate =
             }
 
         let property (cover : string -> unit) (stream : byte[], calls : Call list) : unit =
-            compare -15 stream (calls @ [ whole ; whole ])
+            compare raw stream (calls @ [ whole ; whole ])
             |> List.choose _.Message
             |> List.tryHead
             |> Option.iter cover
@@ -386,7 +392,7 @@ module TestInflate =
     [<Test>]
     let ``every bit pattern that opens a fixed block is read as on the host`` () : unit =
         for bits = 0 to 0xFFFF do
-            compare -15 (pack [ 3, 3 ; bits, 16 ; 0, 40 ]) [ whole ]
+            compare raw (pack [ 3, 3 ; bits, 16 ; 0, 40 ]) [ whole ]
             |> ignore<Observed list>
 
     /// Every optional field of the header (RFC 1952 section 2.3.1), which `deflate` never writes here.
@@ -442,7 +448,8 @@ module TestInflate =
             }
 
         let property (cover : string -> unit) (stream : byte[], calls : Call list) : unit =
-            let observed = compare 31 stream (calls @ [ whole ; whole ])
+            let observed =
+                compare (InflateFormat.Gzip WindowBits.largest) stream (calls @ [ whole ; whole ])
 
             if ended observed then
                 cover "ended"
@@ -485,7 +492,7 @@ module TestInflate =
                     @ [ reverse 2 3 ; reverse 2 (2 + distanceLength) ; bit, 1 ; 0, 40 ]
                     |> pack
 
-                let last = compare -15 stream [ whole ] |> List.last
+                let last = compare raw stream [ whole ] |> List.last
                 (last.Code, last.Message) |> shouldEqual expected
 
     /// Two blocks: a stored one of `written` bytes, and then one of the fixed code, which is a match of length 3 and
@@ -516,7 +523,7 @@ module TestInflate =
 
             // The first call reads the stored block and its 5 bytes of header, and nothing more.
             compare
-                -windowBits
+                (InflateFormat.Raw (HostZlib.window windowBits))
                 stream
                 [
                     { whole with
@@ -527,7 +534,7 @@ module TestInflate =
             |> ended
             |> shouldEqual reached
 
-    /// The window is as `windowBits` says, or as the stream's own header says, or as both do.
+    /// The window is as the caller says, or as the stream's own header says, or as both do.
     [<Test>]
     let ``a match reaches back as far as on the host, whichever says how long the window is`` () : unit =
         let gzipHeader =
@@ -555,16 +562,27 @@ module TestInflate =
                         yield written, storedThenMatch written (reverse 5 (2 * bits), (0, bits - 1))
             ]
 
+        let formats =
+            [
+                yield InflateFormat.Zlib None
+                yield InflateFormat.ZlibOrGzip None
+
+                for window in List.map HostZlib.window [ 8 ; 9 ; 12 ; 15 ] do
+                    yield InflateFormat.Zlib (Some window)
+                    yield InflateFormat.Gzip window
+                    yield InflateFormat.ZlibOrGzip (Some window)
+            ]
+
         let observed =
             [
-                for windowBits in [ 0 ; 8 ; 9 ; 12 ; 15 ; 16 ; 24 ; 31 ; 32 ; 40 ; 44 ; 47 ] do
+                for format in formats do
                     for declared, header in headers do
                         for written, blocks in streams do
                             let stream = Array.append header blocks
 
                             let calls =
                                 compare
-                                    windowBits
+                                    format
                                     stream
                                     [
                                         { whole with
@@ -576,7 +594,7 @@ module TestInflate =
                             yield declared, calls.[0].Output <> "", calls.[1].Message
             ]
 
-        // Every header is read by some `windowBits`, but one that says a window longer than there can be; and each
+        // Every header is read as some format, but one that says a window longer than there can be; and each
         // that says less than the longest makes some match too far.
         for declared in None :: [ for bits in 8..16 -> Some bits ] do
             let read =
@@ -600,7 +618,10 @@ module TestInflate =
     let ``a stream reset part of the way through another inflates as on the host`` () : unit =
         let property
             (cover : bool -> unit)
-            ((first : int * byte[], firstCalls : Call list), (second : int * byte[], secondCalls : Call list))
+            (
+                (first : InflateFormat * byte[], firstCalls : Call list),
+                (second : InflateFormat * byte[], secondCalls : Call list)
+            )
             : unit
             =
             let observed =
@@ -629,7 +650,7 @@ module TestInflate =
         header.[1] <- header.[1] + byte<int> (31 - (0x78 * 256 + 0x20) % 31)
 
         compare
-            15
+            (InflateFormat.Zlib (Some WindowBits.largest))
             header
             [
                 { whole with
@@ -640,12 +661,3 @@ module TestInflate =
             ]
         |> List.map _.Code
         |> shouldEqual [ 0 ; 2 ; 2 ]
-
-    [<Test>]
-    let ``every windowBits is accepted or refused as on the host`` () : unit =
-        for windowBits in Seq.concat [ seq { -70 .. 70 } ; seq [ Int32.MinValue ; Int32.MaxValue ] ] do
-            let mutable stream = HostZlib.ZStream ()
-            let host = HostZlib.inflateInit2 (&stream, windowBits)
-            HostZlib.inflateEnd &stream |> ignore<int>
-
-            (InflateParameters.ofWindowBits windowBits).IsSome |> shouldEqual (host = 0)

@@ -94,6 +94,37 @@ module internal HostZlib =
                     |> Marshal.GetDelegateForFunctionPointer<DeflateWhole>
             }
 
+    /// The window of `1 <<< exponent` bytes.
+    let window (exponent : int) : WindowBits =
+        WindowBits.tryCreate exponent |> Option.get
+
+    /// The `windowBits` that has `inflateInit2` read `format`.
+    let inflateWindowBits (format : InflateFormat) : int =
+        let exponentOrZero (window : WindowBits option) : int =
+            window |> Option.map WindowBits.exponent |> Option.defaultValue 0
+
+        match format with
+        | InflateFormat.Raw window -> -(WindowBits.exponent window)
+        | InflateFormat.Zlib window -> exponentOrZero window
+        | InflateFormat.Gzip window -> WindowBits.exponent window + 16
+        | InflateFormat.ZlibOrGzip window -> exponentOrZero window + 32
+
+    /// The `windowBits` that has `deflateInit2` write `format` with `window`.
+    let deflateWindowBits (format : DeflateFormat) (window : WindowBits) : int =
+        match format with
+        | DeflateFormat.Raw -> -(WindowBits.exponent window)
+        | DeflateFormat.Zlib -> WindowBits.exponent window
+        | DeflateFormat.Gzip -> WindowBits.exponent window + 16
+
+    /// `deflateInit2`'s number for `strategy`.
+    let strategyNumber (strategy : DeflateStrategy) : int =
+        match strategy with
+        | DeflateStrategy.Default -> 0
+        | DeflateStrategy.Filtered -> 1
+        | DeflateStrategy.HuffmanOnly -> 2
+        | DeflateStrategy.RunLength -> 3
+        | DeflateStrategy.Fixed -> 4
+
     /// `data` compressed whole.
     let compress (level : int) (windowBits : int) (memLevel : int) (strategy : int) (data : byte[]) : byte[] =
         let mutable stream = ZStream ()

@@ -353,6 +353,7 @@
     <Compile Include="HostZlib.fs" />
     <Compile Include="TestInflate.fs" />
     <Compile Include="TestDeflate.fs" />
+    <Compile Include="TestZLibArguments.fs" />
     <Compile Include="TestBrotliDecoder.fs" />
     <Compile Include="TestZLibNativeRefusals.fs" />
     <Compile Include="TestBrotliNativeRefusals.fs" />

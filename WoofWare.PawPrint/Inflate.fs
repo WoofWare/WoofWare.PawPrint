@@ -18,61 +18,18 @@ type InflateCode =
     /// stream and did not.
     | BufferError
 
-/// How the deflate data an inflater reads is wrapped.
+/// How the deflate data an inflater reads is wrapped, and the furthest back that it may refer.
 [<RequireQualifiedAccess>]
 type InflateFormat =
     /// Bare deflate data (RFC 1951).
-    | Raw
-    /// RFC 1950.
-    | Zlib
+    | Raw of WindowBits
+    /// RFC 1950. Data whose header names a larger window is refused. `None` takes whatever window the header names.
+    | Zlib of WindowBits option
     /// RFC 1952.
-    | Gzip
-    /// RFC 1950 or RFC 1952, whichever the first two bytes say.
-    | ZlibOrGzip
-
-/// zlib's `windowBits` argument to `inflateInit2`.
-type InflateParameters =
-    private
-        {
-            Format : InflateFormat
-            /// The base-two logarithm of the window size. `None` takes it from a zlib header, and is 15 for gzip,
-            /// whose header does not say.
-            WindowBits : int option
-        }
-
-[<RequireQualifiedAccess>]
-module InflateParameters =
-    /// `None` for a `windowBits` that `inflateInit2` and `inflateReset2` answer with
-    /// `Z_STREAM_ERROR`.
-    let ofWindowBits (windowBits : int) : InflateParameters option =
-        let make (format : InflateFormat) (bits : int) : InflateParameters option =
-            if bits = 0 then
-                Some
-                    {
-                        Format = format
-                        WindowBits = None
-                    }
-            elif bits >= 8 && bits <= 15 then
-                Some
-                    {
-                        Format = format
-                        WindowBits = Some bits
-                    }
-            else
-                None
-
-        if windowBits < -15 then
-            None
-        elif windowBits < 0 then
-            make InflateFormat.Raw -windowBits
-        elif windowBits < 16 then
-            make InflateFormat.Zlib windowBits
-        elif windowBits < 32 then
-            make InflateFormat.Gzip (windowBits - 16)
-        elif windowBits < 48 then
-            make InflateFormat.ZlibOrGzip (windowBits - 32)
-        else
-            None
+    | Gzip of WindowBits
+    /// RFC 1950 or RFC 1952, whichever the first two bytes say. `None` is as for `Zlib` if they say RFC 1950, and is the
+    /// largest window if they say RFC 1952.
+    | ZlibOrGzip of WindowBits option
 
 /// A canonical Huffman code, as RFC 1951 section 3.2.2 derives it from its code lengths.
 type private HuffmanCode =
@@ -204,6 +161,7 @@ type InflateState =
     private
         {
             Format : InflateFormat
+            /// The base-two logarithm of the window's size, or `None` until the header has named it.
             WindowBits : int option
             Mode : InflateMode
             /// Whether the block being read, or read last, says it is the last.
@@ -306,7 +264,7 @@ module Inflate =
             |> Option.defaultWith (fun () -> failwith "BUG: deflate's fixed code is not a complete code")
 
         {
-            LiteralLength = DeflateFormat.fixedLiteralLengths |> HuffmanCode.tryCreate false |> require
+            LiteralLength = DeflateTables.fixedLiteralLengths |> HuffmanCode.tryCreate false |> require
             Distance = Seq.replicate 32 5 |> HuffmanCode.tryCreate false |> require
         }
 
@@ -331,10 +289,16 @@ module Inflate =
     let private Deflated = 8u
 
     /// `inflateInit2`, and equally `inflateReset2`, which keeps nothing of the stream it is given.
-    let start (parameters : InflateParameters) : InflateState =
+    let start (format : InflateFormat) : InflateState =
         {
-            Format = parameters.Format
-            WindowBits = parameters.WindowBits
+            Format = format
+            WindowBits =
+                match format with
+                | InflateFormat.Raw window
+                | InflateFormat.Gzip window -> Some window
+                | InflateFormat.Zlib window
+                | InflateFormat.ZlibOrGzip window -> window
+                |> Option.map WindowBits.exponent
             Mode = InflateMode.Header
             LastBlock = false
             Hold = 0UL
@@ -421,9 +385,13 @@ module Inflate =
         while answer.IsNone do
             match mode with
             | InflateMode.Header ->
-                if state.Format = InflateFormat.Raw then
-                    mode <- InflateMode.BlockHeader
-                elif not (run.Need 16) then
+                match state.Format with
+                | InflateFormat.Raw _ -> mode <- InflateMode.BlockHeader
+                | InflateFormat.Zlib _
+                | InflateFormat.Gzip _
+                | InflateFormat.ZlibOrGzip _ ->
+
+                if not (run.Need 16) then
                     stop ()
                 else
 
@@ -431,10 +399,10 @@ module Inflate =
 
                 let gzipAllowed, zlibAllowed =
                     match state.Format with
-                    | InflateFormat.Raw -> false, false
-                    | InflateFormat.Zlib -> false, true
-                    | InflateFormat.Gzip -> true, false
-                    | InflateFormat.ZlibOrGzip -> true, true
+                    | InflateFormat.Raw _ -> false, false
+                    | InflateFormat.Zlib _ -> false, true
+                    | InflateFormat.Gzip _ -> true, false
+                    | InflateFormat.ZlibOrGzip _ -> true, true
 
                 if gzipAllowed && header = 0x8b1fu then
                     windowBits <- Some (defaultArg windowBits 15)
@@ -625,7 +593,7 @@ module Inflate =
 
                 lengths
                 |> List.rev
-                |> List.iteri (fun i length -> bySymbol.[DeflateFormat.codeLengthOrder.[i]] <- length)
+                |> List.iteri (fun i length -> bySymbol.[DeflateTables.codeLengthOrder.[i]] <- length)
 
                 match HuffmanCode.tryCreate false bySymbol with
                 | Some code -> mode <- InflateMode.DynamicCodeLengths (sizes, code, [], 0)
@@ -637,7 +605,7 @@ module Inflate =
                 if count = wanted then
                     let lengths = lengths |> List.rev |> Array.ofList
 
-                    if lengths.[DeflateFormat.EndOfBlock] = 0 then
+                    if lengths.[DeflateTables.EndOfBlock] = 0 then
                         bad "invalid code -- missing end-of-block"
                     else
 
@@ -702,15 +670,15 @@ module Inflate =
 
                 run.Drop codeLength
 
-                if symbol < DeflateFormat.EndOfBlock then
+                if symbol < DeflateTables.EndOfBlock then
                     mode <- InflateMode.Literal (codes, byte<int> symbol)
-                elif symbol = DeflateFormat.EndOfBlock then
+                elif symbol = DeflateTables.EndOfBlock then
                     mode <- InflateMode.BlockHeader
-                elif symbol - DeflateFormat.EndOfBlock > DeflateFormat.lengthCodes.Length then
+                elif symbol - DeflateTables.EndOfBlock > DeflateTables.lengthCodes.Length then
                     bad "invalid literal/length code"
                 else
                     let struct (lengthBase, extraBits) =
-                        DeflateFormat.lengthCodes.[symbol - DeflateFormat.EndOfBlock - 1]
+                        DeflateTables.lengthCodes.[symbol - DeflateTables.EndOfBlock - 1]
 
                     mode <- InflateMode.LengthExtra (codes, lengthBase, extraBits)
 
@@ -735,10 +703,10 @@ module Inflate =
 
                 run.Drop codeLength
 
-                if symbol >= DeflateFormat.distanceCodes.Length then
+                if symbol >= DeflateTables.distanceCodes.Length then
                     bad "invalid distance code"
                 else
-                    let struct (distanceBase, extraBits) = DeflateFormat.distanceCodes.[symbol]
+                    let struct (distanceBase, extraBits) = DeflateTables.distanceCodes.[symbol]
                     mode <- InflateMode.DistanceExtra (codes, length, distanceBase, extraBits)
 
             | InflateMode.DistanceExtra (codes, length, distanceBase, extraBits) ->

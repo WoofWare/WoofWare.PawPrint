@@ -78,7 +78,8 @@
     <Compile Include="DelegateLayout.fs" />
     <Compile Include="Crc32.fs" />
     <Compile Include="Adler32.fs" />
-    <Compile Include="DeflateFormat.fs" />
+    <Compile Include="WindowBits.fs" />
+    <Compile Include="DeflateTables.fs" />
     <Compile Include="Inflate.fs" />
     <Compile Include="DeflateHuffman.fs" />
     <Compile Include="DeflateChains.fs" />
@@ -335,6 +336,7 @@
     <Compile Include="Native\NativeLowLevelFutex.fs" />
     <Compile Include="Native\NativeCryptoNative.fs" />
     <Compile Include="Native\GuestStruct.fs" />
+    <Compile Include="Native\ZLibArguments.fs" />
     <Compile Include="Native\NativeCompression.fs" />
     <Compile Include="Native\NativeZstandard.fs" />
     <Compile Include="Native\NativeDispatch.fs" />

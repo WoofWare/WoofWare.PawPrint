@@ -122,6 +122,10 @@ public static unsafe class Program
         s->AvailIn = 1;
         if (Deflate(s, NoFlush) != -2 || s->AvailIn != 1 || s->Msg != message) return 42;
 
+        // zlib keeps the message itself, and does not look at the one in the stream.
+        s->Msg = IntPtr.Zero;
+        if (Deflate(s, 6) != -2 || s->Msg != message) return 66;
+
         // No room.
         s->AvailIn = 0;
         s->AvailOut = 0;
@@ -158,9 +162,9 @@ public static unsafe class Program
             s->AvailOut = 64;
             if (Deflate(s, Finish) != 1 || s->AvailOut != 56) return 55;
             if (Deflate(s, Finish) != 1 || s->AvailOut != 56) return 56;
-            if (Deflate(s, SyncFlush) != -2) return 57;
+            if (Deflate(s, SyncFlush) != -2 || Message(s) != "stream error") return 57;
             s->AvailIn = 1;
-            if (Deflate(s, Finish) != -5 || s->AvailIn != 1) return 58;
+            if (Deflate(s, Finish) != -5 || s->AvailIn != 1 || Message(s) != "buffer error") return 58;
             if (End(s) != 0) return 59;
 
             // Two streams at once, one's state apart from the other's.
