@@ -13,6 +13,8 @@ type KernelSocketOption =
     | Linger
     | ReceiveTimeout
     | SendTimeout
+    /// `IP_PKTINFO`, which the kernel models on an IPv4 UDP socket alone.
+    | PacketInformation
 
 /// What the shim's `SystemNative_SetSockOpt` and `SystemNative_GetSockOpt` do
 /// with a managed `SocketOptionLevel` and `SocketOptionName`, once past their
@@ -126,7 +128,7 @@ module SocketOptionPal =
             | 16 -> unmodelled "IP_DROP_SOURCE_MEMBERSHIP"
             | 17 -> unmodelled "IP_BLOCK_SOURCE"
             | 18 -> unmodelled "IP_UNBLOCK_SOURCE"
-            | 19 -> notPassedOn "IP_PKTINFO" "an IPv4 UDP socket"
+            | 19 -> ShimSocketOption.Kernel KernelSocketOption.PacketInformation
             | _ -> ShimSocketOption.NotSupported
         | SolIpv6 ->
             match name with
@@ -165,6 +167,8 @@ module SocketOptionPal =
             SimulatedUnixPlatform.socketOptionLevel platform, SimulatedUnixPlatform.receiveTimeoutOption platform
         | KernelSocketOption.SendTimeout ->
             SimulatedUnixPlatform.socketOptionLevel platform, SimulatedUnixPlatform.sendTimeoutOption platform
+        | KernelSocketOption.PacketInformation ->
+            SimulatedUnixPlatform.ipv4OptionLevel platform, SimulatedUnixPlatform.packetInformationOption platform
 
     /// The `struct timeval` of `milliseconds`, not negative, that
     /// `SystemNative_SetReceiveTimeout` and `SystemNative_SetSendTimeout` pass:
