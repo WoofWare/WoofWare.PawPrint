@@ -10,283 +10,6 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-[<Struct ; StructLayout(LayoutKind.Sequential)>]
-type private ZstdBuffer =
-    {
-        mutable Address : nativeint
-        mutable Size : unativeint
-        mutable Position : unativeint
-    }
-
-type private CreateContext = delegate of unit -> nativeint
-type private FreeContext = delegate of nativeint -> unativeint
-type private SetParameter = delegate of nativeint * int * int -> unativeint
-type private Reset = delegate of nativeint * int -> unativeint
-type private DecompressStream = delegate of nativeint * byref<ZstdBuffer> * byref<ZstdBuffer> -> unativeint
-type private CompressStream = delegate of nativeint * byref<ZstdBuffer> * byref<ZstdBuffer> * int -> unativeint
-type private SetSourceSize = delegate of nativeint * uint64 -> unativeint
-type private Decompress = delegate of nativeint * unativeint * nativeint * unativeint -> unativeint
-type private Bound = delegate of nativeint * unativeint -> uint64
-type private CreateDictionary = delegate of nativeint * unativeint -> nativeint
-type private CreateCompressionDictionary = delegate of nativeint * unativeint * int -> nativeint
-type private RefDictionary = delegate of nativeint * nativeint -> unativeint
-type private RefPrefix = delegate of nativeint * nativeint * unativeint -> unativeint
-
-type private DecompressWith =
-    delegate of nativeint * nativeint * unativeint * nativeint * unativeint * nativeint -> unativeint
-
-type private Train = delegate of nativeint * unativeint * nativeint * nativeint * uint32 -> unativeint
-type private ErrorName = delegate of unativeint -> nativeint
-type private IsError = delegate of unativeint -> uint32
-
-/// The Zstandard entry points of .NET 11's `libSystem.IO.Compression.Native`, which has the runtime's own Zstandard
-/// linked into it. This test process runs on .NET 10, which has none.
-[<RequireQualifiedAccess>]
-module private HostZstd =
-    let private library : Lazy<nativeint> =
-        lazy
-            let directory =
-                FrameworkUnderTest.requireSharedFrameworkDirectoryOf EmulatedRuntime.Net11
-
-            let extension = if OperatingSystem.IsMacOS () then "dylib" else "so"
-
-            NativeLibrary.Load (Path.Combine (directory, $"libSystem.IO.Compression.Native.%s{extension}"))
-
-    let private export<'signature when 'signature :> Delegate and 'signature : not null>
-        (name : string)
-        : Lazy<'signature>
-        =
-        lazy
-            NativeLibrary.GetExport (library.Value, name)
-            |> Marshal.GetDelegateForFunctionPointer<'signature>
-
-    let private createCCtx = export<CreateContext> "ZSTD_createCCtx"
-    let private freeCCtx = export<FreeContext> "ZSTD_freeCCtx"
-    let private setCParameter = export<SetParameter> "ZSTD_CCtx_setParameter"
-    let private setSourceSize = export<SetSourceSize> "ZSTD_CCtx_setPledgedSrcSize"
-    let private compressStream = export<CompressStream> "ZSTD_compressStream2"
-    let private createDCtx = export<CreateContext> "ZSTD_createDCtx"
-    let private freeDCtx = export<FreeContext> "ZSTD_freeDCtx"
-    let setParameter = export<SetParameter> "ZSTD_DCtx_setParameter"
-    let reset = export<Reset> "ZSTD_DCtx_reset"
-    let decompressStream = export<DecompressStream> "ZSTD_decompressStream"
-    let private decompress' = export<Decompress> "ZSTD_decompress"
-    let private bound' = export<Bound> "ZSTD_decompressBound"
-    let private createDDict = export<CreateDictionary> "ZSTD_createDDict_byReference"
-    let private freeDDict = export<FreeContext> "ZSTD_freeDDict"
-
-    let private createCDict =
-        export<CreateCompressionDictionary> "ZSTD_createCDict_byReference"
-
-    let private freeCDict = export<FreeContext> "ZSTD_freeCDict"
-    let refDDict = export<RefDictionary> "ZSTD_DCtx_refDDict"
-    let refPrefix = export<RefPrefix> "ZSTD_DCtx_refPrefix"
-    let private refCDict = export<RefDictionary> "ZSTD_CCtx_refCDict"
-    let private refPrefixToCompress = export<RefPrefix> "ZSTD_CCtx_refPrefix"
-    let decompressWith = export<DecompressWith> "ZSTD_decompress_usingDDict"
-    let private train' = export<Train> "ZDICT_trainFromBuffer"
-    let private errorName' = export<ErrorName> "ZSTD_getErrorName"
-    let private isError' = export<IsError> "ZSTD_isError"
-
-    let withPinned (data : byte[]) (f : nativeint -> 'a) : 'a =
-        let pinned = GCHandle.Alloc (data, GCHandleType.Pinned)
-
-        try
-            f (pinned.AddrOfPinnedObject ())
-        finally
-            pinned.Free ()
-
-    let isError (result : uint64) : bool =
-        isError'.Value.Invoke (unativeint<uint64> result) <> 0u
-
-    let errorName (result : uint64) : string =
-        errorName'.Value.Invoke (unativeint<uint64> result) |> Marshal.PtrToStringUTF8
-
-    let withDecoder (f : nativeint -> 'a) : 'a =
-        let context = createDCtx.Value.Invoke ()
-
-        try
-            f context
-        finally
-            freeDCtx.Value.Invoke context |> shouldEqual 0un
-
-    let decompress (data : byte[]) (output : byte[] option) : uint64 =
-        withPinned
-            data
-            (fun input ->
-                let run (address : nativeint) (size : int) : uint64 =
-                    decompress'.Value.Invoke (address, unativeint<int> size, input, unativeint<int> data.Length)
-                    |> uint64<unativeint>
-
-                match output with
-                | None -> run 0n 0
-                | Some output -> withPinned output (fun address -> run address output.Length)
-            )
-
-    let bound (data : byte[]) : uint64 =
-        withPinned data (fun input -> bound'.Value.Invoke (input, unativeint<int> data.Length))
-
-    /// The address of a dictionary at `address`, or 0 if Zstandard will not have it.
-    let withDictionary (address : nativeint, size : int) (f : nativeint -> 'a) : 'a =
-        let dictionary = createDDict.Value.Invoke (address, unativeint<int> size)
-
-        try
-            f dictionary
-        finally
-            freeDDict.Value.Invoke dictionary |> shouldEqual 0un
-
-    /// The same, of a dictionary to compress with.
-    let withCompressionDictionary (level : int) (address : nativeint, size : int) (f : nativeint -> 'a) : 'a =
-        let dictionary = createCDict.Value.Invoke (address, unativeint<int> size, level)
-
-        try
-            f dictionary
-        finally
-            freeCDict.Value.Invoke dictionary |> shouldEqual 0un
-
-    /// A dictionary of at most `size` bytes made from the samples, if one can be.
-    let train (size : int) (samples : byte[] list) : byte[] option =
-        let output = Array.zeroCreate<byte> size
-
-        let sizes =
-            samples
-            |> Seq.collect (fun sample -> BitConverter.GetBytes (uint64<int> sample.Length))
-            |> Seq.toArray
-
-        let result =
-            withPinned
-                output
-                (fun output ->
-                    withPinned
-                        (Array.concat samples)
-                        (fun samples' ->
-                            withPinned
-                                sizes
-                                (fun sizes ->
-                                    train'.Value.Invoke (
-                                        output,
-                                        unativeint<int> size,
-                                        samples',
-                                        sizes,
-                                        uint32<int> samples.Length
-                                    )
-                                )
-                        )
-                )
-
-        if isError (uint64<unativeint> result) then
-            None
-        else
-            Some (Array.truncate (int<unativeint> result) output)
-
-    /// The pieces compressed as one frame, each flushed, once `prepare` has readied the encoder.
-    let private compressAfter
-        (prepare : nativeint -> unativeint)
-        (parameters : (int * int) list)
-        (saysSize : bool)
-        (pieces : byte[] list)
-        : byte[]
-        =
-        let context = createCCtx.Value.Invoke ()
-
-        let check (result : unativeint) : unit =
-            if isError (uint64<unativeint> result) then
-                failwith (errorName (uint64<unativeint> result))
-
-        try
-            for parameter, value in parameters do
-                setCParameter.Value.Invoke (context, parameter, value) |> check
-
-            prepare context |> check
-
-            if saysSize then
-                setSourceSize.Value.Invoke (context, pieces |> Seq.sumBy (fun piece -> uint64<int> piece.Length))
-                |> check
-
-            let last = pieces.Length - 1
-
-            [|
-                for index, piece in List.indexed pieces do
-                    let output = Array.zeroCreate<byte> (piece.Length + piece.Length / 100 + 5000)
-
-                    withPinned
-                        piece
-                        (fun input ->
-                            withPinned
-                                output
-                                (fun address ->
-                                    let mutable source =
-                                        {
-                                            Address = input
-                                            Size = unativeint<int> piece.Length
-                                            Position = 0un
-                                        }
-
-                                    let mutable target =
-                                        {
-                                            Address = address
-                                            Size = unativeint<int> output.Length
-                                            Position = 0un
-                                        }
-
-                                    let left =
-                                        compressStream.Value.Invoke (
-                                            context,
-                                            &target,
-                                            &source,
-                                            (if index = last then 2 else 1)
-                                        )
-
-                                    check left
-                                    left |> shouldEqual 0un
-                                    Array.truncate (int<unativeint> target.Position) output
-                                )
-                        )
-            |]
-            |> Array.concat
-        finally
-            freeCCtx.Value.Invoke context |> shouldEqual 0un
-
-    let compress : (int * int) list -> bool -> byte[] list -> byte[] =
-        compressAfter (fun _ -> 0un)
-
-    /// As `compress`, where matches may refer to a dictionary, or to a prefix.
-    let compressWith
-        (isPrefix : bool)
-        (level : int)
-        (dictionary : byte[])
-        (parameters : (int * int) list)
-        (saysSize : bool)
-        (pieces : byte[] list)
-        : byte[]
-        =
-        withPinned
-            dictionary
-            (fun address ->
-                if isPrefix then
-                    compressAfter
-                        (fun context ->
-                            refPrefixToCompress.Value.Invoke (context, address, unativeint<int> dictionary.Length)
-                        )
-                        parameters
-                        saysSize
-                        pieces
-                else
-
-                withCompressionDictionary
-                    level
-                    (address, dictionary.Length)
-                    (fun dictionary ->
-                        dictionary |> shouldNotEqual 0n
-
-                        compressAfter
-                            (fun context -> refCDict.Value.Invoke (context, dictionary))
-                            parameters
-                            saysSize
-                            pieces
-                    )
-            )
-
 /// Writes bits to be read from the last to the first, as Zstandard reads its codes.
 [<Sealed>]
 type private BackwardBits () =
@@ -873,7 +596,7 @@ module TestZstandardDecoder =
     let private answer (result : Result<uint64, ZstandardError>) : uint64 =
         match result with
         | Ok answer -> answer
-        | Error error -> ZstandardError.toResult error
+        | Error error -> HostZstd.errorResult error
 
     let private inputOf (data : byte[]) (offset : int) (size : int) : ZstandardInput =
         {
@@ -885,6 +608,19 @@ module TestZstandardDecoder =
 
                     ImmutableArray.Create<byte> (data, offset + int<int64> position, count)
         }
+
+    /// `room` bytes, or, if that is negative, a null pointer.
+    let private outputOf (room : int) : ZstandardOutput =
+        if room < 0 then
+            ZstandardOutput.Null 0UL
+        else
+            ZstandardOutput.Room (uint64<int> room)
+
+    /// What Zstandard answers of whole frames.
+    let private answerWhole (decompressed : ZstandardDecompressed) : uint64 =
+        match decompressed.Error with
+        | None -> uint64<int> decompressed.Output.Length
+        | Some error -> HostZstd.errorResult error
 
     /// Whether `f` refuses because of what Zstandard might have overwritten.
     let private orRefusal (f : unit -> 'a) : 'a option =
@@ -1035,27 +771,23 @@ module TestZstandardDecoder =
                                 ours
                                 (contentOf content)
                                 (inputOf frames 0 frames.Length)
-                                (room < 0)
-                                (uint64<int> output.Length)
+                                (outputOf room)
                                 state
                         )
 
                     match outcome with
                     | None -> true
-                    | Some (written, error, state) ->
+                    | Some (decompressed, state) ->
 
                     let actual =
                         {
-                            Answer =
-                                match error with
-                                | None -> uint64<int> written.Length
-                                | Some error -> ZstandardError.toResult error
+                            Answer = answerWhole decompressed
                             Consumed = int64<int> frames.Length
-                            Produced = int64<int> written.Length
+                            Produced = int64<int> decompressed.Output.Length
                         }
 
                     actual.Answer |> shouldEqual expected
-                    shouldBegin output written
+                    shouldBegin output decompressed.Output
                     observed.Add actual
                     go state dictionary data offset actions
                 | ZstdAction.Decompress call :: actions ->
@@ -1064,14 +796,14 @@ module TestZstandardDecoder =
                 let room = max call.OfferedOut 0
                 let output = Array.create<byte> room 0xEEuy
 
-                let mutable source =
+                let mutable source : HostZstd.ZstdBuffer =
                     {
                         Address = 0n
                         Size = unativeint<int> offered
                         Position = 0un
                     }
 
-                let mutable target =
+                let mutable target : HostZstd.ZstdBuffer =
                     {
                         Address = 0n
                         Size = unativeint<int> room
@@ -1097,8 +829,7 @@ module TestZstandardDecoder =
                         ZstandardDecoder.run
                             (contentOf dictionary)
                             (inputOf data offset offered)
-                            (call.OfferedOut < 0)
-                            (uint64<int> room)
+                            (outputOf call.OfferedOut)
                             state
                     )
 
@@ -1122,7 +853,7 @@ module TestZstandardDecoder =
                     }
 
                 // A call that failed may have written more, which it does not say.
-                if not (ZstandardError.isError actual.Answer) then
+                if not (HostZstd.isError actual.Answer) then
                     int64<int> outcome.Written.Length |> shouldEqual actual.Produced
 
                 shouldBegin output outcome.Written
@@ -1169,6 +900,8 @@ module TestZstandardDecoder =
     /// Checks that `ZSTD_decompress` does the same with each amount of room, and what it answers, unless it is refused.
     let private compareWhole (data : byte[]) (rooms : int list) : uint64 option list =
         ZstandardDecoder.bound (inputOf data 0 data.Length)
+        // `ZSTD_CONTENTSIZE_ERROR`.
+        |> Option.defaultValue (0UL - 2UL)
         |> shouldEqual (HostZstd.bound data)
 
         [
@@ -1182,22 +915,14 @@ module TestZstandardDecoder =
                 let expected = HostZstd.decompress data output
 
                 let actual =
-                    orRefusal (fun () ->
-                        ZstandardDecoder.decompress
-                            (inputOf data 0 data.Length)
-                            output.IsNone
-                            (uint64<int> (max room 0))
-                    )
+                    orRefusal (fun () -> ZstandardDecoder.decompress (inputOf data 0 data.Length) (outputOf room))
 
                 match actual with
                 | None -> None
-                | Some (written, error) ->
+                | Some decompressed ->
 
-                let result =
-                    match error with
-                    | None -> uint64<int> written.Length
-                    | Some error -> ZstandardError.toResult error
-
+                let written = decompressed.Output
+                let result = answerWhole decompressed
                 result |> shouldEqual expected
 
                 match output with
@@ -1319,11 +1044,11 @@ module TestZstandardDecoder =
                 |> Array.concat
         }
 
-    let private isError (answer : uint64) : bool = ZstandardError.isError answer
+    let private isError (answer : uint64) : bool = HostZstd.isError answer
 
     /// What a call answered, or, for one that decompresses whole frames, whether it output anything.
     let private nameOf (answer : uint64) : string =
-        if isError answer then ZstandardError.describe answer
+        if isError answer then HostZstd.errorName answer
         elif answer = 0UL then "nothing"
         else "something"
 
@@ -1416,7 +1141,7 @@ module TestZstandardDecoder =
                 ZstandardError.DestinationTooSmall
                 ZstandardError.SourceSizeWrong
             ] do
-            coverage.Count (ZstandardError.describe (ZstandardError.toResult error))
+            coverage.Count (HostZstd.errorName (HostZstd.errorResult error))
             |> shouldBeGreaterThan 0
 
     /// Frames of made-up blocks, most of them valid, whose codes no compressor would choose.
@@ -1943,7 +1668,7 @@ module TestZstandardDecoder =
         fourStreams [| 1 ; 1 ; 1 |] (List.replicate 4 (stream 1 2)) 5
         |> fun frame -> wholeAnswer frame 100
         |> nameOf
-        |> shouldEqual (ZstandardError.describe (ZstandardError.toResult ZstandardError.LiteralsHeaderWrong))
+        |> shouldEqual (HostZstd.errorName (HostZstd.errorResult ZstandardError.LiteralsHeaderWrong))
 
     /// Zstandard keeps up to 64 KiB of literals in a buffer of their own, and then a block may output more than it
     /// should.
@@ -3129,10 +2854,3 @@ module TestZstandardDecoder =
                 false
                 true
             ]
-
-    [<Test>]
-    let ``every result has the name that the host gives it`` () : unit =
-        for code in 0UL .. 200UL do
-            for result in [ code ; 0UL - code ] do
-                ZstandardError.describe result |> shouldEqual (HostZstd.errorName result)
-                ZstandardError.isError result |> shouldEqual (HostZstd.isError result)

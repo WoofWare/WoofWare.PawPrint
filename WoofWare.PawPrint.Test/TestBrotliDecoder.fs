@@ -1223,10 +1223,10 @@ module TestBrotliDecoder =
                             (compare stream calls |> List.last).TotalOut
                             |> shouldBeGreaterThan (int64<int> before)
 
-    /// An instance that has been given room without a buffer answers with an error from then on, but if it had
-    /// finished it still has.
+    /// The host shows this only of an instance that has been given room without a buffer. That is an error, after which it
+    /// has no output waiting, and so has finished if it has read the stream to its end.
     [<Test>]
-    let ``bad arguments are remembered as on the host`` () : unit =
+    let ``a stream has been read whole when it has on the host`` () : unit =
         for streamIsWhole, room in List.allPairs [ false ; true ] [ 3 ; 100 ] do
             let stream = HostBrotli.compress 0 5 22 [ "some data"B, false ]
 
@@ -1261,9 +1261,8 @@ module TestBrotliDecoder =
                         )
 
                 let first = HostBrotli.withPinned output (call offered)
-                let second = call 0 0n
+                call 0 0n |> fst |> shouldEqual (resultNumber BrotliResult.Error)
                 let finished = HostBrotli.BrotliDecoderIsFinished host <> 0
-                let third = HostBrotli.withPinned output (call 0)
 
                 let outcome =
                     BrotliDecoder.run
@@ -1272,16 +1271,10 @@ module TestBrotliDecoder =
                         (uint64<int> room)
                         BrotliDecoder.start
 
-                let state = BrotliDecoder.withBadArguments outcome.State
+                (resultNumber outcome.Result, unativeint<int64> (BrotliDecoder.totalOut outcome.State))
+                |> shouldEqual first
 
-                let again =
-                    BrotliDecoder.run (fun _ -> failwith "nothing to read") 0UL (uint64<int> room) state
-
-                let total = unativeint<int64> (BrotliDecoder.totalOut state)
-
-                (resultNumber outcome.Result, total) |> shouldEqual first
-                (resultNumber BrotliResult.Error, total) |> shouldEqual second
-                BrotliDecoder.isFinished state |> shouldEqual finished
+                BrotliDecoder.isReadWhole outcome.State |> shouldEqual finished
                 finished |> shouldEqual streamIsWhole
 
                 fst first
@@ -1290,9 +1283,6 @@ module TestBrotliDecoder =
                     elif room = 3 then 3
                     else 1
                 )
-
-                (resultNumber again.Result, BrotliDecoder.totalOut again.State |> unativeint<int64>)
-                |> shouldEqual third
             finally
                 HostBrotli.BrotliDecoderDestroyInstance host
 

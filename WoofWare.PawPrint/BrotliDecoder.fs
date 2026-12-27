@@ -6,7 +6,7 @@ open System.Collections.Immutable
 /// `BrotliDecoderResult`: what one call to the decoder answers.
 [<RequireQualifiedAccess>]
 type BrotliResult =
-    /// The input is not a valid stream, or an earlier call found that, or passed bad arguments.
+    /// The input is not a valid stream, or an earlier call found that.
     | Error
     /// The stream has been read whole, and everything it holds has been output.
     | Success
@@ -267,7 +267,7 @@ type BrotliDecoderState =
             IsLastMetablock : bool
             /// How many bytes the metablock has still to output. Less than 0 if it has output too many.
             Remaining : int
-            /// The size of the library's ring buffer, or 0 before it has one. PawPrint has no such buffer, but the
+            /// The size of the library's ring buffer, or 0 before it has one. This has no such buffer, but the
             /// library stops to write output whenever its own is full.
             RingSize : int
             /// The size it will have when the current metablock begins.
@@ -1272,7 +1272,7 @@ type private BrotliRun (state : BrotliDecoderState, input : int64 -> byte, avail
             // Only elements that output nothing can be so many, such as copies of dictionary words that a transform
             // leaves empty.
             failwith
-                $"BrotliDecoder: refusing a metablock of more than %d{switching.FirstLength} %s{what}, which has only one type of block for them, and that is as many as one block can hold. Brotli 1.1.0, which is in the runtime, tries to go on to a next block that does not exist. Depending on how much input it has left, it then asks for more input, loops for ever, or carries on as if the block had not ended."
+                $"BrotliDecoder: refusing a metablock of more than %d{switching.FirstLength} %s{what}, which has only one type of block for them, and that is as many as one block can hold. Brotli 1.1.0 tries to go on to a next block that does not exist. Depending on how much input it has left, it then asks for more input, loops for ever, or carries on as if the block had not ended."
         | Some (typeCode, lengthCode) ->
 
         fun code ->
@@ -1706,8 +1706,8 @@ type private BrotliRun (state : BrotliDecoderState, input : int64 -> byte, avail
                 }
         }
 
-/// The Brotli decoder of the runtime's `libSystem.IO.Compression.Native`, version 1.1.0: which input it consumes,
-/// which output it writes and what it answers are that library's for every division of the stream into calls.
+/// Brotli 1.1.0's decoder: which input it consumes, which output it writes and what it answers are Brotli's for every
+/// division of the stream into calls.
 [<RequireQualifiedAccess>]
 module BrotliDecoder =
     /// `BrotliDecoderCreateInstance`.
@@ -1734,22 +1734,21 @@ module BrotliDecoder =
     /// How many bytes have been output since the start.
     let totalOut (state : BrotliDecoderState) : int64 = state.Sent
 
-    /// Whether the input has been found not to be a valid stream, or a call has passed bad arguments. If so, every call
-    /// from now on answers `Error`, and does nothing else.
+    /// Whether the input has been found not to be a valid stream. If so, every call from now on answers `Error`, and does
+    /// nothing else.
     let hasFailed (state : BrotliDecoderState) : bool = state.Failed
+
+    /// Whether the stream has been read to its end, though some of what it holds may not have been output.
+    let isReadWhole (state : BrotliDecoderState) : bool =
+        match state.Mode with
+        | BrotliMode.Done -> true
+        | _ -> false
 
     /// `BrotliDecoderIsFinished`.
     let isFinished (state : BrotliDecoderState) : bool =
         match state.Mode with
         | BrotliMode.Done -> state.Failed || state.Sent = state.Decoded
         | _ -> false
-
-    /// The decoder after a call that offers room for output but no buffer. The call answers `Error`, as does every call
-    /// from then on.
-    let withBadArguments (state : BrotliDecoderState) : BrotliDecoderState =
-        { state with
-            Failed = true
-        }
 
     /// `BrotliDecoderDecompressStream`, offered the `availableIn` bytes `input 0L`, `input 1L`, ... and room for
     /// `availableOut` bytes. `input` is asked for no byte past the first `availableIn`, but may be asked for one

@@ -357,7 +357,9 @@
     <Compile Include="TestBrotliDecoder.fs" />
     <Compile Include="TestZLibNativeRefusals.fs" />
     <Compile Include="TestBrotliNativeRefusals.fs" />
+    <Compile Include="HostZstd.fs" />
     <Compile Include="TestZstandardDecoder.fs" />
+    <Compile Include="TestZstandardResult.fs" />
     <Compile Include="TestZstandardNativeRefusals.fs" />
     <Compile Include="TestNumVirtualsAndStaticVirtuals.fs" />
     <Compile Include="TestInterfaceMethodImplementation.fs" />
