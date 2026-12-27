@@ -81,3 +81,5 @@ I somewhat trust my own vibecoding setup, but I don't necessarily trust someone 
 
 This project was produced with reference to the .NET runtime, which was used under the [MIT licence](./LICENCE_dotnet.md).
 WoofWare.PawPrint may contain small amounts of that code.
+
+Its compression code follows the source of the libraries that .NET uses closely: [zlib-ng](./LICENCE_zlib-ng.md), [Brotli](./LICENCE_brotli.md) and [Zstandard](./LICENCE_zstandard.md), under the licences linked.

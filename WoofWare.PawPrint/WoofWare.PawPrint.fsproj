@@ -387,6 +387,10 @@
 
   <ItemGroup>
     <None Include="..\logos\light.png" Pack="true" PackagePath="\" />
+    <!-- The licences of the libraries that the compression code follows, which have to go wherever it does. -->
+    <None Include="..\LICENCE_zlib-ng.md" Pack="true" PackagePath="\" />
+    <None Include="..\LICENCE_brotli.md" Pack="true" PackagePath="\" />
+    <None Include="..\LICENCE_zstandard.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
   <!--
