@@ -11,7 +11,8 @@ open WoofWare.PosixKernel
 ///
 /// The macros are compiled into the shim, so on Linux the walk is that of the C
 /// library it was built with. Builds disagree about whether to visit a message
-/// that says it runs past the end of the buffer: `isDisputed` says which those are.
+/// at the end of the buffer, or that says it runs past it: `isDisputed` says which
+/// those are.
 [<RequireQualifiedAccess>]
 module ControlMessagePal =
 
@@ -113,9 +114,14 @@ module ControlMessagePal =
             // Measured: Microsoft's build, from an older glibc, does not visit a
             // message whose padded length runs past the end, unless it is the
             // first; one built with glibc 2.44 does; and one built with musl does
-            // unless the buffer ends with the message's header.
+            // too, but does not visit one of any length whose header the buffer
+            // ends with.
             let room = uint64 controlLength - uint64 offset
-            offset > 0 && (length > room || ((length + 7UL) &&& ~~~7UL) > room)
+
+            offset > 0
+            && (room <= uint64 (headerSize flavour)
+                || length > room
+                || ((length + 7UL) &&& ~~~7UL) > room)
 
     /// The `cmsg_level` and `cmsg_type` of the message that holds a datagram's
     /// `struct in_pktinfo` (`IPPROTO_IP`, `IP_PKTINFO`), or if not `isIPv4` its

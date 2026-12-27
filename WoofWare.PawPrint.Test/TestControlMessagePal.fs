@@ -46,14 +46,24 @@ module TestControlMessagePal =
     /// Measured on the shim built by Microsoft, by Nix with glibc 2.44, and by
     /// Microsoft with musl. `PacketInformation.cs` checks where they agree.
     [<Test>]
-    let ``Linux builds disagree only about a later message that runs past the buffer`` () : unit =
+    let ``Linux builds disagree only about a later message at or past the end of the buffer`` () : unit =
         let disputed = ControlMessagePal.isDisputed SimulatedUnixFlavour.Linux
 
         // The second message, at 24, is 28 bytes long, padded to 32.
         disputed 56u 24 28UL |> shouldEqual false
         disputed 56u 24 32UL |> shouldEqual false
+        disputed 56u 24 16UL |> shouldEqual false
 
-        for controlLength, length in [ 55u, 28UL ; 40u, 28UL ; 56u, 33UL ; 56u, 1000UL ; 56u, UInt64.MaxValue ] do
+        for controlLength, length in
+            [
+                55u, 28UL
+                40u, 28UL
+                // Nothing but a header, which the buffer ends with.
+                40u, 16UL
+                56u, 33UL
+                56u, 1000UL
+                56u, UInt64.MaxValue
+            ] do
             disputed controlLength 24 length |> shouldEqual true
 
             // Every build visits the first.

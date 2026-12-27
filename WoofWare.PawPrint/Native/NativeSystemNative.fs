@@ -9975,7 +9975,7 @@ module NativeSystemNative =
             | Some (offset, length) when length >= uint64 size ->
                 if ControlMessagePal.isDisputed flavour controlLength offset length then
                     failwith
-                        $"%s{operation}: the control message at %d{offset} holds the packet information asked for, but says it is %d{length} bytes long, which with its padding runs past the end of the %d{controlLength} bytes of control buffer. Whether Linux's shim finds such a message depends on the C library it was built with."
+                        $"%s{operation}: the control message at %d{offset} holds the packet information asked for, and says it is %d{length} bytes long, in a control buffer of %d{controlLength} bytes. Its header ends the buffer, or its padded length runs past the end, and whether Linux's shim finds such a message depends on the C library it was built with."
 
                 let store (at : int) (bytes : ImmutableArray<byte>) (state : IlMachineState) : IlMachineState =
                     let information = requireStorage operation "packetInfo" informationArgument
