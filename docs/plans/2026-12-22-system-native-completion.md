@@ -62,9 +62,9 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
 10. **Identity of the machine and process.** `GetUnixVersion` (`utsname.version`), `GetDomainName`, `GetSid`,
     `GetPriority`, `SetPriority`, `SchedGetAffinity`, `SchedSetAffinity`, `GetRLimit`, `SetRLimit`, `GetPeerID`.
 11. **Mounts.** `GetAllMountPoints`, `GetSpaceInfoForMountPoint`, `GetFileSystemTypeNameForMountPoint`.
-12. **Sockets.** `GetSocketType`, `ReceiveMessage`, `SetSendTimeout`, `SetReceiveTimeout` and
-    `TryGetIPPacketInformation`, which are done, and `ReceiveSocketError`, `Select`, `GetAtOutOfBandMark`, the four
-    multicast options, `Connectx`.
+12. **Sockets.** `GetSocketType`, `ReceiveMessage`, `SetSendTimeout`, `SetReceiveTimeout`,
+    `TryGetIPPacketInformation`, `ReceiveSocketError` and `GetAtOutOfBandMark`, which are done, and `Select` and
+    `Connectx`. The four multicast options wait until a guest needs them: the kernel models no group membership.
 13. **Children.** `WaitIdAnyExitedNoHangNoWait`, `WaitPidExitedNoHang`. These wait for the kernel's `fork` and `wait`,
     which are already being worked on there.
 

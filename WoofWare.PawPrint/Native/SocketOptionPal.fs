@@ -22,8 +22,8 @@ type ShimSocketOption =
     /// The shim makes the syscall at a POSIX option the kernel models.
     | Kernel of KernelSocketOption
     /// PawPrint does not answer for this option, for the reason given: the kernel
-    /// does not model the POSIX option the shim passes it on as, or the shim does
-    /// some work of its own for it.
+    /// does not model the POSIX option the shim passes it on as, or PawPrint does
+    /// not pass that option on, or the shim does some work of its own for it.
     | Unmodelled of description : string
     /// `TryGetPlatformSocketOption` has no mapping: the shim answers ENOTSUP
     /// without a syscall, and sets no errno.
@@ -85,6 +85,11 @@ module SocketOptionPal =
         let unmodelled (posix : string) =
             ShimSocketOption.Unmodelled $"the shim passes it on as %s{posix}, which the kernel does not model"
 
+        // An option the kernel does model, for the calls that `where` names.
+        let notPassedOn (posix : string) (where : string) =
+            ShimSocketOption.Unmodelled
+                $"the shim passes it on as %s{posix}, which the kernel models for %s{where}, but which PawPrint does not pass on"
+
         match level with
         | SolSocket ->
             match name with
@@ -121,7 +126,7 @@ module SocketOptionPal =
             | 16 -> unmodelled "IP_DROP_SOURCE_MEMBERSHIP"
             | 17 -> unmodelled "IP_BLOCK_SOURCE"
             | 18 -> unmodelled "IP_UNBLOCK_SOURCE"
-            | 19 -> unmodelled "IP_PKTINFO"
+            | 19 -> notPassedOn "IP_PKTINFO" "an IPv4 UDP socket"
             | _ -> ShimSocketOption.NotSupported
         | SolIpv6 ->
             match name with
@@ -139,7 +144,7 @@ module SocketOptionPal =
             | 16 -> unmodelled "TCP_KEEPCNT"
             | 3 -> unmodelled "TCP_KEEPIDLE or TCP_KEEPALIVE"
             | 17 -> unmodelled "TCP_KEEPINTVL"
-            | 15 -> unmodelled "TCP_FASTOPEN"
+            | 15 -> notPassedOn "TCP_FASTOPEN" "a Linux getsockopt"
             | _ -> ShimSocketOption.NotSupported
         | SolUdp -> ShimSocketOption.NotSupported
         | _ -> ShimSocketOption.NotSupported

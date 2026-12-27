@@ -2129,6 +2129,18 @@ kernel might say EFAULT. Darwin checks no range up front, so it is unaffected.
 [WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel). The probe is
 `docs/plans/2026-08-23-posix-kernel-extraction/transfer-counts.c`.
 
+## `SystemNative_ReceiveSocketError` leaves the same dangling pointer every time
+
+**CoreCLR**: On Linux, `SystemNative_ReceiveSocketError` points the caller's `MessageHeader.ControlBuffer` at a buffer on its own stack, and leaves it there when it returns. The value is an address in the calling thread's native stack, so it varies from run to run, and what lies there afterwards is whatever the next native calls leave.
+
+**PawPrint**: It is always `0x7FFFFFFF0000`, which names no memory, so a guest that follows it is refused.
+
+**Spec status**: Compliant. The buffer's lifetime has ended, so the pointer has no defined use.
+
+**Why we chose this**: No native stack exists to point into, and a guest that reads through the pointer has a bug that should show.
+
+**Where this lives in code**: `receiveSocketError` in `Native/NativeSystemNative.fs`.
+
 ## Decompressing leaves the rest of the output buffer alone
 
 **CoreCLR**: `DeflateStream.Read`, `GZipStream.Read` and `ZLibStream.Read` may change bytes of the caller's buffer past
