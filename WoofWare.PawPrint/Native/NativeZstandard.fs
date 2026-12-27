@@ -181,70 +181,44 @@ module NativeZstandard =
 
     /// The input of a call, `size` bytes from `pointer`, and how much of it the decoder has asked for.
     ///
-    /// A size that promises more than the buffer holds is noticed only if the decoder reads past the end of the buffer.
-    let private inputFrom
-        (ctx : NativeCallContext)
-        (operation : string)
-        (pointer : BufferPointer)
-        (size : uint64)
-        (state : IlMachineState)
-        : ZstandardInput * int64 ref
-        =
-        let byteType =
-            NativeCall.requiredByteConcreteType operation ctx.BaseClassTypes state
-
-        let asked = ref 0L
-
-        {
-            Size = size
-            Read =
-                fun position count ->
-                    asked.Value <- max asked.Value (position + int64<int> count)
-
-                    let source =
-                        NativeSystemNative.requireUnscreenedStorage operation "the input" pointer
-                        |> ManagedPointerByteView.addByteOffset state byteType (Checked.int position)
-
-                    NativeSystemNative.readBytesThrough ctx operation source count state
-        },
-        asked
-
     /// Where the guest's dictionary or prefix is, if it has any bytes, and how many it has.
     let private contentArguments
         (operation : string)
         (name : string)
         (pointer : CliType)
         (size : CliType)
-        : ManagedPointerSource option * uint64
+        : (ManagedPointerSource * uint64) option
         =
         let pointer = NativeSystemNative.bufferPointerArgument operation name pointer
         let size = NativeSystemNative.sizeArgument operation size
 
         if size = 0UL || NativeCompression.isNull pointer then
-            None, 0UL
+            None
         elif size > uint64<int> Int32.MaxValue then
             failwith
                 $"%s{operation}: refusing a `%s{name}` of %d{size} bytes, which is more than any buffer that PawPrint gives a guest."
         else
-            Some (NativeSystemNative.requireUnscreenedStorage operation name pointer), size
+            Some (NativeSystemNative.requireUnscreenedStorage operation name pointer, size)
 
-    /// Reads what `reference` refers to, as it is now. Also what has been read by then: where it begins, and its length.
+    /// What `reference` refers to, as it is now. Also what has been read of it by then: where that begins, and its length.
     let private readerOf
         (ctx : NativeCallContext)
         (operation : string)
         (reference : ZstandardReference option)
         (state : IlMachineState)
-        : (int64 -> int -> ImmutableArray<byte>) * (unit -> (ManagedPointerSource * int64) option)
+        : ByteSource * (unit -> (ManagedPointerSource * int64) option)
         =
+        match reference |> Option.bind (fun reference -> reference.Content) with
+        | None -> ByteSource.empty, (fun () -> None)
+        | Some (content, size) ->
+
         let byteType =
             NativeCall.requiredByteConcreteType operation ctx.BaseClassTypes state
 
         let asked = ref None
 
         let at (position : int64) : ManagedPointerSource =
-            match reference |> Option.bind (fun reference -> reference.Content) with
-            | Some content -> ManagedPointerByteView.addByteOffset state byteType (Checked.int position) content
-            | None -> failwith $"BUG: %s{operation} read a dictionary that has no content"
+            ManagedPointerByteView.addByteOffset state byteType (Checked.int position) content
 
         let read (position : int64) (count : int) : ImmutableArray<byte> =
             let last = position + int64<int> count
@@ -256,7 +230,7 @@ module NativeZstandard =
 
             NativeSystemNative.readBytesThrough ctx operation (at position) count state
 
-        read, (fun () -> asked.Value |> Option.map (fun (from, until) -> at from, until - from))
+        ByteSource.create size read, (fun () -> asked.Value |> Option.map (fun (from, until) -> at from, until - from))
 
     /// Writes what a call output. Refuses if its input, or any of `cells`, overlaps the output or another, or may, and if
     /// what it read of a dictionary overlaps the output.
@@ -436,7 +410,7 @@ module NativeZstandard =
                 answerError ZstandardError.StageWrong ctx state
             else
 
-            let content, size =
+            let content =
                 contentArguments operation "prefix" instruction.Arguments.[1] instruction.Arguments.[2]
 
             let reference =
@@ -448,6 +422,7 @@ module NativeZstandard =
                     }
                 )
 
+            let size = content |> Option.map snd |> Option.defaultValue 0UL
             answerChange block reference (ZstandardDecoder.setPrefix size context.Decoder) ctx state
         | _ -> NativeCall.refuseDeclaration ctx "nuint (nint, byte*, nuint)"
 
@@ -483,12 +458,16 @@ module NativeZstandard =
         (operation : string)
         (buffer : CliType)
         (size : CliType)
-        (make : NativeMemoryBlockId -> ManagedPointerSource option -> ZstandardDictionary -> ZstandardGuestDictionary)
+        (make :
+            NativeMemoryBlockId
+                -> (ManagedPointerSource * uint64) option
+                -> ZstandardDictionary
+                -> ZstandardGuestDictionary)
         (ctx : NativeCallContext)
         (state : IlMachineState)
         : NativeHandlerResult
         =
-        let content, size = contentArguments operation "dictBuffer" buffer size
+        let content = contentArguments operation "dictBuffer" buffer size
 
         let reference =
             {
@@ -496,15 +475,9 @@ module NativeZstandard =
                 Owner = None
             }
 
-        let read, _ = readerOf ctx operation (Some reference) state
+        let given, _ = readerOf ctx operation (Some reference) state
 
-        match
-            ZstandardDictionary.read
-                {
-                    Size = size
-                    Read = read
-                }
-        with
+        match ZstandardDictionary.read given with
         | None -> answerWith (NativeCompression.pointerValue ManagedPointerSource.Null) ctx state
         | Some dictionary ->
 
@@ -526,7 +499,7 @@ module NativeZstandard =
           MethodReturnType.Returns (ConcreteIntPtr concreteTypes) ->
             let make
                 (block : NativeMemoryBlockId)
-                (content : ManagedPointerSource option)
+                (content : (ManagedPointerSource * uint64) option)
                 (dictionary : ZstandardDictionary)
                 : ZstandardGuestDictionary
                 =
@@ -565,7 +538,7 @@ module NativeZstandard =
 
             // This reads all of the content, or the end of it if there is a great deal, unless it is too short to use.
             match contentArguments operation "dictBuffer" instruction.Arguments.[0] instruction.Arguments.[1] with
-            | Some content, size when size >= 8UL ->
+            | Some (content, size) when size >= 8UL ->
                 match
                     NativeCompression.roomAt
                         ctx
@@ -706,7 +679,8 @@ module NativeZstandard =
             let target = current output outputPosition
             let room = outputSize - outputPosition
 
-            let given, asked = inputFrom ctx operation source (inputSize - inputPosition) state
+            let given, asked =
+                NativeCompression.inputFrom ctx operation "the input" (lazy source) (inputSize - inputPosition) state
 
             let dictionary, readOfDictionary = readerOf ctx operation context.Reference state
 
@@ -777,7 +751,9 @@ module NativeZstandard =
                 NativeSystemNative.bufferPointerArgument operation "src" instruction.Arguments.[2]
 
             let size = NativeSystemNative.sizeArgument operation instruction.Arguments.[3]
-            let given, asked = inputFrom ctx operation input size state
+
+            let given, asked =
+                NativeCompression.inputFrom ctx operation "the input" (lazy input) size state
 
             let decompressed = ZstandardDecoder.decompress given (outputOf output room)
 
@@ -815,7 +791,9 @@ module NativeZstandard =
 
             let size = NativeSystemNative.sizeArgument operation instruction.Arguments.[4]
             let dictionary = dictionaryArgument operation instruction.Arguments.[5] state
-            let given, asked = inputFrom ctx operation input size state
+
+            let given, asked =
+                NativeCompression.inputFrom ctx operation "the input" (lazy input) size state
 
             let content, readOfDictionary =
                 readerOf ctx operation (Option.map snd dictionary) state
@@ -864,7 +842,9 @@ module NativeZstandard =
                 NativeSystemNative.bufferPointerArgument operation "src" instruction.Arguments.[0]
 
             let size = NativeSystemNative.sizeArgument operation instruction.Arguments.[1]
-            let given, _ = inputFrom ctx operation input size state
+
+            let given, _ =
+                NativeCompression.inputFrom ctx operation "the input" (lazy input) size state
 
             // `ZSTD_CONTENTSIZE_ERROR`.
             let bound = ZstandardDecoder.bound given |> Option.defaultValue (0UL - 2UL)

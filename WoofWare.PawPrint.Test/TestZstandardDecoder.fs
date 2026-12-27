@@ -598,16 +598,8 @@ module TestZstandardDecoder =
         | Ok answer -> answer
         | Error error -> HostZstd.errorResult error
 
-    let private inputOf (data : byte[]) (offset : int) (size : int) : ZstandardInput =
-        {
-            Size = uint64<int> size
-            Read =
-                fun position count ->
-                    if count <= 0 || position < 0L || position + int64<int> count > int64<int> size then
-                        failwith $"asked for %d{count} bytes from %d{position} of %d{size}"
-
-                    ImmutableArray.Create<byte> (data, offset + int<int64> position, count)
-        }
+    let private inputOf (data : byte[]) (offset : int) (size : int) : ByteSource =
+        ByteSource.ofImmutableArray (ImmutableArray.Create<byte> (data, offset, size))
 
     /// `room` bytes, or, if that is negative, a null pointer.
     let private outputOf (room : int) : ZstandardOutput =
@@ -659,9 +651,13 @@ module TestZstandardDecoder =
                     ours.[index]
                     |> Option.map (fun dictionary -> snd addresses.[index], Some dictionary, dictionaries.[index])
 
-            let contentOf (dictionary : byte[]) (position : int64) (count : int) : ImmutableArray<byte> =
-                read.Value <- read.Value + 1
-                (inputOf dictionary 0 dictionary.Length).Read position count
+            let contentOf (dictionary : byte[]) : ByteSource =
+                ByteSource.create
+                    (uint64<int> dictionary.Length)
+                    (fun position count ->
+                        read.Value <- read.Value + 1
+                        ImmutableArray.Create<byte> (dictionary, int<int64> position, count)
+                    )
 
             /// How both answer a change to the decoder.
             let change
@@ -2854,3 +2850,24 @@ module TestZstandardDecoder =
                 false
                 true
             ]
+
+    [<Test>]
+    let ``whole frames are not decoded with content that is not their dictionary's`` () : unit =
+        let decompress (dictionary : ZstandardDictionary option) (content : ByteSource) : unit =
+            ZstandardDecoder.decompressWith
+                dictionary
+                content
+                ByteSource.empty
+                (ZstandardOutput.Room 0UL)
+                ZstandardDecoder.start
+            |> ignore<ZstandardDecompressed * ZstandardDecoderState>
+
+        let content = Array.init 20 byte<int>
+        let dictionary = ZstandardDictionary.read (inputOf content 0 20)
+        dictionary.IsSome |> shouldEqual true
+        decompress dictionary (inputOf content 0 20)
+        decompress None ByteSource.empty
+
+        for dictionary, length in [ dictionary, 19 ; dictionary, 0 ; None, 20 ] do
+            Assert.Throws<ArgumentException> (fun () -> decompress dictionary (inputOf content 0 length))
+            |> ignore<ArgumentException>

@@ -338,9 +338,7 @@ type private DeflateProgress =
 
 /// The registers of one call of `Deflate.run`. Never outlives the call.
 [<Sealed>]
-type private DeflateRun
-    (state : DeflateState, input : int64 -> int -> ImmutableArray<byte>, availableIn : uint32, availableOut : uint32)
-    =
+type private DeflateRun (state : DeflateState, input : ByteSource, availableOut : uint32) =
     static let maxStored = 65535
 
     // A repeat is from 3 to 258 bytes long.
@@ -412,7 +410,7 @@ type private DeflateRun
     let mutable bitBuffer = state.BitBuffer
     let mutable bitCount = state.BitCount
 
-    let mutable availableIn = availableIn
+    let mutable availableIn = ByteSource.length32 input
     let mutable consumed = 0L
     let mutable availableOut = availableOut
     let output = ResizeArray<byte> ()
@@ -490,7 +488,7 @@ type private DeflateRun
         if count = 0 then
             ImmutableArray.Empty
         else
-            let bytes = input consumed count
+            let bytes = input.Read consumed count
             availableIn <- availableIn - uint32<int> count
             consumed <- consumed + int64<int> count
             totalIn <- totalIn + uint32<int> count
@@ -1425,15 +1423,14 @@ module Deflate =
     /// Whether part of the stream has been made and not all of it, which `deflateEnd` answers with `Z_DATA_ERROR`.
     let isUnfinished (state : DeflateState) : bool = state.Phase = DeflatePhase.Blocks
 
-    /// `deflate`, offered `availableIn` bytes and room for `availableOut`. `input offset count` is the `count` bytes from
-    /// `offset`. It is asked for each byte consumed once, in order, and for no other.
+    /// `deflate`, offered `input` and room for `availableOut` bytes. `input` is asked for each byte consumed once, in order,
+    /// and for no other. It must have fewer than 2^32 bytes.
     let run
         (flush : DeflateFlush)
-        (input : int64 -> int -> ImmutableArray<byte>)
-        (availableIn : uint32)
+        (input : ByteSource)
         (availableOut : uint32)
         (state : DeflateState)
         : DeflateOutcome
         =
-        let call = DeflateRun (state, input, availableIn, availableOut)
+        let call = DeflateRun (state, input, availableOut)
         call.Run flush |> call.Outcome

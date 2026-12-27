@@ -82,10 +82,8 @@ module TestZLibArguments =
             | None -> (-2, ""), state
             | Some flush ->
 
-            let read (offset : int64) (count : int) : ImmutableArray<byte> =
-                ImmutableArray.Create<byte> (data, int<int64> offset, count)
-
-            let outcome = Deflate.run flush read (uint32<int> data.Length) 100000u state
+            let input = ByteSource.ofImmutableArray (ImmutableArray.CreateRange data)
+            let outcome = Deflate.run flush input 100000u state
             outcome.Consumed |> shouldEqual (int64<int> data.Length)
 
             let code =
@@ -285,9 +283,10 @@ module TestZLibArguments =
                     let expected =
                         hostCode, room - int<uint32> stream.AvailOut, Option.ofObj (Marshal.PtrToStringUTF8 stream.Msg)
 
-                    let outcome =
-                        state
-                        |> Inflate.run false (fun i -> data.[offset + int<int64> i]) offered (uint32<int> room)
+                    let input =
+                        ByteSource.ofImmutableArray (ImmutableArray.Create<byte> (data, offset, int<uint32> offered))
+
+                    let outcome = Inflate.run false input (uint32<int> room) state
 
                     let code =
                         match outcome.Code with

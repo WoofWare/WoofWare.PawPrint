@@ -78,8 +78,8 @@ type BrotliContext =
 /// Memory of the guest's that Zstandard refers to, and reads when a frame needs what is there.
 type ZstandardReference =
     {
-        /// Where the content is, or none if there is no content.
-        Content : ManagedPointerSource option
+        /// Where the content is, and how many bytes there are of it, or none if there is no content.
+        Content : (ManagedPointerSource * uint64) option
         /// The `ZSTD_DDict` that refers to it, unless it is a prefix, for which the guest holds none.
         Owner : NativeMemoryBlockId option
     }
