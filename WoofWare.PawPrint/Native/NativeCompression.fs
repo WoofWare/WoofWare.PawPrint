@@ -766,7 +766,7 @@ module NativeCompression =
         | _ -> NativeCall.refuseDeclaration ctx "int (ZStream*, int)"
 
     let private withBrotliDecoders
-        (decoders : ImmutableDictionary<NativeMemoryBlockId, BrotliDecoderState>)
+        (decoders : ImmutableDictionary<NativeMemoryBlockId, BrotliContext>)
         (state : IlMachineState)
         : IlMachineState
         =
@@ -783,7 +783,7 @@ module NativeCompression =
         (operation : string)
         (argument : CliType)
         (state : IlMachineState)
-        : NativeMemoryBlockId * BrotliDecoderState
+        : NativeMemoryBlockId * BrotliContext
         =
         let pointer = NativeSystemNative.bufferPointerArgument operation "state" argument
 
@@ -939,7 +939,13 @@ module NativeCompression =
                             state
 
                     let decoders =
-                        state.BrotliDecoders.SetItem (blockOf operation pointer, BrotliDecoder.start)
+                        state.BrotliDecoders.SetItem (
+                            blockOf operation pointer,
+                            {
+                                Decoder = BrotliDecoder.start
+                                HadBadArguments = false
+                            }
+                        )
 
                     pointer, withBrotliDecoders decoders state
                 // Brotli takes both or neither.
@@ -986,10 +992,17 @@ module NativeCompression =
         // `BROTLI_BOOL BrotliDecoderIsFinished(const BrotliDecoderState* state)`
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
-            let _, decoder =
+            let _, context =
                 brotliDecoderArgument "BrotliDecoderIsFinished" instruction.Arguments.[0] state
 
-            answer (if BrotliDecoder.isFinished decoder then 1 else 0) ctx state
+            let isFinished =
+                if context.HadBadArguments then
+                    // After an error Brotli has no output waiting, whatever it had before.
+                    BrotliDecoder.isReadWhole context.Decoder
+                else
+                    BrotliDecoder.isFinished context.Decoder
+
+            answer (if isFinished then 1 else 0) ctx state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
     let private brotliDecoderDecompressStream (ctx : NativeCallContext) : NativeHandlerResult =
@@ -1009,7 +1022,8 @@ module NativeCompression =
             ConcretePointer (ConcreteUIntPtr concreteTypes) ],
           MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "BrotliDecoderDecompressStream"
-            let block, decoder = brotliDecoderArgument operation instruction.Arguments.[0] state
+            let block, context = brotliDecoderArgument operation instruction.Arguments.[0] state
+            let decoder = context.Decoder
 
             let cell (index : int) (name : string) : BufferPointer =
                 NativeSystemNative.bufferPointerArgument operation name instruction.Arguments.[index]
@@ -1073,7 +1087,7 @@ module NativeCompression =
                 | Some (_, cell) -> storeSize ctx operation cell (uint64<int64> (BrotliDecoder.totalOut decoder)) state
 
             // Brotli looks at no other argument of a call that it is bound to fail.
-            if BrotliDecoder.hasFailed decoder then
+            if context.HadBadArguments || BrotliDecoder.hasFailed decoder then
                 state |> storeTotal decoder |> answer 0 ctx
             else
 
@@ -1099,10 +1113,15 @@ module NativeCompression =
                 | None -> BufferPointer.RawAddress 0UL
 
             if availableOut > 0UL && isNull nextOut then
-                let decoder = BrotliDecoder.withBadArguments decoder
-
                 state
-                |> withBrotliDecoders (state.BrotliDecoders.SetItem (block, decoder))
+                |> withBrotliDecoders (
+                    state.BrotliDecoders.SetItem (
+                        block,
+                        { context with
+                            HadBadArguments = true
+                        }
+                    )
+                )
                 |> storeTotal decoder
                 |> answer 0 ctx
             else
@@ -1129,7 +1148,14 @@ module NativeCompression =
                 | BrotliResult.NeedsMoreOutput -> 3
 
             state
-            |> withBrotliDecoders (state.BrotliDecoders.SetItem (block, outcome.State))
+            |> withBrotliDecoders (
+                state.BrotliDecoders.SetItem (
+                    block,
+                    { context with
+                        Decoder = outcome.State
+                    }
+                )
+            )
             |> advance nextInCell availableInCell availableIn outcome.Consumed
             |> (
                 match nextOutCell with

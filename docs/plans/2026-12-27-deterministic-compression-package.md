@@ -1,6 +1,6 @@
 # WoofWare.DeterministicCompression: the compression algorithms as a package of their own
 
-Status: agreed. Stages 1 and 2 are done. On 2026-12-27 Patrick chose the repository of its own, the name, one package for the three
+Status: agreed. Stages 1 to 3 are done. On 2026-12-27 Patrick chose the repository of its own, the name, one package for the three
 formats, the argument that names a library's version, refusals as results, and cleaning up here before the move.
 
 `docs/plans/2026-12-22-compression-primitives.md` put the compressor and the decoders in this repository, in modules that use
@@ -138,19 +138,19 @@ What is a bug in the package itself goes on throwing.
 
 ## What to clean up
 
-The rows about `Deflate` and `Inflate` are done.
+All of these are done.
 
 | Now | In the package | In PawPrint |
 | --- | --- | --- |
 | `DeflateParameters.ofArguments` takes `deflateInit2`'s five integers | `DeflateSettings`, a record of a format, a level, a strategy and sizes, which `DeflateParameters.create` checks | the integers' meaning, in `Native/ZLibArguments.fs` |
 | `InflateParameters.ofWindowBits` and `DeflateFlush.ofInt` | `InflateFormat`, whose cases have the windows that each may have, and `DeflateFlush` | the integers' meaning, in the same file |
-| `ZstandardError.toResult`, `isError` and `describe` work on a `size_t` | the errors, as a union | the numbers, and the names `ZSTD_getErrorName` gives them |
+| `ZstandardError.toResult`, `isError` and `describe` work on a `size_t` | the errors, as a union | the numbers, and the names `ZSTD_getErrorName` gives them, in `Native/ZstandardResult.fs` |
 | `ZstandardDecoder.bound` answers `ZSTD_CONTENTSIZE_ERROR` | an option | that number |
 | `Deflate.withNullPointer` makes the state that a bad call leaves | gone | the registry keeps the message |
-| `BrotliDecoder.withBadArguments` does too, and after it `isFinished` no longer waits for the output to be taken | gone, and a function says whether the stream has been read whole, whether or not its output has been taken | the registry's entry says that the call happened, and `BrotliDecoderIsFinished` is worked out from both |
+| `BrotliDecoder.withBadArguments` does too, and after it `isFinished` no longer waits for the output to be taken | gone, and `isReadWhole` says whether the stream has been read whole, whether or not its output has been taken | the registry's entry says that the call happened, and `BrotliDecoderIsFinished` is worked out from both |
 | `Deflate.message` is the last error's, from whichever call | gone, because a call's code says which message zlib has for it | the registry keeps the last |
-| `ZstandardDecoder.run`, `decompress` and `decompressWith` take a `bool` that says the output is null | a type that says what there is for output. It stays, because what Zstandard answers depends on it in the middle of a frame | |
-| `ZstandardDecoder.decompress` and `decompressWith` answer with tuples | records | |
+| `ZstandardDecoder.run`, `decompress` and `decompressWith` take a `bool` that says the output is null | `ZstandardOutput`, which is room or a null pointer. The null pointer stays, because what Zstandard answers depends on it in the middle of a frame | |
+| `ZstandardDecoder.decompress` and `decompressWith` answer with tuples | `ZstandardDecompressed`, a record, and for the second the decoder too | |
 | `BrotliTables`, `BrotliDictionary`, `WordChange` and `Adler32` are public | internal | |
 | Some docstrings and messages speak of PawPrint, or of the runtime's shim | they speak of the library and its version | |
 
@@ -163,8 +163,8 @@ two handlers' files.
    mention. The notices go in the repository and in the package that it publishes, and move with the code.
 2. **zlib without C's calling conventions**: the rows of the table about `Deflate` and `Inflate`. The tests of what each integer means
    stay here, against the handlers.
-3. **Brotli and Zstandard without them**: the rows about those, and what is public. The cases of `TestBrotliDecoder`'s
-   `bad arguments are remembered as on the host` are kept, against the handler.
+3. **Brotli and Zstandard without them**: the rows about those, and what is public. The guest `BrotliDecoderNatives.cs`
+   has the cases of a call with bad arguments, which `TestBrotliDecoder` had.
 4. **One type for input.**
 5. **Refusals as results.** `TestZstandardNativeRefusals` has guests that reach two of these: a corrupted
    block whose error depends on where dictionaries are, and whole frames given to a decoder that is within another. Guests that
@@ -184,7 +184,7 @@ two handlers' files.
 
 Between stages 7 and 8 there are two copies, so no algorithm changes here in that time.
 
-Stages 7 and 8 wait until PawPrint has taken `WoofWare.DeterministicCrypto`, whose repository and pull request are the pattern for these.
+`WoofWare.DeterministicCrypto`'s repository, and #2668, by which PawPrint took it, are the pattern for stages 7 and 8.
 
 ## What only Patrick can do
 

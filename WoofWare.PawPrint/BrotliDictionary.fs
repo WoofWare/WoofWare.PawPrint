@@ -6,7 +6,7 @@ open System.Text
 
 /// What a transform does to a dictionary word (RFC 7932 section 8).
 [<RequireQualifiedAccess>]
-type WordChange =
+type internal WordChange =
     /// The RFC's `Identity`.
     | Unchanged
     /// Leaves out this many of the word's first bytes, or all of them if it has fewer.
@@ -21,7 +21,7 @@ type WordChange =
 /// Brotli's static dictionary (RFC 7932 section 8 and its appendices), which a stream may copy from as if it came
 /// before the stream's own output.
 [<RequireQualifiedAccess>]
-module BrotliDictionary =
+module internal BrotliDictionary =
     /// Appendix A: every word, the shorter first.
     let words : Lazy<ImmutableArray<byte>> =
         lazy

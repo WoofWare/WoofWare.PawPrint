@@ -310,6 +310,7 @@
     <Compile Include="Native\GuestStruct.fs" />
     <Compile Include="Native\ZLibArguments.fs" />
     <Compile Include="Native\NativeCompression.fs" />
+    <Compile Include="Native\ZstandardResult.fs" />
     <Compile Include="Native\NativeZstandard.fs" />
     <Compile Include="Native\NativeDispatch.fs" />
     <!-- After the field and object ops, whose `ldflda`/`ldsflda`/`newobj` bodies it shares, and

@@ -4,7 +4,7 @@ open System
 open System.Buffers.Binary
 open System.Collections.Immutable
 
-/// Why Zstandard refused something: the cases of `ZSTD_ErrorCode` that a decoder answers.
+/// Why Zstandard refused something: the cases of `ZSTD_ErrorCode` that its decoder answers.
 [<RequireQualifiedAccess>]
 type ZstandardError =
     | PrefixUnknown
@@ -23,75 +23,6 @@ type ZstandardError =
     | DestinationNull
     | NoProgressDestinationFull
     | NoProgressInputEmpty
-
-[<RequireQualifiedAccess>]
-module ZstandardError =
-    let private code (error : ZstandardError) : int =
-        match error with
-        | ZstandardError.PrefixUnknown -> 10
-        | ZstandardError.FrameParameterUnsupported -> 14
-        | ZstandardError.WindowTooLarge -> 16
-        | ZstandardError.CorruptionDetected -> 20
-        | ZstandardError.ChecksumWrong -> 22
-        | ZstandardError.LiteralsHeaderWrong -> 24
-        | ZstandardError.DictionaryCorrupted -> 30
-        | ZstandardError.DictionaryWrong -> 32
-        | ZstandardError.ParameterUnsupported -> 40
-        | ZstandardError.ParameterOutOfBound -> 42
-        | ZstandardError.StageWrong -> 60
-        | ZstandardError.DestinationTooSmall -> 70
-        | ZstandardError.SourceSizeWrong -> 72
-        | ZstandardError.DestinationNull -> 74
-        | ZstandardError.NoProgressDestinationFull -> 80
-        | ZstandardError.NoProgressInputEmpty -> 82
-
-    /// The `size_t` that a function answers to report `error`.
-    let toResult (error : ZstandardError) : uint64 = 0UL - uint64<int> (code error)
-
-    /// `ZSTD_isError`: whether what a function answered reports an error.
-    let isError (result : uint64) : bool = result > 0UL - 120UL
-
-    /// `ZSTD_getErrorName`, which answers for anything, error or not.
-    let describe (result : uint64) : string =
-        let code = if isError result then int<uint64> (0UL - result) else 0
-
-        match code with
-        | 0 -> "No error detected"
-        | 1 -> "Error (generic)"
-        | 10 -> "Unknown frame descriptor"
-        | 12 -> "Version not supported"
-        | 14 -> "Unsupported frame parameter"
-        | 16 -> "Frame requires too much memory for decoding"
-        | 20 -> "Data corruption detected"
-        | 22 -> "Restored data doesn't match checksum"
-        | 24 -> "Header of Literals' block doesn't respect format specification"
-        | 30 -> "Dictionary is corrupted"
-        | 32 -> "Dictionary mismatch"
-        | 34 -> "Cannot create Dictionary from provided samples"
-        | 40 -> "Unsupported parameter"
-        | 41 -> "Unsupported combination of parameters"
-        | 42 -> "Parameter is out of bound"
-        | 44 -> "tableLog requires too much memory : unsupported"
-        | 46 -> "Unsupported max Symbol Value : too large"
-        | 48 -> "Specified maxSymbolValue is too small"
-        | 49 -> "This mode cannot generate an uncompressed block"
-        | 50 -> "pledged buffer stability condition is not respected"
-        | 60 -> "Operation not authorized at current processing stage"
-        | 62 -> "Context should be init first"
-        | 64 -> "Allocation error : not enough memory"
-        | 66 -> "workSpace buffer is not large enough"
-        | 70 -> "Destination buffer is too small"
-        | 72 -> "Src size is incorrect"
-        | 74 -> "Operation on NULL destination buffer"
-        | 80 -> "Operation made no progress over multiple calls, due to output buffer being full"
-        | 82 -> "Operation made no progress over multiple calls, due to input being empty"
-        | 100 -> "Frame index is too large"
-        | 102 -> "An I/O error occurred when reading/seeking"
-        | 104 -> "Destination buffer is wrong"
-        | 105 -> "Source buffer is wrong"
-        | 106 -> "Block-level external sequence producer returned an error code"
-        | 107 -> "External sequences are not valid"
-        | _ -> "Unspecified error code"
 
 /// Some of what a decoder has output, kept in pieces so that adding to it need not copy it all.
 type private ZstandardSegment =
@@ -345,7 +276,7 @@ type private ZstandardWindow (history : ZstandardHistory, dictionary : int64 -> 
                 // The segment before began at the start of the buffer, as every one does that a match can refer to.
                 if first < history.CurrentStart + blockStart + scratch then
                     failwith
-                        $"ZstandardDecoder: refusing a match that refers %d{distance} bytes back, which is further than any encoder writes because it is more than the frame's window. Zstandard does not reject it, but may already have reused that part of its buffer, and PawPrint does not model what it leaves there."
+                        $"ZstandardDecoder: refusing a match that refers %d{distance} bytes back, which is further than any encoder writes because it is more than the frame's window. Zstandard does not reject it, but may already have reused that part of its buffer, and what it leaves there is not modelled here."
 
                 ZstandardSegment.copyTo first target previous
 
@@ -942,7 +873,7 @@ module private ZstandardBlock =
                 && error <> ZstandardError.CorruptionDetected
                 ->
                 failwith
-                    $"ZstandardDecoder: refusing a corrupted block, which is the first compressed one since the decoder turned to a dictionary. Zstandard answers %O{error} or %O{ZstandardError.CorruptionDetected}, depending on whether that dictionary ends at the same address as the one before it, or, if it has no bytes and there was none before it, on whether its address is null. PawPrint does not know."
+                    $"ZstandardDecoder: refusing a corrupted block, which is the first compressed one since the decoder turned to a dictionary. Zstandard answers %O{error} or %O{ZstandardError.CorruptionDetected}, depending on whether that dictionary ends at the same address as the one before it, or, if it has no bytes and there was none before it, on whether its address is null. None of that is known here."
             | Some error -> Error error
             | None ->
 
@@ -1503,6 +1434,28 @@ type ZstandardDecoderState =
             IdleCalls : int
         }
 
+/// What a call has for its output.
+[<RequireQualifiedAccess>]
+type ZstandardOutput =
+    /// Room for this many bytes.
+    | Room of uint64
+    /// A null pointer, which the caller says has room for this many bytes. Zstandard notices that it is null only in some of
+    /// what it does.
+    | Null of claimed : uint64
+
+    member internal this.Size : uint64 =
+        match this with
+        | ZstandardOutput.Room size
+        | ZstandardOutput.Null size -> size
+
+/// What decompressing whole frames came to.
+type ZstandardDecompressed =
+    {
+        /// What the frames output, up to any error.
+        Output : ImmutableArray<byte>
+        Error : ZstandardError option
+    }
+
 /// What one call of the streaming decoder did.
 type ZstandardOutcome =
     {
@@ -2012,7 +1965,8 @@ type private ZstandardRun
                 }
         }
 
-/// Zstandard 1.5.7's decoder, as `libSystem.IO.Compression.Native` has it.
+/// Zstandard 1.5.7's decoder: which input it consumes, which output it writes and what it answers are Zstandard's for every
+/// division of the input into calls.
 [<RequireQualifiedAccess>]
 module ZstandardDecoder =
     let private defaultMaxWindowSize = (1UL <<< 27) + 1UL
@@ -2117,8 +2071,8 @@ module ZstandardDecoder =
             refer (DictionaryUse.Once (ZstandardDictionary.ofContent size)) state
 
     /// `ZSTD_decompressStream`. `dictionary` answers some of the bytes of what the decoder last came to refer to: how many,
-    /// from which. It is asked for them only if a match refers to them. `isNull` says that the output has no address, which Zstandard notices only if it
-    /// decodes a whole frame at once. Otherwise there may be output with nowhere to go.
+    /// from which. It is asked for them only if a match refers to them. That `output` is null is noticed only if a whole frame is
+    /// decoded at once. Otherwise there may be output with nowhere to go.
     ///
     /// Throws on a match which refers so far back that the C might find other bytes there than were output, on a block that
     /// outputs more than it may, if the C might then overwrite what it is yet to read, and on a corrupted block whose error
@@ -2126,17 +2080,15 @@ module ZstandardDecoder =
     let run
         (dictionary : int64 -> int -> ImmutableArray<byte>)
         (input : ZstandardInput)
-        (isNull : bool)
-        (availableOut : uint64)
+        (output : ZstandardOutput)
         (state : ZstandardDecoderState)
         : ZstandardOutcome
         =
-        ZstandardRun(state, dictionary, input, isNull, availableOut).Run ()
+        ZstandardRun(state, dictionary, input, output.IsNull, output.Size).Run ()
 
     /// `ZSTD_decompress_usingDDict`, of whole frames one after another, which may each refer to `dictionary`, instead of
-    /// to any that the decoder refers to: their output, what went wrong after it if anything did, and the decoder
-    /// afterwards. `content` answers some of the bytes of `dictionary`: how many, from which. `isNull` says that the output
-    /// has no address.
+    /// to any that the decoder refers to: what they come to, and the decoder afterwards. `content` answers some of the bytes of
+    /// `dictionary`: how many, from which.
     ///
     /// Throws if the decoder is within a frame, on a block that outputs more than it may, if the C might then overwrite
     /// what it is yet to read, and on a corrupted block whose error depends on where in memory dictionaries are.
@@ -2144,52 +2096,46 @@ module ZstandardDecoder =
         (dictionary : ZstandardDictionary option)
         (content : int64 -> int -> ImmutableArray<byte>)
         (input : ZstandardInput)
-        (isNull : bool)
-        (availableOut : uint64)
+        (output : ZstandardOutput)
         (state : ZstandardDecoderState)
-        : ImmutableArray<byte> * ZstandardError option * ZstandardDecoderState
+        : ZstandardDecompressed * ZstandardDecoderState
         =
         if isWithinFrame state then
             failwith
                 "ZstandardDecoder: refusing to decode whole frames with a decoder that is within another, whose state Zstandard would write over."
 
-        let output, error, history =
-            ZstandardOneShot.run dictionary content state.History input 0L input.Size isNull availableOut
+        let written, error, history =
+            ZstandardOneShot.run dictionary content state.History input 0L input.Size output.IsNull output.Size
 
-        output,
-        error,
+        {
+            Output = written
+            Error = error
+        },
         { state with
             History = history
         }
 
-    /// `ZSTD_decompress`, of whole frames one after another: their output, and what went wrong after it if anything
-    /// did. `isNull` says that the output has no address.
+    /// `ZSTD_decompress`, of whole frames one after another.
     ///
     /// Throws on a block that outputs more than it may, if the C might then overwrite what it is yet to read.
-    let decompress
-        (input : ZstandardInput)
-        (isNull : bool)
-        (availableOut : uint64)
-        : ImmutableArray<byte> * ZstandardError option
-        =
+    let decompress (input : ZstandardInput) (output : ZstandardOutput) : ZstandardDecompressed =
         let noContent (_ : int64) (_ : int) : ImmutableArray<byte> =
             failwith "BUG: Zstandard frames without a dictionary referred to one"
 
-        let output, error, _ = decompressWith None noContent input isNull availableOut start
+        decompressWith None noContent input output start |> fst
 
-        output, error
-
-    /// `ZSTD_decompressBound`: the most that whole frames could output, or `ZSTD_CONTENTSIZE_ERROR` if they are not
-    /// whole frames.
-    let bound (input : ZstandardInput) : uint64 =
-        let rec go (taken : uint64) (total : uint64) : uint64 =
+    /// `ZSTD_decompressBound`: the most that whole frames could output, modulo 2^64, or `None` if they are not whole
+    /// frames.
+    let bound (input : ZstandardInput) : uint64 option =
+        let rec go (taken : uint64) (total : uint64) : uint64 option =
             if taken = input.Size then
-                total
+                Some total
             else
 
             match ZstandardFrame.measure input (int64<uint64> taken) (input.Size - taken) with
-            | Ok (struct (_, bound)) when bound = ZstandardFrame.InvalidSize -> ZstandardFrame.InvalidSize
+            // A frame that says it outputs so much is taken to be corrupted.
+            | Ok (struct (_, bound)) when bound = ZstandardFrame.InvalidSize -> None
             | Ok (struct (size, bound)) -> go (taken + size) (total + bound)
-            | Error _ -> ZstandardFrame.InvalidSize
+            | Error _ -> None
 
         go 0UL 0UL

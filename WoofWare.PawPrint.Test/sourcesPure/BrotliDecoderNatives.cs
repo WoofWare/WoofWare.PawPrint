@@ -147,6 +147,46 @@ public static unsafe class Program
         return 0;
     }
 
+    // Room for output, but no output, once a call has decoded all of the stream or all but its last byte, and has output all it
+    // can or three bytes. From then on every call is an error, and moves nothing. The decoder has finished if it had read the
+    // whole stream, though it may still have had output to give.
+    private static int BadArguments(bool isWhole, int room)
+    {
+        byte* output = stackalloc byte[64];
+
+        fixed (byte* input = Compressed)
+        {
+            IntPtr state = Create(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            nuint availableIn = (nuint)(Compressed.Length - (isWhole ? 0 : 1));
+            nuint availableOut = (nuint)room;
+            nuint total = 0;
+            byte* nextIn = input;
+            byte* nextOut = output;
+            int first = Decompress(state, &availableIn, &nextIn, &availableOut, &nextOut, &total);
+            if (first != (!isWhole ? 2 : room == 3 ? 3 : 1)) return 1;
+            if ((IsFinished(state) != 0) != (first == 1)) return 2;
+
+            nuint before = total;
+            if (before != (nuint)(nextOut - output)) return 3;
+
+            byte* nowhere = null;
+            availableOut = 5;
+            total = 12345;
+            if (Decompress(state, &availableIn, &nextIn, &availableOut, &nowhere, &total) != 0) return 4;
+            if (availableOut != 5 || total != before) return 5;
+            if ((IsFinished(state) != 0) != isWhole) return 6;
+
+            total = 12345;
+            byte* sofar = nextOut;
+            if (Decompress(state, &availableIn, &nextIn, &availableOut, &nextOut, &total) != 0) return 7;
+            if (nextOut != sofar || availableOut != 5 || total != before) return 8;
+            if ((IsFinished(state) != 0) != isWhole) return 9;
+            Destroy(state);
+        }
+
+        return 0;
+    }
+
     private static int Whole()
     {
         byte* output = stackalloc byte[64];
@@ -195,6 +235,12 @@ public static unsafe class Program
 
         int errors = Errors();
         if (errors != 0) return 100 + errors;
+
+        for (int i = 0; i < 4; i++)
+        {
+            int bad = BadArguments(i % 2 == 0, i < 2 ? 3 : 64);
+            if (bad != 0) return 150 + 10 * i + bad;
+        }
 
         int whole = Whole();
         if (whole != 0) return 120 + whole;

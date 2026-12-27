@@ -5,7 +5,7 @@ open System.Collections.Immutable
 
 /// The tables of RFC 7932, as arithmetic where they are regular.
 [<RequireQualifiedAccess>]
-module BrotliTables =
+module internal BrotliTables =
     /// The base and extra bits of successive codes, each beginning where the last ends.
     let private ranges (first : int) (extraBits : int list) : ImmutableArray<struct (int * int)> =
         let _, codes =
@@ -15,7 +15,7 @@ module BrotliTables =
         ImmutableArray.CreateRange (List.rev codes)
 
     /// Section 6: block lengths.
-    let internal blockLengths : ImmutableArray<struct (int * int)> =
+    let blockLengths : ImmutableArray<struct (int * int)> =
         ranges
             1
             [
@@ -27,7 +27,7 @@ module BrotliTables =
             ]
 
     /// Section 5: insert lengths.
-    let internal insertLengths : ImmutableArray<struct (int * int)> =
+    let insertLengths : ImmutableArray<struct (int * int)> =
         ranges
             0
             [
@@ -36,7 +36,7 @@ module BrotliTables =
             ]
 
     /// Section 5: copy lengths.
-    let internal copyLengths : ImmutableArray<struct (int * int)> =
+    let copyLengths : ImmutableArray<struct (int * int)> =
         ranges
             2
             [
@@ -46,7 +46,7 @@ module BrotliTables =
 
     /// Section 5: the first insert length code and copy length code of each 64 command symbols. The first two groups
     /// also say that the distance is the last one again.
-    let internal commandGroups : ImmutableArray<struct (int * int)> =
+    let commandGroups : ImmutableArray<struct (int * int)> =
         ImmutableArray.CreateRange
             [
                 struct (0, 0)
@@ -108,7 +108,7 @@ module BrotliTables =
         else 7
 
     /// Section 7.1: the context of a literal after `last` and, before that, `secondLast`.
-    let internal literalContext (mode : int) (last : byte) (secondLast : byte) : int =
+    let literalContext (mode : int) (last : byte) (secondLast : byte) : int =
         match mode with
         | 0 -> int<byte> last &&& 0x3F
         | 1 -> int<byte> last >>> 2
@@ -116,7 +116,7 @@ module BrotliTables =
         | _ -> (signedMagnitude last <<< 3) ||| signedMagnitude secondLast
 
     /// Section 3.5: the order in which the lengths of the code length code are given.
-    let internal codeLengthOrder : ImmutableArray<int> =
+    let codeLengthOrder : ImmutableArray<int> =
         ImmutableArray.CreateRange
             [
                 1
@@ -141,7 +141,7 @@ module BrotliTables =
 
     /// Section 3.5: the fixed code of those lengths, by the next four bits: the length, and how many of the bits
     /// give it.
-    let internal codeLengthLengths : ImmutableArray<struct (int * int)> =
+    let codeLengthLengths : ImmutableArray<struct (int * int)> =
         [
             for last in [ struct (1, 4) ; struct (5, 4) ] do
                 for third in [ struct (2, 3) ; last ] do

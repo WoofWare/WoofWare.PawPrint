@@ -4,7 +4,7 @@ open System.Collections.Immutable
 
 /// Adler-32, the checksum of the zlib format (RFC 1950 section 8.2).
 [<RequireQualifiedAccess>]
-module Adler32 =
+module internal Adler32 =
     /// The largest prime below 65536.
     let private modulus : uint32 = 65521u
 
