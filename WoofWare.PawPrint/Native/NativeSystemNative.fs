@@ -11999,6 +11999,269 @@ module NativeSystemNative =
             settleKevent outcome system
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, SocketEvent*, int*), which may return an enum over int"
 
+    let private select (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_Select(int* readFds, int readFdsCount, int* writeFds,
+        // int writeFdsCount, int* errorFds, int errorFdsCount, int32_t microseconds,
+        // int maxFd, int* triggered)` (pal_networking.c), which on Linux answers
+        // ENOTSUP and does nothing else. On Darwin:
+        //
+        //     ... an fd_set for each list, NULL for one with a count of 0
+        //     *triggered = select(maxFd + 1, readSetPtr, writeSetPtr, errorSetPtr, microseconds < 0 ? NULL : &timeout);
+        //     if (*triggered < 0) return ConvertErrorPlatformToPal(errno);
+        //     for each entry of each list: *(readFds + i) = __DARWIN_FD_ISSET(*(readFds + i), readSetPtr);
+        //
+        // with no retry on EINTR. CoreLib's `Socket.Select` calls it on macOS, and
+        // polls instead on Linux.
+        | [ ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _ ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            let operation = "SystemNative_Select"
+
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
+                state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+            | SimulatedUnixFlavour.Linux -> complete (UnixErrorPal.toPal UnixError.ENOTSUP) state
+            | SimulatedUnixFlavour.Darwin ->
+
+            let int32Argument (index : int) : int =
+                NativeCall.int32Argument operation instruction.Arguments.[index]
+
+            let maxFd = int32Argument 7
+
+            // `maxFd + 1` would overflow.
+            if maxFd = Int32.MaxValue then
+                complete (UnixErrorPal.toPal UnixError.EINVAL) state
+            else
+
+            let microseconds = int32Argument 6
+
+            // Each list's storage, which the C looks at only for a list with entries,
+            // and its count.
+            let lists : (string * ManagedPointerSource option * int) list =
+                [ "readFds", 0 ; "writeFds", 2 ; "errorFds", 4 ]
+                |> List.map (fun (name, index) ->
+                    let count = int32Argument (index + 1)
+
+                    let storage =
+                        if count <= 0 then
+                            None
+                        else
+                            bufferPointerArgument operation name instruction.Arguments.[index]
+                            |> requireUnscreenedStorage operation name
+                            |> Some
+
+                    name, storage, count
+                )
+
+            let int32Bytes (value : int) : ImmutableArray<byte> =
+                let bytes = Array.zeroCreate<byte> 4
+                BinaryPrimitives.WriteInt32LittleEndian (Span<byte> bytes, value)
+                ImmutableArray.CreateRange bytes
+
+            let storeTriggered (value : int) (state : IlMachineState) : IlMachineState =
+                writeBytesThrough
+                    ctx
+                    operation
+                    (bufferPointerArgument operation "triggered" instruction.Arguments.[8]
+                     |> requireUnscreenedStorage operation "triggered")
+                    (int32Bytes value)
+                    state
+
+            // The descriptor in entry `index` of a list as it stands: the C reads each
+            // once to build the set, and again to look its bit up afterwards.
+            let descriptorAt
+                (name : string)
+                (storage : ManagedPointerSource)
+                (index : int)
+                (state : IlMachineState)
+                : int
+                =
+                let bytes =
+                    readBytesThrough ctx operation (bufferFieldAt ctx operation storage (4 * index) state) 4 state
+
+                let fd = BinaryPrimitives.ReadInt32LittleEndian (bytes.AsSpan ())
+
+                if fd < 0 || fd > maxFd then
+                    failwith
+                        $"%s{operation}: %s{name}[%d{index}] is %d{fd}, which is not between 0 and maxFd, %d{maxFd}. The C sets or reads a bit of its fd_set for it, which can lie outside the set. CoreLib passes the highest descriptor it was given, so this is a hand-rolled P/Invoke."
+
+                fd
+
+            let failed (error : UnixError) (state : IlMachineState) : NativeHandlerResult =
+                state |> storeTriggered -1 |> complete (UnixErrorPal.toPal error)
+
+            let reported (count : int) (sets : SelectSets) (state : IlMachineState) : NativeHandlerResult =
+                let answered = [ sets.ReadSet ; sets.WriteSet ; sets.ErrorSet ]
+
+                (storeTriggered count state, List.zip lists answered)
+                ||> List.fold (fun state ((name, storage, listed), set) ->
+                    match storage with
+                    | None -> state
+                    | Some storage ->
+
+                    (state, List.init listed id)
+                    ||> List.fold (fun state index ->
+                        let fd = descriptorAt name storage index state
+
+                        // The macro's value is the bit where it lies in its word, not 1.
+                        let isSet = fd / 8 < set.Length && (set.[fd / 8] >>> (fd % 8)) &&& 1uy = 1uy
+
+                        writeBytesThrough
+                            ctx
+                            operation
+                            (bufferFieldAt ctx operation storage (4 * index) state)
+                            (int32Bytes (if isSet then 1 <<< (fd % 32) else 0))
+                            state
+                    )
+                )
+                |> complete UnixErrorPal.palSuccess
+
+            let withLocals (locals : NativeLocals option) (state : IlMachineState) : IlMachineState =
+                IlMachineState.mapFrame
+                    ctx.Thread
+                    state.ThreadState.[ctx.Thread].ActiveMethodState
+                    (MethodState.withNativeLocals locals)
+                    state
+
+            let caller = state.Kernel.Caller ctx.Thread
+
+            let kernelCall (call : unit -> 'a) : 'a =
+                try
+                    call ()
+                with :? UnmodelledException as e ->
+                    KernelRefusal.failAdvising
+                        operation
+                        "CoreLib's Socket.Select reaches this with the sockets it was given; one that is a Unix-domain socket is refused."
+                        e
+
+            let makeCall () : SelectOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress> =
+                let pointer (_, _, count) : UserBuffer<KernelAddress> =
+                    if count = 0 then
+                        UserBuffer.Unmapped 0UL
+                    else
+                        UserBuffer.Mapped KernelAddress.ByValue
+
+                let timeout =
+                    if microseconds < 0 then
+                        TimevalArgument.Null
+                    else
+                        TimevalArgument.Readable (int64 (microseconds / 1_000_000), microseconds % 1_000_000)
+
+                // The shim's own sets, on its stack or its heap. It reads every list to fill
+                // them before the call, so a list it could not read is refused whatever
+                // the call would answer.
+                let listed =
+                    lists
+                    |> List.map (fun (name, storage, count) ->
+                        match storage with
+                        | None -> name, [], count
+                        | Some storage ->
+                            name, List.init count (fun index -> descriptorAt name storage index state), count
+                    )
+
+                let setOf (bytes : int) (_, descriptors, count) : ImmutableArray<byte> =
+                    if count = 0 then
+                        ImmutableArray.Empty
+                    else
+
+                    let set = Array.zeroCreate<byte> bytes
+
+                    for fd in descriptors do
+                        set.[fd / 8] <- set.[fd / 8] ||| (1uy <<< (fd % 8))
+
+                    ImmutableArray.CreateRange set
+
+                match listed with
+                | [ read ; write ; error ] ->
+                    match
+                        UnixSelect.select
+                            caller
+                            (maxFd + 1)
+                            (pointer read)
+                            (pointer write)
+                            (pointer error)
+                            timeout
+                            state.Kernel.System
+                    with
+                    | CallProgress.Answered answered -> answered
+                    | CallProgress.NeedsCopyIn paused ->
+                        let bytes = PausedSelect.setBytes paused
+
+                        UnixSelect.selectWithSets
+                            {
+                                ReadSet = setOf bytes read
+                                WriteSet = setOf bytes write
+                                ErrorSet = setOf bytes error
+                            }
+                            paused
+                | _ -> failwith $"%s{operation}: the call has three lists (this is an interpreter bug)."
+
+            let settle
+                (outcome : SelectOutcome, system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+                : NativeHandlerResult
+                =
+                match outcome with
+                | SelectOutcome.Answered (SelectAnswer.Reported (count, sets)) ->
+                    withAnswered system state |> reported count sets
+                | SelectOutcome.Answered (SelectAnswer.Failed error) -> withErrno ctx error system state |> failed error
+                | SelectOutcome.WouldBlock _ ->
+                    // Park re-entrantly, as `SystemNative_Poll` does: a wake re-enters this
+                    // handler, which finishes the call from the task's park record.
+                    withAnswered system state
+                    |> Scheduler.parkInSyscall ctx.Thread
+                    |> NativeHandlerResult.blockedRetainingFrame
+                | SelectOutcome.Interrupted ->
+                    // Only the leader takes a signal (`SignalDispatch.poll`), so only the
+                    // leader returns to user mode, which ends the call.
+                    if ctx.Thread <> state.Kernel.Leader then
+                        failwith
+                            $"%s{operation}: a signal interrupted thread %O{ctx.Thread}'s select, but PawPrint returns only the leader %O{state.Kernel.Leader} to user mode. Nothing PawPrint answers directs a signal at any other thread (this is an interpreter bug)."
+
+                    withAnswered system state
+                    |> withLocals (Some NativeLocals.AwaitingReturnToUser)
+                    |> NativeHandlerResult.reenterRetainingFrame
+
+            match instruction.NativeLocals with
+            // The shim makes the call once, so the `EINTR` that a signal ends it with is
+            // the guest's to see.
+            | Some (NativeLocals.ReturnedToUser InterruptedCall.FailsWithEintr) ->
+                state
+                |> withLocals None
+                |> withErrnoOnly ctx UnixError.EINTR
+                |> failed UnixError.EINTR
+            | Some locals ->
+                failwith
+                    $"%s{operation}: thread %O{ctx.Thread}'s select frame keeps %A{locals}, and a select either has not returned to user mode since a signal interrupted it or failed with EINTR as it did (this is an interpreter bug)."
+            | None ->
+
+            match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
+            | Some (ParkedSyscall.Select _) ->
+                kernelCall (fun () -> UnixSelect.finishSelect caller state.Kernel.System)
+                |> settle
+            | Some other ->
+                failwith
+                    $"%s{operation}: thread %O{ctx.Thread} entered a select while its task is parked in %A{other}. A task blocks in one syscall at a time, so that call's completion failed to clear its record (this is an interpreter bug)."
+            | None -> kernelCall makeCall |> settle
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (int*, int, int*, int, int*, int, int, int, int*), which may return an enum over int"
+
     let private poll (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -13761,6 +14024,7 @@ module NativeSystemNative =
             tryChangeSocketEventRegistration
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_WaitForSocketEvents"), waitForSocketEvents
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Poll"), poll
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Select"), select
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_IsATty"), isATty
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Write"), write
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReadFromNonblocking"), readFromNonblocking
