@@ -91,6 +91,15 @@ public static unsafe class Program
         0xAD, 0, 0, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0x54, 1, 3, 0, 0, 0, 1,
     };
 
+    // Three blocks of 1 KiB, and then a match from 3,000 bytes back. The window is 1 KiB, and Zstandard's buffer has begun
+    // again at its start after the third block.
+    private static readonly byte[] TooFar =
+        { 0x28, 0xB5, 0x2F, 0xFD, 0, 0, 0x02, 0x20, 0, 0x05, 0x02, 0x20, 0, 0x05, 0x02, 0x20, 0, 0x05, 0x4D, 0, 0, 0x08, 0x01, 0x01, 0x54, 0x01, 0x0B, 0, 0xBB, 0x0B };
+
+    // A block of 100,000 literals and a match of 40,000 bytes, which is more than the 128 KiB that a block may output.
+    private static readonly byte[] TooLong =
+        { 0x28, 0xB5, 0x2F, 0xFD, 0, 0x38, 0x6D, 0, 0, 0x0D, 0x6A, 0x18, 0x07, 0x01, 0x54, 0x23, 0, 0x33, 0xA0, 0x86, 0x3D, 0x9C };
+
     public static int Main(string[] args)
     {
         IntPtr dctx = Create();
@@ -186,9 +195,15 @@ public static unsafe class Program
     // The answer depends on whether the two dictionaries end at the same address. They are alike in everything else.
     [<TestCase("byte* c = stackalloc byte[200]; IntPtr a = CreateDictionary(c, 50); IntPtr b = CreateDictionary(c + 100, 50); fixed (byte* bits = TooManyBits) { WholeUsing(dctx, room, 64, bits, 53, a); WholeUsing(dctx, room, 64, bits, 53, b); return (int)WholeUsing(dctx, room, 32, bits, 53, a); }",
                "refusing a corrupted block, which is the first compressed one since the decoder turned to a dictionary")>]
+    // What the match refers to may have been written over.
+    [<TestCase("fixed (byte* far = TooFar) { input.Start = far; input.Size = 30; output.Start = (byte*)NativeMemory.Alloc(4000); output.Size = 4000; return (int)Stream(dctx, &output, &input); }",
+               "ZSTD_decompressStream: refusing a match that refers 3000 bytes back, which is further than any encoder writes")>]
+    // The literals may have been, before they were read.
+    [<TestCase("fixed (byte* tooLong = TooLong) return (int)Whole((byte*)NativeMemory.Alloc(150000), 150000, tooLong, 22);",
+               "ZSTD_decompress: refusing a block that outputs 140000 bytes, where the frame allows no more than 131072")>]
     // It would write over what the decoder knows of the other frame.
     [<TestCase("input.Size = 10; Stream(dctx, &output, &input); return (int)WholeUsing(dctx, room, 64, frame, 20, IntPtr.Zero);",
-               "with a decoder that is within another")>]
+               "ZSTD_decompress_usingDDict: refusing whole frames with a decoder that is within another")>]
     // What is in Zstandard's own state is not modelled.
     [<TestCase("return ((byte*)dctx)[0];", "of size 0")>]
     [<TestCase("return (int)Reset(IntPtr.Zero, 1);", "which is not a decoder")>]

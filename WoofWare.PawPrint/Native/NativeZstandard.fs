@@ -49,6 +49,12 @@ module NativeZstandard =
         else
             ZstandardOutput.Room size
 
+    /// What a call came to, unless that cannot be decided, which stops the run.
+    let private orRefuse (operation : string) (result : Result<'a, ZstandardUndecidable>) : 'a =
+        match result with
+        | Ok outcome -> outcome
+        | Error undecidable -> failwith $"%s{operation}: refusing %s{ZstandardUndecidable.describe undecidable}"
+
     /// What Zstandard answers of whole frames.
     let private sizeOf (decompressed : ZstandardDecompressed) : uint64 =
         match decompressed.Error with
@@ -684,6 +690,7 @@ module NativeZstandard =
 
             let outcome =
                 ZstandardDecoder.run dictionary given (outputOf target room) context.Decoder
+                |> orRefuse operation
 
             let cells =
                 [
@@ -753,7 +760,8 @@ module NativeZstandard =
             let given, asked =
                 NativeCompression.inputFrom ctx operation "the input" (lazy input) size state
 
-            let decompressed = ZstandardDecoder.decompress given (outputOf output room)
+            let decompressed =
+                ZstandardDecoder.decompress given (outputOf output room) |> orRefuse operation
 
             state
             |> writeOutput ctx operation (input, asked.Value) None (output, room) [] decompressed.Output
@@ -803,6 +811,7 @@ module NativeZstandard =
                     given
                     (outputOf output room)
                     context.Decoder
+                |> orRefuse operation
 
             state
             |> writeOutput
