@@ -283,6 +283,7 @@ type private BrotliMode =
 type BrotliDecoderState =
     private
         {
+            Version : BrotliVersion
             Mode : BrotliMode
             Failed : bool
             /// Bits consumed from the input and not yet used, the first in the lowest place.
@@ -1429,8 +1430,11 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
 
     /// There are more of what `element` names than their only block holds.
     let outlastsBlock (element : BrotliElement) (switching : BlockSwitching) : CommandMove =
-        BrotliUndecidable.OutlastsOnlyBlock (element, switching.FirstLength)
-        |> CommandMove.Undecidable
+        match state.Version with
+        // Others may answer with an error, as 1.2.1 does (*measured*).
+        | BrotliVersion.Brotli_1_1_0 ->
+            BrotliUndecidable.OutlastsOnlyBlock (element, switching.FirstLength)
+            |> CommandMove.Undecidable
 
     // The most frequent loop, so it keeps what changes in locals.
     let literals (codes : MetablockCodes) (registers : CommandRegisters) : CommandMove =
@@ -1746,6 +1750,7 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
             Output = slice state.Sent sent
             State =
                 {
+                    Version = state.Version
                     Mode = mode
                     Failed = (result = BrotliResult.Error)
                     Hold = bits.Hold
@@ -1770,13 +1775,17 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
         }
         |> Ok
 
-/// Brotli 1.1.0's decoder: which input it consumes, which output it writes and what it answers are Brotli's for every
-/// division of the stream into calls.
+/// Brotli's decoder, as a `BrotliVersion` behaves: which input it consumes, which output it writes and what it answers are
+/// that library's for every division of the stream into calls.
 [<RequireQualifiedAccess>]
 module BrotliDecoder =
     /// `BrotliDecoderCreateInstance`.
-    let start : BrotliDecoderState =
+    let start (version : BrotliVersion) : BrotliDecoderState =
+        match version with
+        | BrotliVersion.Brotli_1_1_0 ->
+
         {
+            Version = version
             Mode = BrotliMode.StreamHeader
             Failed = false
             Hold = 0UL

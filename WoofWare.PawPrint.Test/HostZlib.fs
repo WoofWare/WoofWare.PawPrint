@@ -94,6 +94,9 @@ module internal HostZlib =
                     |> Marshal.GetDelegateForFunctionPointer<DeflateWhole>
             }
 
+    /// What both frameworks have.
+    let version : ZlibVersion = ZlibVersion.ZlibNg_2_2_5
+
     /// The window of `1 <<< exponent` bytes.
     let window (exponent : int) : WindowBits =
         WindowBits.tryCreate exponent |> Option.get

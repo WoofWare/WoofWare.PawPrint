@@ -151,6 +151,7 @@ type private DeflateMethod =
 type DeflateParameters =
     private
         {
+            Version : ZlibVersion
             Format : DeflateFormat
             Level : int
             Method : DeflateMethod
@@ -167,7 +168,11 @@ type DeflateParameters =
 [<RequireQualifiedAccess>]
 module DeflateParameters =
     /// If several things are wrong with `settings`, the error is the first of them in the order of `DeflateSettingsError`.
-    let create (settings : DeflateSettings) : Result<DeflateParameters, DeflateSettingsError> =
+    let create (version : ZlibVersion) (settings : DeflateSettings) : Result<DeflateParameters, DeflateSettingsError> =
+        // What each level does is the library's own choice.
+        match version with
+        | ZlibVersion.ZlibNg_2_2_5 ->
+
         let level = settings.Level
 
         if level < 0 || level > 9 then
@@ -203,6 +208,7 @@ module DeflateParameters =
         let withMethod (method : DeflateMethod) : Result<DeflateParameters, DeflateSettingsError> =
             Ok
                 {
+                    Version = version
                     Format = settings.Format
                     Level = level
                     Method = method
@@ -1370,8 +1376,8 @@ type private DeflateRun (state : DeflateState, input : ByteSource, availableOut 
             Output = output.ToImmutableArray ()
         }
 
-/// zlib's compressor, as zlib-ng 2.2.5 behaves on a 64-bit little-endian machine: which input it consumes, which output it
-/// writes and what it answers are zlib-ng's for every division of the stream into calls.
+/// zlib's compressor, as a `ZlibVersion` behaves on a 64-bit little-endian machine: which input it consumes, which output it
+/// writes and what it answers are that library's for every division of the stream into calls.
 [<RequireQualifiedAccess>]
 module Deflate =
     /// `deflateInit2`.
@@ -1415,9 +1421,12 @@ module Deflate =
     let reset (state : DeflateState) : DeflateState =
         { start state.Build state.Parameters with
             Window = state.Window
-            // zlib-ng 2.2.5 clears its note of an unfinished block only in `deflateInit2` (*read*). So at level 1 a stream
-            // made after one that was left in the middle of a block goes on with that block, and lacks its header.
-            OpenBlock = state.OpenBlock
+            OpenBlock =
+                match state.Parameters.Version with
+                // It clears its note of an unfinished block only in `deflateInit2` (*read*). So at level 1 a stream made after
+                // one that was left in the middle of a block goes on with that block, and lacks its header. Later versions
+                // clear it here too (zlib-ng/zlib-ng#2530).
+                | ZlibVersion.ZlibNg_2_2_5 -> state.OpenBlock
         }
 
     /// Whether part of the stream has been made and not all of it, which `deflateEnd` answers with `Z_DATA_ERROR`.

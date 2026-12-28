@@ -69,7 +69,7 @@ module TestZLibArguments =
 
         match
             ZLibArguments.deflateSettings level method windowBits memLevel strategy
-            |> Option.map DeflateParameters.create
+            |> Option.map (DeflateParameters.create HostZlib.version)
         with
         | Some (Error DeflateSettingsError.LevelNotImplemented) -> None
         | None
@@ -271,7 +271,7 @@ module TestZLibArguments =
                 stream.NextIn <- input.AddrOfPinnedObject ()
                 stream.AvailIn <- uint32<int> data.Length
                 stream.NextOut <- output.AddrOfPinnedObject ()
-                let mutable state = Inflate.start format
+                let mutable state = Inflate.start HostZlib.version format
                 let answers = ResizeArray<int * int * string option> ()
 
                 for room in [ distance ; 50000 ] do

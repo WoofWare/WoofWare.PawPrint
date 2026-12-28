@@ -248,7 +248,10 @@ module ZstandardDictionary =
 
     /// `ZSTD_createDDict_byReference`: a dictionary, which is only content unless it begins as those with tables do. None
     /// if it has tables and they are corrupted.
-    let read (dictionary : ByteSource) : ZstandardDictionary option =
+    let read (version : ZstandardVersion) (dictionary : ByteSource) : ZstandardDictionary option =
+        match version with
+        | ZstandardVersion.Zstandard_1_5_7 ->
+
         let hasTables =
             dictionary.Length >= uint64<int> HeaderSize
             && BinaryPrimitives.ReadUInt32LittleEndian ((dictionary.Read 0L 4).AsSpan ()) = Magic

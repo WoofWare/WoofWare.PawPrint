@@ -67,7 +67,7 @@ module TestDeflate =
         | DeflateFlush.Block -> 5
 
     let private parameters (settings : DeflateSettings) : DeflateParameters =
-        match DeflateParameters.create settings with
+        match DeflateParameters.create HostZlib.version settings with
         | Ok parameters -> parameters
         | Error error -> failwith $"expected %A{settings} to be valid, got %O{error}"
 
@@ -903,7 +903,7 @@ module TestDeflate =
 
                             HostZlib.deflateEnd &stream |> ignore<int>
 
-                            match DeflateParameters.create settings with
+                            match DeflateParameters.create HostZlib.version settings with
                             | Ok _
                             | Error DeflateSettingsError.LevelNotImplemented -> code |> shouldEqual 0
                             | Error _ -> code |> shouldEqual -2
@@ -911,7 +911,7 @@ module TestDeflate =
     [<Test>]
     let ``an error says what is wrong with the settings`` () : unit =
         let refusal (settings : DeflateSettings) : DeflateSettingsError option =
-            match DeflateParameters.create settings with
+            match DeflateParameters.create HostZlib.version settings with
             | Ok _ -> None
             | Error error -> Some error
 

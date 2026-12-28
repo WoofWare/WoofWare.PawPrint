@@ -71,6 +71,7 @@ module TestByteSource =
         let parameters =
             match
                 DeflateParameters.create
+                    HostZlib.version
                     {
                         Format = DeflateFormat.Raw
                         Level = 0
@@ -88,7 +89,7 @@ module TestByteSource =
                 .Consumed
 
         let inflate (length : uint64) : int64 =
-            (Inflate.start (InflateFormat.Raw WindowBits.largest)
+            (Inflate.start HostZlib.version (InflateFormat.Raw WindowBits.largest)
              |> Inflate.run false (ofLength length) 10u)
                 .Consumed
 

@@ -30,13 +30,17 @@ module NativeCompression =
     [<Literal>]
     let private Library = "libSystem.IO.Compression.Native"
 
-    /// Stops a call that .NET 10's library does not export.
-    let internal requireNet11Export (ctx : NativeCallContext) (operation : string) : unit =
-        match EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib with
-        | EmulatedRuntime.Net11 -> ()
-        | EmulatedRuntime.Net10 ->
-            failwith
-                $"%s{operation}: .NET 10's %s{Library} exports no such function, so a real process's P/Invoke of it throws EntryPointNotFoundException; PawPrint does not raise that"
+    /// Stops a call of `operation`, which .NET 10's library does not export.
+    let internal refuseMissingExport (operation : string) : 'a =
+        failwith
+            $"%s{operation}: .NET 10's %s{Library} exports no such function, so a real process's P/Invoke of it throws EntryPointNotFoundException; PawPrint does not raise that"
+
+    let private zlibVersion (ctx : NativeCallContext) : ZlibVersion =
+        EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib |> CompressionVersions.zlib
+
+    let private brotliVersion (ctx : NativeCallContext) : BrotliVersion =
+        EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
+        |> CompressionVersions.brotli
 
     let private crc32 (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -353,7 +357,7 @@ module NativeCompression =
 
             let zlibStream, code =
                 match ZLibArguments.inflateFormat windowBits with
-                | Some format -> ZLibStream.Inflating (Inflate.start format), 0
+                | Some format -> ZLibStream.Inflating (Inflate.start (zlibVersion ctx) format), 0
                 | None -> ZLibStream.Uninitialised, StreamErrorCode
 
             state
@@ -386,7 +390,10 @@ module NativeCompression =
             | (block, ZLibStream.Inflating _), Some format ->
                 state
                 |> withRegistry (
-                    ZLibStreamRegistry.set block (ZLibStream.Inflating (Inflate.start format)) state.ZLibStreams
+                    ZLibStreamRegistry.set
+                        block
+                        (ZLibStream.Inflating (Inflate.start (zlibVersion ctx) format))
+                        state.ZLibStreams
                 )
                 |> storeOutcome ctx stream None []
                 |> answer 0 ctx
@@ -654,7 +661,7 @@ module NativeCompression =
 
             let parameters =
                 ZLibArguments.deflateSettings level (argument 2) (argument 3) (argument 4) strategy
-                |> Option.map DeflateParameters.create
+                |> Option.map (DeflateParameters.create (zlibVersion ctx))
 
             let zlibStream, code =
                 match parameters with
@@ -702,7 +709,11 @@ module NativeCompression =
         | [ ConcretePointer declared ],
           MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "CompressionNative_DeflateReset"
-            requireNet11Export ctx operation
+
+            match EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib with
+            | EmulatedRuntime.Net10 -> refuseMissingExport operation
+            | EmulatedRuntime.Net11 ->
+
             let stream, state = streamArgument ctx operation declared instruction.Arguments.[0]
 
             match streamOf ctx stream state with
@@ -950,7 +961,7 @@ module NativeCompression =
                         state.BrotliDecoders.SetItem (
                             blockOf operation pointer,
                             {
-                                Decoder = BrotliDecoder.start
+                                Decoder = BrotliDecoder.start (brotliVersion ctx)
                                 HadBadArguments = false
                             }
                         )
@@ -1220,7 +1231,7 @@ module NativeCompression =
                         room
                         // The size has been read, and is not stored until Brotli has done with the rest.
                         []
-                        BrotliDecoder.start
+                        (BrotliDecoder.start (brotliVersion ctx))
                         state
 
                 outcome.Result, outcome.Output.Length, state

@@ -253,8 +253,8 @@ type private InflateRun (state : InflateState, input : ByteSource, availableOut 
 
         go 1 0 0 0
 
-/// zlib's decompressor, as zlib-ng 2.2.5 behaves: which input it consumes, which output it writes and what it answers
-/// are zlib-ng's for every division of the stream into calls.
+/// zlib's decompressor, as a `ZlibVersion` behaves: which input it consumes, which output it writes and what it answers
+/// are that library's for every division of the stream into calls.
 [<RequireQualifiedAccess>]
 module Inflate =
     /// RFC 1951 section 3.2.6. Symbols 286 and 287, and distances 30 and 31, have codes that no valid stream uses.
@@ -289,7 +289,10 @@ module Inflate =
     let private Deflated = 8u
 
     /// `inflateInit2`, and equally `inflateReset2`, which keeps nothing of the stream it is given.
-    let start (format : InflateFormat) : InflateState =
+    let start (version : ZlibVersion) (format : InflateFormat) : InflateState =
+        match version with
+        | ZlibVersion.ZlibNg_2_2_5 ->
+
         {
             Format = format
             WindowBits =
