@@ -890,7 +890,10 @@ module NativeCompression =
             | Some room -> min availableOut (uint64<int64> room + 1UL)
             | None -> availableOut
 
-        let outcome = BrotliDecoder.run given outputLimit decoder
+        let outcome =
+            match BrotliDecoder.run given outputLimit decoder with
+            | Ok outcome -> outcome
+            | Error undecidable -> failwith $"%s{operation}: refusing %s{BrotliUndecidable.describe undecidable}"
 
         let ranges =
             [

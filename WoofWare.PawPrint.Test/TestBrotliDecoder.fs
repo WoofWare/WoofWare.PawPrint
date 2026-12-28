@@ -577,6 +577,10 @@ type private StreamWriter (random : Random) =
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestBrotliDecoder =
+    let private orFail (result : Result<BrotliOutcome, BrotliUndecidable>) : BrotliOutcome =
+        match result with
+        | Ok outcome -> outcome
+        | Error undecidable -> failwith (BrotliUndecidable.describe undecidable)
 
     /// What a guest can see of one call.
     type private Observed =
@@ -664,7 +668,7 @@ module TestBrotliDecoder =
                         let input =
                             ByteSource.ofImmutableArray (ImmutableArray.Create<byte> (data, offset, offered))
 
-                        let outcome = BrotliDecoder.run input (uint64<int> call.OfferedOut) state
+                        let outcome = BrotliDecoder.run input (uint64<int> call.OfferedOut) state |> orFail
 
                         state <- outcome.State
 
@@ -1179,20 +1183,75 @@ module TestBrotliDecoder =
         // All but the last byte of as many as one block holds, and then more.
         let offered = int64<int> header + 11L * (1L <<< 21) - 1L
 
-        let before = BrotliDecoder.run (from 0L offered) 100UL BrotliDecoder.start
+        let before = BrotliDecoder.run (from 0L offered) 100UL BrotliDecoder.start |> orFail
 
         before.Result |> shouldEqual BrotliResult.NeedsMoreInput
         before.Consumed |> shouldEqual offered
         BrotliDecoder.totalOut before.State |> shouldEqual 0L
 
-        let exc =
-            Assert.Throws<Exception> (fun () ->
-                BrotliDecoder.run (from offered 100L) 100UL before.State
-                |> ignore<BrotliOutcome>
-            )
+        let element =
+            if outlasted = "commands" then
+                BrotliElement.Command
+            else
+                BrotliElement.Distance
 
-        exc.Message
-        |> shouldContainText $"refusing a metablock of more than 16777216 %s{outlasted}"
+        let undecidable = BrotliUndecidable.OutlastsOnlyBlock (element, 16777216)
+
+        BrotliDecoder.run (from offered 100L) 100UL before.State
+        |> Result.map ignore<BrotliOutcome>
+        |> shouldEqual (Error undecidable)
+
+        BrotliUndecidable.describe undecidable
+        |> shouldContainText $"a metablock of more than 16777216 %s{outlasted}"
+
+    /// Two metablocks, the second of up to 16 MiB. Its first command has all but ten of the literals that one block can hold, and
+    /// its second has many more than the metablock may output. That is an error when the ring buffer is next full, which is before
+    /// the block's end unless `written` bytes came before.
+    let private manyLiterals (written : int) : byte[] =
+        let writer = StreamWriter (Random 0)
+        // A window of 16 bits.
+        writer.Bits 0 1
+
+        if written > 0 then
+            writer.Length false written
+            // Not compressed.
+            writer.Bits 1 1
+            writer.Align ()
+
+            for _ in 1..written do
+                writer.Bits 65 8
+
+        writer.Length true (1 <<< 24)
+        // One type of block for everything, no postfix bits, the first context mode, and one code in each context map.
+        writer.SmallNumber 0
+        writer.SmallNumber 0
+        writer.SmallNumber 0
+        writer.Bits 0 10
+        writer.PrefixCode 256 [ 65 ] |> ignore<Map<int, int * int>>
+        // 22,594 literals and more, for which there are 24 bits, and a copy of two bytes, from the last distance again.
+        writer.PrefixCode 704 [ 504 ] |> ignore<Map<int, int * int>>
+        writer.PrefixCode 64 [ 0 ] |> ignore<Map<int, int * int>>
+        writer.Bits ((1 <<< 24) - 10 - 22594) 24
+        writer.Bits 0 24
+        writer.ToArray ()
+
+    [<Test>]
+    let ``literals that outlast their only block are refused, unless the ring buffer is full first`` () : unit =
+        let run (written : int) : Result<BrotliResult, BrotliUndecidable> =
+            BrotliDecoder.run
+                (ByteSource.ofImmutableArray (ImmutableArray.CreateRange (manyLiterals written)))
+                20000000UL
+                BrotliDecoder.start
+            |> Result.map _.Result
+
+        run 0 |> shouldEqual (Ok BrotliResult.Error)
+
+        run 20
+        |> shouldEqual (Error (BrotliUndecidable.OutlastsOnlyBlock (BrotliElement.Literal, 16777216)))
+
+        // `TestBrotliNativeRefusals` has a guest that decodes this.
+        Convert.ToHexString (manyLiterals 20)
+        |> shouldEqual "3001104141414141414141414141414141414141414141F9FFFF0F002228F00B80F6F41F000000"
 
     /// The library writes a whole word past the end of its ring buffer, and moves that part to the start once the
     /// output has gone.
@@ -1273,6 +1332,7 @@ module TestBrotliDecoder =
                         (ByteSource.ofImmutableArray (ImmutableArray.Create<byte> (stream, 0, offered)))
                         (uint64<int> room)
                         BrotliDecoder.start
+                    |> orFail
 
                 (resultNumber outcome.Result, unativeint<int64> (BrotliDecoder.totalOut outcome.State))
                 |> shouldEqual first

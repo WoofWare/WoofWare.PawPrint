@@ -15,6 +15,34 @@ type BrotliResult =
     /// There is output that there was no room for, and the decoder will not read on until it has gone.
     | NeedsMoreOutput
 
+/// What a metablock has blocks of, each with codes of its own.
+[<RequireQualifiedAccess>]
+type BrotliElement =
+    | Literal
+    | Command
+    | Distance
+
+/// Why it cannot be said what Brotli would do, though it would do something.
+[<RequireQualifiedAccess>]
+type BrotliUndecidable =
+    /// A metablock has only one type of block for some element, and more of them than one block can hold, which is `most`.
+    /// Brotli goes on to a next block that does not exist.
+    | OutlastsOnlyBlock of BrotliElement * most : int
+
+[<RequireQualifiedAccess>]
+module BrotliUndecidable =
+    /// What the call was asked to do, and why that cannot be decided, to follow words such as "cannot decode".
+    let describe (undecidable : BrotliUndecidable) : string =
+        match undecidable with
+        | BrotliUndecidable.OutlastsOnlyBlock (element, most) ->
+            let elements =
+                match element with
+                | BrotliElement.Literal -> "literals"
+                | BrotliElement.Command -> "commands"
+                | BrotliElement.Distance -> "distances"
+
+            $"a metablock of more than %d{most} %s{elements}, which has only one type of block for them, and that is as many as one block can hold. Brotli 1.1.0 tries to go on to a next block that does not exist. Depending on how much input it has left, it then asks for more input, loops for ever, or carries on as if the block had not ended."
+
 /// A complete prefix code, as RFC 7932 section 3 derives it from its code lengths.
 type private PrefixCode =
     {
@@ -235,6 +263,7 @@ type private CommandMove =
     | Stop of CommandRegisters * CommandStep * BrotliResult
     | MetablockDone
     | Invalid
+    | Undecidable of BrotliUndecidable
 
 [<RequireQualifiedAccess>]
 type private BrotliMode =
@@ -1266,16 +1295,13 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
             bits.Restore before
             None
 
-    /// The block after `block`, or `None` if the input ends first.
-    let nextBlock (what : string) (switching : BlockSwitching) (block : BlockPosition) : BlockPosition option =
-        match switching.Codes with
-        | None ->
-            // Only elements that output nothing can be so many, such as copies of dictionary words that a transform
-            // leaves empty.
-            failwith
-                $"BrotliDecoder: refusing a metablock of more than %d{switching.FirstLength} %s{what}, which has only one type of block for them, and that is as many as one block can hold. Brotli 1.1.0 tries to go on to a next block that does not exist. Depending on how much input it has left, it then asks for more input, loops for ever, or carries on as if the block had not ended."
-        | Some (typeCode, lengthCode) ->
-
+    /// The block after `block`, whose type and length `typeCode` and `lengthCode` give, or `None` if the input ends first.
+    let nextBlock
+        (types : int)
+        (typeCode : PrefixCode, lengthCode : PrefixCode)
+        (block : BlockPosition)
+        : BlockPosition option
+        =
         fun code ->
             match BrotliHeader.blockLength bits lengthCode BlockLengthStep.Symbol with
             | Reading.Invalid
@@ -1290,11 +1316,7 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
 
             Some
                 {
-                    Type =
-                        if next >= switching.Types then
-                            next - switching.Types
-                        else
-                            next
+                    Type = if next >= types then next - types else next
                     PreviousType = block.Type
                     Left = length
                 }
@@ -1405,16 +1427,28 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
         else
             CommandMove.Next (registers, next)
 
+    /// There are more of what `element` names than their only block holds.
+    let outlastsBlock (element : BrotliElement) (switching : BlockSwitching) : CommandMove =
+        BrotliUndecidable.OutlastsOnlyBlock (element, switching.FirstLength)
+        |> CommandMove.Undecidable
+
     // The most frequent loop, so it keeps what changes in locals.
     let literals (codes : MetablockCodes) (registers : CommandRegisters) : CommandMove =
         let mutable block = registers.Literals
         let mutable blockLeft = block.Left
         let mutable count = registers.Count
         let mutable outOfInput = false
+        // Whether there are more than the only block holds. The last command may ask for more than the metablock may output, which
+        // is noticed only once the ring buffer is full.
+        let mutable outlasted = false
 
-        while count > 0 && not outOfInput && not (ringIsFull ()) do
+        while count > 0 && not outOfInput && not outlasted && not (ringIsFull ()) do
             if blockLeft = 0 then
-                match nextBlock "literals" codes.LiteralBlocks block with
+                match codes.LiteralBlocks.Codes with
+                | None -> outlasted <- true
+                | Some blockCodes ->
+
+                match nextBlock codes.LiteralBlocks.Types blockCodes block with
                 | None -> outOfInput <- true
                 | Some next ->
                     block <- next
@@ -1441,7 +1475,9 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
                 Count = count
             }
 
-        if outOfInput then
+        if outlasted then
+            outlastsBlock BrotliElement.Literal codes.LiteralBlocks
+        elif outOfInput then
             CommandMove.Stop (registers, CommandStep.Literals, BrotliResult.NeedsMoreInput)
         elif ringIsFull () then
             CommandMove.Next (registers, CommandStep.WriteThenLiterals)
@@ -1489,6 +1525,21 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
             | Some value -> next value
             | None -> CommandMove.Stop (registers, step, BrotliResult.NeedsMoreInput)
 
+        /// Goes on to the next block of what `element` names, which `withBlock` puts in the registers.
+        let changeBlock
+            (element : BrotliElement)
+            (switching : BlockSwitching)
+            (block : BlockPosition)
+            (withBlock : BlockPosition -> CommandRegisters)
+            : CommandMove
+            =
+            match switching.Codes with
+            // Only commands that output nothing can be so many, such as copies of dictionary words that a transform leaves empty.
+            | None -> outlastsBlock element switching
+            | Some codes ->
+                nextBlock switching.Types codes block
+                |> orWait (fun block -> CommandMove.Next (withBlock block, step))
+
         /// Goes on to the step that `next` chooses once what was decoded has been written.
         let afterWrite (next : unit -> CommandMove) : CommandMove =
             match write false with
@@ -1497,15 +1548,15 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
 
         match step with
         | CommandStep.Command when registers.Commands.Left = 0 ->
-            nextBlock "commands" codes.CommandBlocks registers.Commands
-            |> orWait (fun block ->
-                CommandMove.Next (
+            changeBlock
+                BrotliElement.Command
+                codes.CommandBlocks
+                registers.Commands
+                (fun block ->
                     { registers with
                         Commands = block
-                    },
-                    step
+                    }
                 )
-            )
         | CommandStep.Command ->
             command codes registers
             |> orWait (fun registers ->
@@ -1527,15 +1578,15 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
                     Distance = recentDistances.[(recentIndex - 1) &&& 3]
                 }
         | CommandStep.Distance when registers.Distances.Left = 0 ->
-            nextBlock "distances" codes.DistanceBlocks registers.Distances
-            |> orWait (fun block ->
-                CommandMove.Next (
+            changeBlock
+                BrotliElement.Distance
+                codes.DistanceBlocks
+                registers.Distances
+                (fun block ->
                     { registers with
                         Distances = block
-                    },
-                    step
+                    }
                 )
-            )
         | CommandStep.Distance -> distance codes registers |> orWait beginCopy
         // The last byte may have filled a ring buffer that is smaller than the window, which stays full.
         | CommandStep.Copy when registers.Count = 0 -> unlessDone registers CommandStep.Command
@@ -1566,7 +1617,12 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
             )
 
     /// Reads and carries out commands until the metablock ends, the input ends, or there is no room for output.
-    let commands (codes : MetablockCodes) (registers : CommandRegisters) (step : CommandStep) : BrotliResult =
+    let commands
+        (codes : MetablockCodes)
+        (registers : CommandRegisters)
+        (step : CommandStep)
+        : Result<BrotliResult, BrotliUndecidable>
+        =
         let mutable registers = registers
         let mutable step = step
         let mutable answer = ValueNone
@@ -1578,11 +1634,12 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
                 step <- nextStep
             | CommandMove.Stop (registers, step, result) ->
                 mode <- BrotliMode.Commands (codes, registers, step)
-                answer <- ValueSome result
+                answer <- ValueSome (Ok result)
             | CommandMove.MetablockDone ->
                 mode <- BrotliMode.MetablockDone
-                answer <- ValueSome BrotliResult.Success
-            | CommandMove.Invalid -> answer <- ValueSome BrotliResult.Error
+                answer <- ValueSome (Ok BrotliResult.Success)
+            | CommandMove.Invalid -> answer <- ValueSome (Ok BrotliResult.Error)
+            | CommandMove.Undecidable undecidable -> answer <- ValueSome (Error undecidable)
 
         answer.Value
 
@@ -1601,21 +1658,21 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
             mode <- BrotliMode.Done
             BrotliResult.Success
 
-    let advance () : BrotliResult =
+    let advance () : Result<BrotliResult, BrotliUndecidable> =
         match mode with
-        | BrotliMode.StreamHeader -> streamHeader ()
-        | BrotliMode.MetablockHeader step -> metablockHeader step
-        | BrotliMode.Metadata -> metadata ()
-        | BrotliMode.Uncompressed -> uncompressed ()
+        | BrotliMode.StreamHeader -> streamHeader () |> Ok
+        | BrotliMode.MetablockHeader step -> metablockHeader step |> Ok
+        | BrotliMode.Metadata -> metadata () |> Ok
+        | BrotliMode.Uncompressed -> uncompressed () |> Ok
         | BrotliMode.WriteThenUncompressed ->
             match write false with
             | BrotliResult.Success ->
                 mode <- BrotliMode.Uncompressed
-                BrotliResult.Success
-            | result -> result
-        | BrotliMode.Codes (codes, step) -> readCodes codes step
+                Ok BrotliResult.Success
+            | result -> Ok result
+        | BrotliMode.Codes (codes, step) -> readCodes codes step |> Ok
         | BrotliMode.Commands (codes, registers, step) -> commands codes registers step
-        | BrotliMode.MetablockDone -> metablockDone ()
+        | BrotliMode.MetablockDone -> metablockDone () |> Ok
         | BrotliMode.Done -> failwith "BUG: the Brotli decoder went on after the end of the stream"
 
     /// What to do about what the last step came to: `Some` answer to the call, or `None` to take another step.
@@ -1643,10 +1700,10 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
             Some result
 
     /// The library's `BrotliDecoderDecompressStream`, after its checks of its arguments.
-    member _.Run () : BrotliOutcome =
+    member _.Run () : Result<BrotliOutcome, BrotliUndecidable> =
         let mutable answer =
             if bits.InTail then
-                settle BrotliResult.NeedsMoreInput
+                settle BrotliResult.NeedsMoreInput |> Option.map Ok
             else
                 None
 
@@ -1655,11 +1712,16 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
                 match mode with
                 | BrotliMode.Done ->
                     match (if ringSize = 0 then BrotliResult.Success else write true) with
-                    | BrotliResult.Success -> Some BrotliResult.Success
-                    | result -> settle result
-                | _ -> settle (advance ())
+                    | BrotliResult.Success -> Some (Ok BrotliResult.Success)
+                    | result -> settle result |> Option.map Ok
+                | _ ->
+                    match advance () with
+                    | Ok result -> settle result |> Option.map Ok
+                    | Error undecidable -> Some (Error undecidable)
 
-        let result = answer.Value
+        match answer.Value with
+        | Error undecidable -> Error undecidable
+        | Ok result ->
 
         if bits.InTail && bits.AtEnd then
             bits.LeaveTail ()
@@ -1706,6 +1768,7 @@ type private BrotliRun (state : BrotliDecoderState, input : ByteSource, availabl
                     RecentIndex = recentIndex
                 }
         }
+        |> Ok
 
 /// Brotli 1.1.0's decoder: which input it consumes, which output it writes and what it answers are Brotli's for every
 /// division of the stream into calls.
@@ -1753,10 +1816,12 @@ module BrotliDecoder =
 
     /// `BrotliDecoderDecompressStream`, offered `input` and room for `availableOut` bytes. `input` may be asked for a
     /// byte that is not then consumed, or for one twice.
-    ///
-    /// Raises for a metablock that has more commands or distances than one block can hold, but only one type of block for
-    /// them. What the library does with it depends on how the input is divided.
-    let run (input : ByteSource) (availableOut : uint64) (state : BrotliDecoderState) : BrotliOutcome =
+    let run
+        (input : ByteSource)
+        (availableOut : uint64)
+        (state : BrotliDecoderState)
+        : Result<BrotliOutcome, BrotliUndecidable>
+        =
         if state.Failed then
             {
                 State = state
@@ -1764,5 +1829,6 @@ module BrotliDecoder =
                 Consumed = 0L
                 Output = ImmutableArray.Empty
             }
+            |> Ok
         else
             BrotliRun(state, input, availableOut).Run ()

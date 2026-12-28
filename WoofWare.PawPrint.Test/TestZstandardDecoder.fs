@@ -614,13 +614,6 @@ module TestZstandardDecoder =
         | None -> uint64<int> decompressed.Output.Length
         | Some error -> HostZstd.errorResult error
 
-    /// Whether `f` refuses because of what Zstandard might have overwritten.
-    let private orRefusal (f : unit -> 'a) : 'a option =
-        try
-            Some (f ())
-        with Failure message when message.StartsWith ("ZstandardDecoder: refusing", StringComparison.Ordinal) ->
-            None
-
     /// Checks what `output`, that Zstandard wrote to, begins with.
     let private shouldBegin (output : byte[]) (expected : ImmutableArray<byte>) : unit =
         if not (expected.AsSpan().SequenceEqual (ReadOnlySpan<byte> (output, 0, expected.Length))) then
@@ -762,14 +755,13 @@ module TestZstandardDecoder =
                         |> uint64<unativeint>
 
                     let outcome =
-                        orRefusal (fun () ->
-                            ZstandardDecoder.decompressWith
-                                ours
-                                (contentOf content)
-                                (inputOf frames 0 frames.Length)
-                                (outputOf room)
-                                state
-                        )
+                        ZstandardDecoder.decompressWith
+                            ours
+                            (contentOf content)
+                            (inputOf frames 0 frames.Length)
+                            (outputOf room)
+                            state
+                        |> Result.toOption
 
                     match outcome with
                     | None -> true
@@ -821,13 +813,12 @@ module TestZstandardDecoder =
                         )
 
                 let outcome =
-                    orRefusal (fun () ->
-                        ZstandardDecoder.run
-                            (contentOf dictionary)
-                            (inputOf data offset offered)
-                            (outputOf call.OfferedOut)
-                            state
-                    )
+                    ZstandardDecoder.run
+                        (contentOf dictionary)
+                        (inputOf data offset offered)
+                        (outputOf call.OfferedOut)
+                        state
+                    |> Result.toOption
 
                 match outcome with
                 | None -> true
@@ -911,7 +902,8 @@ module TestZstandardDecoder =
                 let expected = HostZstd.decompress data output
 
                 let actual =
-                    orRefusal (fun () -> ZstandardDecoder.decompress (inputOf data 0 data.Length) (outputOf room))
+                    ZstandardDecoder.decompress (inputOf data 0 data.Length) (outputOf room)
+                    |> Result.toOption
 
                 match actual with
                 | None -> None
@@ -2860,7 +2852,7 @@ module TestZstandardDecoder =
                 ByteSource.empty
                 (ZstandardOutput.Room 0UL)
                 ZstandardDecoder.start
-            |> ignore<ZstandardDecompressed * ZstandardDecoderState>
+            |> ignore<Result<ZstandardDecompressed * ZstandardDecoderState, ZstandardUndecidable>>
 
         let content = Array.init 20 byte<int>
         let dictionary = ZstandardDictionary.read (inputOf content 0 20)
@@ -2871,3 +2863,69 @@ module TestZstandardDecoder =
         for dictionary, length in [ dictionary, 19 ; dictionary, 0 ; None, 20 ] do
             Assert.Throws<ArgumentException> (fun () -> decompress dictionary (inputOf content 0 length))
             |> ignore<ArgumentException>
+
+    let private hex (bytes : string) : ByteSource =
+        ByteSource.ofImmutableArray (ImmutableArray.CreateRange (Convert.FromHexString bytes))
+
+    [<Test>]
+    let ``what cannot be decided says why`` () : unit =
+        // Three blocks of 1 KiB, and then a match from 3,000 bytes back. The window is 1 KiB, and Zstandard's buffer has begun
+        // again at its start after the third block.
+        ZstandardDecoder.run
+            ByteSource.empty
+            (hex "28B52FFD00000220000502200005022000054D000008010154010B00BB0B")
+            (ZstandardOutput.Room 4000UL)
+            ZstandardDecoder.start
+        |> Result.map _.Answer
+        |> shouldEqual (Error (ZstandardUndecidable.MatchBeyondWindow 3000L))
+
+        // A block of 100,000 literals and a match of 40,000 bytes.
+        ZstandardDecoder.decompress (hex "28B52FFD00386D00000D6A18070154230033A0863D9C") (ZstandardOutput.Room 150000UL)
+        |> Result.map _.Error
+        |> shouldEqual (Error (ZstandardUndecidable.BlockTooLong (140000L, 131072)))
+
+        // A decoder that has read some of a frame, and nothing else.
+        let within =
+            ZstandardDecoder.run
+                ByteSource.empty
+                (hex "28B52FFD200B")
+                (ZstandardOutput.Room 100UL)
+                ZstandardDecoder.start
+            |> Result.map _.State
+
+        match within with
+        | Error undecidable -> failwith $"%O{undecidable}"
+        | Ok within ->
+
+        ZstandardDecoder.decompressWith None ByteSource.empty ByteSource.empty (ZstandardOutput.Room 0UL) within
+        |> Result.map ignore<ZstandardDecompressed * ZstandardDecoderState>
+        |> shouldEqual (Error ZstandardUndecidable.WithinFrame)
+
+        // Twenty zeros, and then a block of four sequences with more bits than they need, after each of two dictionaries that
+        // are alike in all but where they are. There is too little room for all of it the last time.
+        let content = Array.zeroCreate<byte> 50
+        let first = ZstandardDictionary.read (inputOf content 0 50)
+        let second = ZstandardDictionary.read (inputOf content 0 50)
+
+        let decode (dictionary : ZstandardDictionary option) (room : uint64) (state : ZstandardDecoderState) =
+            ZstandardDecoder.decompressWith
+                dictionary
+                (inputOf content 0 50)
+                (hex
+                    "28B52FFD0000A000000000000000000000000000000000000000000000AD0000600000000000000000000000000454010300000001")
+                (ZstandardOutput.Room room)
+                state
+
+        let after (result : Result<ZstandardDecompressed * ZstandardDecoderState, ZstandardUndecidable>) =
+            match result with
+            | Ok (_, state) -> state
+            | Error undecidable -> failwith $"%O{undecidable}"
+
+        ZstandardDecoder.start
+        |> decode first 64UL
+        |> after
+        |> decode second 64UL
+        |> after
+        |> decode first 32UL
+        |> Result.map ignore<ZstandardDecompressed * ZstandardDecoderState>
+        |> shouldEqual (Error (ZstandardUndecidable.ErrorAfterDictionary ZstandardError.DestinationTooSmall))
