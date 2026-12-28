@@ -24,6 +24,40 @@ type ZstandardError =
     | NoProgressDestinationFull
     | NoProgressInputEmpty
 
+/// Why it cannot be said what Zstandard would do, though it would do something.
+[<RequireQualifiedAccess>]
+type ZstandardUndecidable =
+    /// A match refers this many bytes back, which is more than the frame's window, and to where Zstandard may already have
+    /// written something else.
+    | MatchBeyondWindow of distance : int64
+    /// A block outputs more than it may, and Zstandard may have written that over literals that it had yet to read.
+    | BlockTooLong of written : int64 * allowed : int
+    /// A corrupted block is the first compressed one since the decoder turned to a dictionary. Zstandard answers `error` or
+    /// `ZstandardError.CorruptionDetected`, depending on where in memory that dictionary and the one before it are.
+    | ErrorAfterDictionary of error : ZstandardError
+    /// A decoder that is within a frame was given whole frames to decode, and would write over what it knows of the first.
+    | WithinFrame
+
+[<RequireQualifiedAccess>]
+module ZstandardUndecidable =
+    /// What the call was asked to do, and why that cannot be decided, to follow words such as "cannot decode".
+    let describe (undecidable : ZstandardUndecidable) : string =
+        match undecidable with
+        | ZstandardUndecidable.MatchBeyondWindow distance ->
+            $"a match that refers %d{distance} bytes back, which is further than any encoder writes because it is more than the frame's window. Zstandard does not reject it, but may already have reused that part of its buffer, and what it leaves there is not modelled here."
+        | ZstandardUndecidable.BlockTooLong (written, allowed) ->
+            $"a block that outputs %d{written} bytes, where the frame allows no more than %d{allowed}. Zstandard does not reject it here, but may have written that output over literals that it had yet to read."
+        | ZstandardUndecidable.ErrorAfterDictionary error ->
+            $"a corrupted block, which is the first compressed one since the decoder turned to a dictionary. Zstandard answers %O{error} or %O{ZstandardError.CorruptionDetected}, depending on whether that dictionary ends at the same address as the one before it, or, if it has no bytes and there was none before it, on whether its address is null. None of that is known here."
+        | ZstandardUndecidable.WithinFrame ->
+            "whole frames with a decoder that is within another, whose state Zstandard would write over."
+
+/// Why decoding stopped.
+[<RequireQualifiedAccess>]
+type private ZstandardFailure =
+    | Error of ZstandardError
+    | Undecidable of ZstandardUndecidable
+
 /// Some of what a decoder has output, kept in pieces so that adding to it need not copy it all.
 type private ZstandardSegment =
     {
@@ -239,13 +273,21 @@ type private ZstandardWindow (history : ZstandardHistory, dictionary : ByteSourc
         count <- count - int<int64> (this.Length - length)
 
     /// Adds `length` bytes from `distance` back, which is within `Reach`. The C's current block begins at `blockStart`
-    /// of the segment, and it may have written anything to `scratch` bytes from there.
-    member this.Match (distance : int64) (length : int) (blockStart : int64) (scratch : int64) : unit =
+    /// of the segment, and it may have written anything to `scratch` bytes from there. Not all of them are
+    /// added if it cannot be said what they are.
+    member this.Match
+        (distance : int64)
+        (length : int)
+        (blockStart : int64)
+        (scratch : int64)
+        : ZstandardUndecidable option
+        =
         reserve length
         let current = ZstandardSegment.length history.Current
         let mutable left = length
+        let mutable undecidable = None
 
-        while left > 0 do
+        while left > 0 && undecidable.IsNone do
             // Where to copy from, in the current segment if it is not negative.
             let source = this.Length - distance
 
@@ -266,21 +308,24 @@ type private ZstandardWindow (history : ZstandardHistory, dictionary : ByteSourc
 
             let copied = int<int64> (min (int64<int> left) -source)
             let first = ZstandardPast.length history.Past + source
-            let target = Span<byte> (fresh, count, copied)
 
             match history.Past with
+            // The segment before began at the start of the buffer, as every one does that a match can refer to.
+            | ZstandardPast.Output _ when first < history.CurrentStart + blockStart + scratch ->
+                undecidable <- Some (ZstandardUndecidable.MatchBeyondWindow distance)
+            | past ->
+
+            let target = Span<byte> (fresh, count, copied)
+
+            match past with
             | ZstandardPast.Nothing -> failwith "BUG: a match refers further back than the window reaches"
             | ZstandardPast.Dictionary _ -> (dictionary.Read first copied).CopyTo target
-            | ZstandardPast.Output previous ->
-                // The segment before began at the start of the buffer, as every one does that a match can refer to.
-                if first < history.CurrentStart + blockStart + scratch then
-                    failwith
-                        $"ZstandardDecoder: refusing a match that refers %d{distance} bytes back, which is further than any encoder writes because it is more than the frame's window. Zstandard does not reject it, but may already have reused that part of its buffer, and what it leaves there is not modelled here."
-
-                ZstandardSegment.copyTo first target previous
+            | ZstandardPast.Output previous -> ZstandardSegment.copyTo first target previous
 
             count <- count + copied
             left <- left - copied
+
+        undecidable
 
     /// `length` bytes of the current segment.
     member _.Slice (position : int64) (length : int) : byte[] =
@@ -751,6 +796,8 @@ module private ZstandardBlock =
 
         reach > (1UL <<< 24) && count > 8 && share () >= 7
 
+    let private failure (error : ZstandardError) : Result<'a, ZstandardFailure> = Error (ZstandardFailure.Error error)
+
     /// `ZSTD_decompressBlock_internal`: adds what a compressed block outputs to the window, where there is `room` for
     /// it, and answers what it leaves for the next. If it fails, the window is as it was.
     let decompress
@@ -761,22 +808,22 @@ module private ZstandardBlock =
         (isStreaming : bool)
         (isNull : bool)
         (room : uint64)
-        : Result<ZstandardEntropy, ZstandardError>
+        : Result<ZstandardEntropy, ZstandardFailure>
         =
         if source.Length > maxSize then
-            Error ZstandardError.SourceSizeWrong
+            failure ZstandardError.SourceSizeWrong
         else
 
         match literals entropy.Literals source maxSize isStreaming isNull room with
-        | Error error -> Error error
+        | Error error -> failure error
         | Ok literals ->
 
         match sequencesHeader entropy source literals.Size with
-        | Error error -> Error error
+        | Error error -> failure error
         | Ok (struct (count, position, tables)) ->
 
         if count > 0 && (isNull || room = 0UL) then
-            Error ZstandardError.DestinationTooSmall
+            failure ZstandardError.DestinationTooSmall
         else
 
         let isCold = window.IsCold
@@ -812,23 +859,23 @@ module private ZstandardBlock =
             | _ -> false
 
         /// `ZSTD_execSequence`.
-        let carryOut (struct (literalLength, matchLength, distance)) : ZstandardError option =
+        let carryOut (struct (literalLength, matchLength, distance)) : ZstandardFailure option =
             if literalLength + int64<int> matchLength > limit - written () then
-                Some ZstandardError.DestinationTooSmall
+                Some (ZstandardFailure.Error ZstandardError.DestinationTooSmall)
             elif literalLength > int64<int> (literals.Bytes.Length - used.Value) then
-                Some ZstandardError.CorruptionDetected
+                Some (ZstandardFailure.Error ZstandardError.CorruptionDetected)
             elif catchesUp literalLength matchLength then
-                Some ZstandardError.DestinationTooSmall
+                Some (ZstandardFailure.Error ZstandardError.DestinationTooSmall)
             else
 
             window.Add (ReadOnlySpan<byte> (literals.Bytes, used.Value, int<int64> literalLength))
             used.Value <- used.Value + int<int64> literalLength
 
             if distance > uint64<int64> window.Reach then
-                Some ZstandardError.CorruptionDetected
+                Some (ZstandardFailure.Error ZstandardError.CorruptionDetected)
             else
                 window.Match (int64<uint64> distance) matchLength blockStart (int64<int> (maxSize + Overlength))
-                None
+                |> Option.map ZstandardFailure.Undecidable
 
         let outcome =
             if count = 0 then
@@ -836,7 +883,7 @@ module private ZstandardBlock =
             else
 
             match ZstandardBits.TryCreate (source, position, source.Length - position) with
-            | None -> corrupted
+            | None -> failure ZstandardError.CorruptionDetected
             | Some bits ->
 
             let reach = uint64<int64> window.Reach + min room (uint64<int> maxSize)
@@ -856,7 +903,7 @@ module private ZstandardBlock =
 
             let begun = ref 0
 
-            let failure =
+            let stopped =
                 sequences
                 |> Seq.take first
                 |> Seq.tryPick (fun sequence ->
@@ -864,24 +911,25 @@ module private ZstandardBlock =
                     carryOut sequence
                 )
 
-            match failure with
-            | Some error when
+            match stopped with
+            | Some (ZstandardFailure.Error error) when
                 isCold = DictionaryCold.Unknown
                 && recent.IsNone
                 && begun.Value > count - 8
                 && error <> ZstandardError.CorruptionDetected
                 ->
-                failwith
-                    $"ZstandardDecoder: refusing a corrupted block, which is the first compressed one since the decoder turned to a dictionary. Zstandard answers %O{error} or %O{ZstandardError.CorruptionDetected}, depending on whether that dictionary ends at the same address as the one before it, or, if it has no bytes and there was none before it, on whether its address is null. None of that is known here."
-            | Some error -> Error error
+                ZstandardUndecidable.ErrorAfterDictionary error
+                |> ZstandardFailure.Undecidable
+                |> Error
+            | Some failure -> Error failure
             | None ->
 
             match recent with
-            | None -> corrupted
+            | None -> failure ZstandardError.CorruptionDetected
             | Some recent ->
 
             match sequences |> Seq.skip first |> Seq.tryPick carryOut with
-            | Some error -> Error error
+            | Some failure -> Error failure
             | None ->
                 Ok
                     { tables with
@@ -891,12 +939,12 @@ module private ZstandardBlock =
 
         let outcome =
             match outcome with
-            | Error error -> Error error
+            | Error failure -> Error failure
             | Ok entropy ->
                 let left = literals.Bytes.Length - used.Value
 
                 if int64<int> left > limit - written () then
-                    Error ZstandardError.DestinationTooSmall
+                    failure ZstandardError.DestinationTooSmall
                 else
                     window.Add (ReadOnlySpan<byte> (literals.Bytes, used.Value, left))
 
@@ -906,15 +954,16 @@ module private ZstandardBlock =
                     |> Ok
 
         match outcome with
-        | Error error ->
+        | Error failure ->
             window.Truncate blockStart
-            Error error
+            Error failure
         | Ok entropy ->
 
         match literals.Place with
         | LiteralsPlace.SplitAt _ when not isStreaming && written () > int64<int> maxSize ->
-            failwith
-                $"ZstandardDecoder: refusing a block that outputs %d{written ()} bytes, where the frame allows no more than %d{maxSize}. Zstandard does not reject it here, but may have written that output over literals that it had yet to read."
+            ZstandardUndecidable.BlockTooLong (written (), maxSize)
+            |> ZstandardFailure.Undecidable
+            |> Error
         | _ -> Ok entropy
 
 /// What a frame's header says.
@@ -1168,6 +1217,8 @@ module private ZstandardFrame =
 /// Decompresses frames that are all there, as `ZSTD_decompress` does.
 [<RequireQualifiedAccess>]
 module private ZstandardOneShot =
+    let private failure (error : ZstandardError) : Result<'a, ZstandardFailure> = Error (ZstandardFailure.Error error)
+
     /// `ZSTD_decompressFrame`: how much of the `left` bytes of input from `position` one frame took. Its output is
     /// added to `output`, even if it fails, as far as the last whole block. `window` is new, and that of `dictionary`.
     let private frame
@@ -1179,48 +1230,48 @@ module private ZstandardOneShot =
         (output : ResizeArray<byte>)
         (isNull : bool)
         (room : uint64)
-        : Result<uint64, ZstandardError>
+        : Result<uint64, ZstandardFailure>
         =
         let blockHeader = uint64<int> ZstandardBlock.HeaderSize
 
         if left < 6UL + blockHeader then
-            Error ZstandardError.SourceSizeWrong
+            failure ZstandardError.SourceSizeWrong
         else
 
         let headerSize =
             ZstandardFrame.headerSize (input.Read position ZstandardFrame.PrefixSize).[4]
 
         if left < uint64<int> headerSize + blockHeader then
-            Error ZstandardError.SourceSizeWrong
+            failure ZstandardError.SourceSizeWrong
         else
 
         match ZstandardFrame.read (input.Read position headerSize) with
-        | FrameHeaderAnswer.Invalid error -> Error error
-        | FrameHeaderAnswer.Needs _ -> Error ZstandardError.SourceSizeWrong
+        | FrameHeaderAnswer.Invalid error -> failure error
+        | FrameHeaderAnswer.Needs _ -> failure ZstandardError.SourceSizeWrong
         | FrameHeaderAnswer.Complete frame ->
 
         if ZstandardFrame.wantsAnother dictionary frame then
-            Error ZstandardError.DictionaryWrong
+            failure ZstandardError.DictionaryWrong
         else
 
         window.Continue 0L room
 
-        let rec blocks (taken : uint64) (entropy : ZstandardEntropy) : Result<uint64, ZstandardError> =
+        let rec blocks (taken : uint64) (entropy : ZstandardEntropy) : Result<uint64, ZstandardFailure> =
             if left - taken < blockHeader then
-                Error ZstandardError.SourceSizeWrong
+                failure ZstandardError.SourceSizeWrong
             else
 
             match
                 input.Read (position + int64<uint64> taken) ZstandardBlock.HeaderSize
                 |> ZstandardBlock.header
             with
-            | Error error -> Error error
+            | Error error -> failure error
             | Ok (struct (isLast, kind, size, regenerated)) ->
 
             let taken = taken + blockHeader
 
             if uint64<int> size > left - taken then
-                Error ZstandardError.SourceSizeWrong
+                failure ZstandardError.SourceSizeWrong
             else
 
             let room = room - uint64<int64> window.Length
@@ -1244,19 +1295,19 @@ module private ZstandardOneShot =
                 match kind with
                 | BlockKind.Raw ->
                     match fits () with
-                    | Some error -> Error error
+                    | Some error -> failure error
                     | None ->
                         window.Add (bytes().AsSpan ())
                         Ok entropy
                 | BlockKind.Repeated ->
                     match fits () with
-                    | Some error -> Error error
+                    | Some error -> failure error
                     | None ->
                         window.AddRepeated (bytes ()).[0] regenerated
                         Ok entropy
                 | BlockKind.Compressed ->
                     if size > frame.MaxBlockSize then
-                        Error ZstandardError.SourceSizeWrong
+                        failure ZstandardError.SourceSizeWrong
                     else
                         ZstandardBlock.decompress
                             entropy
@@ -1268,7 +1319,7 @@ module private ZstandardOneShot =
                             room
 
             match outcome with
-            | Error error -> Error error
+            | Error failure -> Error failure
             | Ok entropy ->
 
             let taken = taken + uint64<int> size
@@ -1281,18 +1332,18 @@ module private ZstandardOneShot =
         output.AddRange decoded
 
         match outcome with
-        | Error error -> Error error
+        | Error failure -> Error failure
         | Ok taken ->
 
         if
             frame.ContentSize <> ZstandardFrame.UnknownSize
             && uint64<int> decoded.Length <> frame.ContentSize
         then
-            Error ZstandardError.CorruptionDetected
+            failure ZstandardError.CorruptionDetected
         elif not frame.HasChecksum then
             Ok taken
         elif left - taken < 4UL then
-            Error ZstandardError.ChecksumWrong
+            failure ZstandardError.ChecksumWrong
         else
 
         let expected = ZstandardFrame.word (input.Read (position + int64<uint64> taken) 4) 0
@@ -1305,7 +1356,7 @@ module private ZstandardOneShot =
         if uint32<uint64> actual = expected then
             Ok (taken + 4UL)
         else
-            Error ZstandardError.ChecksumWrong
+            failure ZstandardError.ChecksumWrong
 
     /// `ZSTD_decompressMultiFrame`, of the `size` bytes of input from `position`, each frame of which may refer to
     /// `dictionary`. The output is what there was before any error. `last` is the history of the decoder's last frame,
@@ -1319,7 +1370,7 @@ module private ZstandardOneShot =
         (size : uint64)
         (isNull : bool)
         (room : uint64)
-        : ImmutableArray<byte> * ZstandardError option * ZstandardHistory
+        : Result<ImmutableArray<byte> * ZstandardError option * ZstandardHistory, ZstandardUndecidable>
         =
         let output = ResizeArray<byte> ()
 
@@ -1327,19 +1378,19 @@ module private ZstandardOneShot =
             (last : ZstandardHistory)
             (taken : uint64)
             (hasFrame : bool)
-            : struct (ZstandardError option * ZstandardHistory)
+            : Result<ZstandardError option * ZstandardHistory, ZstandardUndecidable>
             =
             let left = size - taken
             let position = position + int64<uint64> taken
 
             if left < uint64<int> ZstandardFrame.PrefixSize then
                 if left > 0UL then
-                    struct (Some ZstandardError.SourceSizeWrong, last)
+                    Ok (Some ZstandardError.SourceSizeWrong, last)
                 else
-                    struct (None, last)
+                    Ok (None, last)
             elif ZstandardFrame.isSkippable (input.Read position 4) then
                 match ZstandardFrame.skippableSize input position left with
-                | Error error -> struct (Some error, last)
+                | Error error -> Ok (Some error, last)
                 | Ok skipped -> go last (taken + skipped) hasFrame
             else
 
@@ -1360,12 +1411,14 @@ module private ZstandardOneShot =
 
             match outcome with
             // More likely to be something else that follows the frames than another that is corrupted.
-            | Error ZstandardError.PrefixUnknown when hasFrame -> struct (Some ZstandardError.SourceSizeWrong, last)
-            | Error error -> struct (Some error, last)
+            | Error (ZstandardFailure.Error ZstandardError.PrefixUnknown) when hasFrame ->
+                Ok (Some ZstandardError.SourceSizeWrong, last)
+            | Error (ZstandardFailure.Error error) -> Ok (Some error, last)
+            | Error (ZstandardFailure.Undecidable undecidable) -> Error undecidable
             | Ok frame -> go last (taken + frame) true
 
-        let struct (error, last) = go last 0UL false
-        ImmutableArray.CreateRange output, error, last
+        go last 0UL false
+        |> Result.map (fun (error, last) -> ImmutableArray.CreateRange output, error, last)
 
 /// `ZSTD_dStreamStage`: what a call of the streaming decoder begins by doing.
 [<RequireQualifiedAccess>]
@@ -1523,6 +1576,8 @@ type private ZstandardRun
         consumed <- consumed + count
         bytes
 
+    let failure (error : ZstandardError) : Result<'a, ZstandardFailure> = Error (ZstandardFailure.Error error)
+
     let currentFrame () : ZstandardFrame =
         match frame with
         | Some frame -> frame
@@ -1541,17 +1596,17 @@ type private ZstandardRun
         expected <- uint64<int> ZstandardBlock.HeaderSize
 
     /// `ZSTD_decompressContinue`: gives the frame the bytes it needs next. How much that output.
-    let advance (bytes : ImmutableArray<byte>) (room : uint64) : Result<int, ZstandardError> =
+    let advance (bytes : ImmutableArray<byte>) (room : uint64) : Result<int, ZstandardFailure> =
         window.Continue flushStart room
 
         match frameStage with
         | FrameStage.BlockHeader ->
             match ZstandardBlock.header bytes with
-            | Error error -> Error error
+            | Error error -> failure error
             | Ok (struct (isLast, kind, size, regenerated)) ->
 
             if size > (currentFrame ()).MaxBlockSize then
-                Error ZstandardError.CorruptionDetected
+                failure ZstandardError.CorruptionDetected
             else
 
             repeats <- regenerated
@@ -1579,7 +1634,7 @@ type private ZstandardRun
                     expected <- 0UL
 
                     if uint64<int> repeats > room then
-                        Error ZstandardError.DestinationTooSmall
+                        failure ZstandardError.DestinationTooSmall
                     else
                         window.AddRepeated bytes.[0] repeats
                         Ok ()
@@ -1587,20 +1642,20 @@ type private ZstandardRun
                     expected <- 0UL
 
                     match ZstandardBlock.decompress entropy window (Seq.toArray bytes) maxSize true false room with
-                    | Error error -> Error error
+                    | Error failure -> Error failure
                     | Ok after ->
                         entropy <- after
                         Ok ()
 
             match outcome with
-            | Error error -> Error error
+            | Error failure -> Error failure
             | Ok () ->
 
             let size = int<int64> (window.Length - before)
 
             if size > maxSize then
                 window.Truncate before
-                Error ZstandardError.CorruptionDetected
+                failure ZstandardError.CorruptionDetected
             else
 
             decoded <- decoded + uint64<int> size
@@ -1618,13 +1673,13 @@ type private ZstandardRun
             let content = (currentFrame ()).ContentSize
 
             if content <> ZstandardFrame.UnknownSize && decoded <> content then
-                Error ZstandardError.CorruptionDetected
+                failure ZstandardError.CorruptionDetected
             else
                 endFrame ()
                 Ok size
         | FrameStage.Checksum ->
             if ZstandardFrame.word bytes 0 <> uint32<uint64> (XxHash64.digest checksum) then
-                Error ZstandardError.ChecksumWrong
+                failure ZstandardError.ChecksumWrong
             else
                 frameStage <- FrameStage.Ended
                 expected <- 0UL
@@ -1640,13 +1695,13 @@ type private ZstandardRun
         outputBufferSize - uint64<int64> flushStart
 
     /// `ZSTD_decompressContinueStream`.
-    let advanceStream (bytes : ImmutableArray<byte>) : ZstandardError option =
+    let advanceStream (bytes : ImmutableArray<byte>) : ZstandardFailure option =
         let isSkipped = frameStage = FrameStage.Skipped
 
         let room = if isSkipped then 0UL else roomInBuffer ()
 
         match advance bytes room with
-        | Error error -> Some error
+        | Error failure -> Some failure
         | Ok size ->
             if size = 0 && not isSkipped then
                 streamStage <- StreamStage.Read
@@ -1701,7 +1756,7 @@ type private ZstandardRun
         | DictionaryUse.Always taken -> Some taken
 
     /// Begins a frame whose header is known, unless it can be decoded at once. An answer ends the call.
-    let beginFrame (read : ZstandardFrame) : Result<uint64, ZstandardError> option =
+    let beginFrame (read : ZstandardFrame) : Result<uint64, ZstandardFailure> option =
         let atOnce =
             if
                 read.ContentSize = ZstandardFrame.UnknownSize
@@ -1721,14 +1776,15 @@ type private ZstandardRun
 
         match atOnce with
         | Some size ->
-            let output, error, last =
-                ZstandardOneShot.run dictionary content window.History input 0L size isNull availableOut
+            match ZstandardOneShot.run dictionary content window.History input 0L size isNull availableOut with
+            | Error undecidable -> Some (Error (ZstandardFailure.Undecidable undecidable))
+            | Ok (output, error, last) ->
 
             window <- ZstandardWindow (last, content)
             written.AddRange output
 
             match error with
-            | Some error -> Some (Error error)
+            | Some error -> Some (failure error)
             | None ->
                 consumed <- size
                 expected <- 0UL
@@ -1755,18 +1811,18 @@ type private ZstandardRun
             }
 
         if not read.IsSkippable && ZstandardFrame.wantsAnother dictionary read then
-            Some (Error ZstandardError.DictionaryWrong)
+            Some (failure ZstandardError.DictionaryWrong)
         elif read.WindowSize > state.MaxWindowSize then
-            Some (Error ZstandardError.WindowTooLarge)
+            Some (failure ZstandardError.WindowTooLarge)
         else
             frame <- Some read
             sizeBuffers read
             streamStage <- StreamStage.Read
             None
 
-    let loadHeader () : Result<uint64, ZstandardError> option =
+    let loadHeader () : Result<uint64, ZstandardFailure> option =
         match ZstandardFrame.read header with
-        | FrameHeaderAnswer.Invalid error -> Some (Error error)
+        | FrameHeaderAnswer.Invalid error -> Some (failure error)
         | FrameHeaderAnswer.Complete read -> beginFrame read
         | FrameHeaderAnswer.Needs size ->
 
@@ -1782,7 +1838,7 @@ type private ZstandardRun
         match ZstandardFrame.read header with
         | FrameHeaderAnswer.Invalid error ->
             movesOnFailure <- true
-            Some (Error error)
+            Some (failure error)
         | FrameHeaderAnswer.Needs _
         | FrameHeaderAnswer.Complete _ ->
             uint64<int> (max 6 size - header.Length + ZstandardBlock.HeaderSize)
@@ -1790,7 +1846,7 @@ type private ZstandardRun
             |> Some
 
     /// Runs the stages until one can go no further. An answer ends the call there.
-    let rec go () : Result<uint64, ZstandardError> option =
+    let rec go () : Result<uint64, ZstandardFailure> option =
         match streamStage with
         | StreamStage.Start ->
             streamStage <- StreamStage.LoadHeader
@@ -1815,7 +1871,7 @@ type private ZstandardRun
                 // Zstandard looks at none of the input, of which there may be a great deal: what is expected goes below
                 // zero if a frame that had the wrong amount of content is gone on with.
                 window.Continue flushStart (roomInBuffer ())
-                Some (Error ZstandardError.DestinationTooSmall)
+                Some (failure ZstandardError.DestinationTooSmall)
             elif left () >= wanted then
                 let bytes =
                     if frameStage = FrameStage.Skipped then
@@ -1825,7 +1881,7 @@ type private ZstandardRun
                         take wanted
 
                 match advanceStream bytes with
-                | Some error -> Some (Error error)
+                | Some failure -> Some (Error failure)
                 | None -> go ()
             elif left () = 0UL then
                 None
@@ -1853,7 +1909,7 @@ type private ZstandardRun
             collected <- 0UL
 
             match advanceStream bytes with
-            | Some error -> Some (Error error)
+            | Some failure -> Some (Error failure)
             | None -> go ()
         | StreamStage.Flush ->
             let count = min (uint64<int64> (flushEnd - flushStart)) (room ())
@@ -1912,51 +1968,52 @@ type private ZstandardRun
             holdsLastByte <- true
             struct (-1L, Ok 1UL)
 
-    member _.Run () : ZstandardOutcome =
-        let ended = go ()
+    member _.Run () : Result<ZstandardOutcome, ZstandardUndecidable> =
+        let outcome (consumed : int64) (produced : int64) (answer : Result<uint64, ZstandardError>) : ZstandardOutcome =
+            {
+                Consumed = consumed
+                Produced = produced
+                Written = ImmutableArray.CreateRange written
+                Answer = answer
+                State =
+                    { state with
+                        Dictionary = dictionary
+                        StreamStage = streamStage
+                        Header = header
+                        Frame = frame
+                        FrameStage = frameStage
+                        Expected = expected
+                        Repeats = repeats
+                        Collected = collected
+                        InputBuffer = inputBuffer
+                        Decoded = decoded
+                        Checksum = checksum
+                        Entropy = entropy
+                        History = window.History
+                        InputBufferSize = inputBufferSize
+                        OutputBufferSize = outputBufferSize
+                        OversizedFrames = oversizedFrames
+                        FlushStart = flushStart
+                        FlushEnd = flushEnd
+                        HoldsLastByte = holdsLastByte
+                        IdleCalls = idleCalls
+                    }
+            }
 
-        let struct (consumed, produced, answer) =
-            match ended with
-            | None ->
-                let struct (adjustment, answer) = conclude ()
-                struct (int64<uint64> consumed + adjustment, int64<int> written.Count, answer)
-            // Having decoded a whole frame at once ends the stages as any other end does.
-            | Some (Ok 0UL) ->
-                let struct (adjustment, answer) = conclude ()
-                struct (int64<uint64> consumed + adjustment, int64<int> written.Count, answer)
-            // Wanting more of a header.
-            | Some (Ok hint) -> struct (int64<uint64> consumed, 0L, Ok hint)
-            | Some (Error error) -> struct ((if movesOnFailure then int64<uint64> consumed else 0L), 0L, Error error)
+        match go () with
+        | Some (Error (ZstandardFailure.Undecidable undecidable)) -> Error undecidable
+        | Some (Error (ZstandardFailure.Error error)) ->
+            outcome (if movesOnFailure then int64<uint64> consumed else 0L) 0L (Error error)
+            |> Ok
+        // Having decoded a whole frame at once ends the stages as any other end does.
+        | None
+        | Some (Ok 0UL) ->
+            let struct (adjustment, answer) = conclude ()
 
-        {
-            Consumed = consumed
-            Produced = produced
-            Written = ImmutableArray.CreateRange written
-            Answer = answer
-            State =
-                { state with
-                    Dictionary = dictionary
-                    StreamStage = streamStage
-                    Header = header
-                    Frame = frame
-                    FrameStage = frameStage
-                    Expected = expected
-                    Repeats = repeats
-                    Collected = collected
-                    InputBuffer = inputBuffer
-                    Decoded = decoded
-                    Checksum = checksum
-                    Entropy = entropy
-                    History = window.History
-                    InputBufferSize = inputBufferSize
-                    OutputBufferSize = outputBufferSize
-                    OversizedFrames = oversizedFrames
-                    FlushStart = flushStart
-                    FlushEnd = flushEnd
-                    HoldsLastByte = holdsLastByte
-                    IdleCalls = idleCalls
-                }
-        }
+            outcome (int64<uint64> consumed + adjustment) (int64<int> written.Count) answer
+            |> Ok
+        // Wanting more of a header.
+        | Some (Ok hint) -> outcome (int64<uint64> consumed) 0L (Ok hint) |> Ok
 
 /// Zstandard 1.5.7's decoder: which input it consumes, which output it writes and what it answers are Zstandard's for every
 /// division of the input into calls.
@@ -2066,32 +2123,25 @@ module ZstandardDecoder =
     /// `ZSTD_decompressStream`. `dictionary` is what the decoder last came to refer to, or empty if that is nothing. It is
     /// asked only for what a match refers to. That `output` is null is noticed only if a whole frame is
     /// decoded at once. Otherwise there may be output with nowhere to go.
-    ///
-    /// Throws on a match which refers so far back that the C might find other bytes there than were output, on a block that
-    /// outputs more than it may, if the C might then overwrite what it is yet to read, and on a corrupted block whose error
-    /// depends on where in memory dictionaries are.
     let run
         (dictionary : ByteSource)
         (input : ByteSource)
         (output : ZstandardOutput)
         (state : ZstandardDecoderState)
-        : ZstandardOutcome
+        : Result<ZstandardOutcome, ZstandardUndecidable>
         =
         ZstandardRun(state, dictionary, input, output.IsNull, output.Size).Run ()
 
     /// `ZSTD_decompress_usingDDict`, of whole frames one after another, which may each refer to `dictionary`, instead of
     /// to any that the decoder refers to: what they come to, and the decoder afterwards. `content` is what
     /// `dictionary` was read from, or empty if there is none.
-    ///
-    /// Throws if the decoder is within a frame, on a block that outputs more than it may, if the C might then overwrite
-    /// what it is yet to read, and on a corrupted block whose error depends on where in memory dictionaries are.
     let decompressWith
         (dictionary : ZstandardDictionary option)
         (content : ByteSource)
         (input : ByteSource)
         (output : ZstandardOutput)
         (state : ZstandardDecoderState)
-        : ZstandardDecompressed * ZstandardDecoderState
+        : Result<ZstandardDecompressed * ZstandardDecoderState, ZstandardUndecidable>
         =
         let size =
             match dictionary with
@@ -2102,25 +2152,27 @@ module ZstandardDecoder =
             invalidArg (nameof content) $"a dictionary of %d{size} bytes was not read from %d{content.Length}"
 
         if isWithinFrame state then
-            failwith
-                "ZstandardDecoder: refusing to decode whole frames with a decoder that is within another, whose state Zstandard would write over."
+            Error ZstandardUndecidable.WithinFrame
+        else
 
-        let written, error, history =
-            ZstandardOneShot.run dictionary content state.History input 0L input.Length output.IsNull output.Size
-
-        {
-            Output = written
-            Error = error
-        },
-        { state with
-            History = history
-        }
+        ZstandardOneShot.run dictionary content state.History input 0L input.Length output.IsNull output.Size
+        |> Result.map (fun (written, error, history) ->
+            {
+                Output = written
+                Error = error
+            },
+            { state with
+                History = history
+            }
+        )
 
     /// `ZSTD_decompress`, of whole frames one after another.
-    ///
-    /// Throws on a block that outputs more than it may, if the C might then overwrite what it is yet to read.
-    let decompress (input : ByteSource) (output : ZstandardOutput) : ZstandardDecompressed =
-        decompressWith None ByteSource.empty input output start |> fst
+    let decompress
+        (input : ByteSource)
+        (output : ZstandardOutput)
+        : Result<ZstandardDecompressed, ZstandardUndecidable>
+        =
+        decompressWith None ByteSource.empty input output start |> Result.map fst
 
     /// `ZSTD_decompressBound`: the most that whole frames could output, modulo 2^64, or `None` if they are not whole
     /// frames.

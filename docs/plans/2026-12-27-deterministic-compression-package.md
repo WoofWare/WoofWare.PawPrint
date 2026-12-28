@@ -1,6 +1,6 @@
 # WoofWare.DeterministicCompression: the compression algorithms as a package of their own
 
-Status: agreed. Stages 1 to 4 are done. On 2026-12-27 Patrick chose the repository of its own, the name, one package for the three
+Status: agreed. Stages 1 to 5 are done. On 2026-12-27 Patrick chose the repository of its own, the name, one package for the three
 formats, the argument that names a library's version, refusals as results, and cleaning up here before the move.
 
 `docs/plans/2026-12-22-compression-primitives.md` put the compressor and the decoders in this repository, in modules that use
@@ -117,9 +117,9 @@ the first, and nothing could check that it did.
 ### How a call that cannot be answered is reported
 
 Some answers of the libraries depend on what the package cannot know, such as what was left in a buffer, or where in memory a
-dictionary is. Those calls throw.
+dictionary is. Those calls threw.
 
-1. **A case of the result (Patrick's choice)**, which says what could not be decided. PawPrint's handlers turn it into the `failwith` that a
+1. **A case of the result (Patrick's choice)**, `ZstandardUndecidable` or `BrotliUndecidable`, which says what could not be decided. PawPrint's handlers turn it into the `failwith` that a
    guest's run stops with now. A caller cannot overlook it, and the signature says which functions have it.
 2. **An exception of a type of its own.** Nothing changes for the handlers. A caller finds out from the documentation, or when it
    happens.
@@ -168,10 +168,8 @@ two handlers' files.
 3. **Brotli and Zstandard without them**: the rows about those, and what is public. The guest `BrotliDecoderNatives.cs`
    has the cases of a call with bad arguments, which `TestBrotliDecoder` had.
 4. **One type for input.**
-5. **Refusals as results.** `TestZstandardNativeRefusals` has guests that reach two of these: a corrupted
-   block whose error depends on where dictionaries are, and whole frames given to a decoder that is within another. Guests that
-   reach the other three (a Zstandard match from too far back, a Zstandard block that outputs too much, and a Brotli metablock that
-   outlasts its only block) are added first where one is small enough to write, to hold the handlers to the same messages.
+5. **Refusals as results.** `TestZstandardNativeRefusals` has a guest that reaches each kind for Zstandard, and
+   `TestBrotliNativeRefusals` one for the kind that Brotli has.
 6. **The version of each library as an argument.** The handlers choose it from the runtime that is emulated.
 7. **The new repository.** The files as they then are, under a new namespace. The build, CI, analysers, API baseline and packaging are
    `WoofWare.DeterministicCrypto`'s, with its test that the library's IL refers only to listed members of the base library. In addition:

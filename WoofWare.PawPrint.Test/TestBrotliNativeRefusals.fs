@@ -43,6 +43,10 @@ public static unsafe class Program
     private static readonly byte[] Buffer =
         { 0x1b, 0x17, 0x00, 0xf8, 0x8d, 0x94, 0x6e, 0xde, 0x44, 0x55, 0x86, 0xd6, 0x0a, 0x20, 0x6c, 0x6f, 0x4a, 0x11, 0x79, 0xe2, 0x80, 0xae, 0x16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
+    // 20 bytes, and then a metablock of more literals than the only block of them can hold. Each takes no bits.
+    private static readonly byte[] Outlasting =
+        { 0x30, 0x01, 0x10, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0xf9, 0xff, 0xff, 0x0f, 0x00, 0x22, 0x28, 0xf0, 0x0b, 0x80, 0xf6, 0xf4, 0x1f, 0x00, 0x00, 0x00 };
+
     public static int Main(string[] args)
     {
         IntPtr state = Create(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
@@ -101,6 +105,9 @@ public static unsafe class Program
                "which implements only int (nint, nuint*, byte**, nuint*, byte**, nuint*)")>]
     [<TestCase("return Create((IntPtr)1, (IntPtr)1, IntPtr.Zero) == IntPtr.Zero ? 1 : 2;",
                "refusing a guest's own allocator")>]
+    // What Brotli does then depends on how much input is left.
+    [<TestCase("fixed (byte* outlasting = Outlasting) { nuint size = 17000000; return DecompressWhole(39, outlasting, &size, (byte*)NativeMemory.Alloc(17000000)); }",
+               "BrotliDecoderDecompress: refusing a metablock of more than 16777216 literals")>]
     // What is in Brotli's own state is not modelled.
     [<TestCase("return ((byte*)state)[0];", "of size 0")>]
     [<TestCase("return IsFinished(IntPtr.Zero);", "which is not a decoder")>]
