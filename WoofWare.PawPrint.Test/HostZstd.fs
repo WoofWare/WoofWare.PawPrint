@@ -84,6 +84,8 @@ module internal HostZstd =
     let private errorName' = export<ErrorName> "ZSTD_getErrorName"
     let private isError' = export<IsError> "ZSTD_isError"
 
+    let version : ZstandardVersion = ZstandardVersion.Zstandard_1_5_7
+
     /// The answer with which Zstandard reports `error`: the number of its `ZSTD_ErrorCode`, negated.
     let errorResult (error : ZstandardError) : uint64 =
         let code =

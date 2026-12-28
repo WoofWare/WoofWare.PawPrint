@@ -2021,14 +2021,17 @@ type private ZstandardRun
         // Wanting more of a header.
         | Some (Ok hint) -> outcome (int64<uint64> consumed) 0L (Ok hint) |> Ok
 
-/// Zstandard 1.5.7's decoder: which input it consumes, which output it writes and what it answers are Zstandard's for every
-/// division of the input into calls.
+/// Zstandard's decoder, as a `ZstandardVersion` behaves: which input it consumes, which output it writes and what it answers
+/// are that library's for every division of the input into calls.
 [<RequireQualifiedAccess>]
 module ZstandardDecoder =
     let private defaultMaxWindowSize = (1UL <<< 27) + 1UL
 
     /// What `ZSTD_createDCtx` creates.
-    let start : ZstandardDecoderState =
+    let start (version : ZstandardVersion) : ZstandardDecoderState =
+        match version with
+        | ZstandardVersion.Zstandard_1_5_7 ->
+
         {
             MaxWindowSize = defaultMaxWindowSize
             Dictionary = DictionaryUse.Never
@@ -2174,15 +2177,20 @@ module ZstandardDecoder =
 
     /// `ZSTD_decompress`, of whole frames one after another.
     let decompress
+        (version : ZstandardVersion)
         (input : ByteSource)
         (output : ZstandardOutput)
         : Result<ZstandardDecompressed, ZstandardUndecidable>
         =
-        decompressWith None ByteSource.empty input output start |> Result.map fst
+        decompressWith None ByteSource.empty input output (start version)
+        |> Result.map fst
 
     /// `ZSTD_decompressBound`: the most that whole frames could output, modulo 2^64, or `None` if they are not whole
     /// frames.
-    let bound (input : ByteSource) : uint64 option =
+    let bound (version : ZstandardVersion) (input : ByteSource) : uint64 option =
+        match version with
+        | ZstandardVersion.Zstandard_1_5_7 ->
+
         let rec go (taken : uint64) (total : uint64) : uint64 option =
             if taken = input.Length then
                 Some total

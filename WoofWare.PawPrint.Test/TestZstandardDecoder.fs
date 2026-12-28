@@ -631,7 +631,9 @@ module TestZstandardDecoder =
 
             let ours =
                 dictionaries
-                |> Array.map (fun content -> ZstandardDictionary.read (inputOf content 0 content.Length))
+                |> Array.map (fun content ->
+                    ZstandardDictionary.read HostZstd.version (inputOf content 0 content.Length)
+                )
 
             for (_, host), ours in Array.zip addresses ours do
                 (host <> 0n) |> shouldEqual ours.IsSome
@@ -847,7 +849,7 @@ module TestZstandardDecoder =
                 observed.Add actual
                 go outcome.State dictionary data (offset + int<int64> actual.Consumed) actions
 
-            let isRefused = go ZstandardDecoder.start [||] [||] 0 actions
+            let isRefused = go (ZstandardDecoder.start HostZstd.version) [||] [||] 0 actions
 
             {
                 Observed = List.ofSeq observed
@@ -886,7 +888,7 @@ module TestZstandardDecoder =
 
     /// Checks that `ZSTD_decompress` does the same with each amount of room, and what it answers, unless it is refused.
     let private compareWhole (data : byte[]) (rooms : int list) : uint64 option list =
-        ZstandardDecoder.bound (inputOf data 0 data.Length)
+        ZstandardDecoder.bound HostZstd.version (inputOf data 0 data.Length)
         // `ZSTD_CONTENTSIZE_ERROR`.
         |> Option.defaultValue (0UL - 2UL)
         |> shouldEqual (HostZstd.bound data)
@@ -902,7 +904,7 @@ module TestZstandardDecoder =
                 let expected = HostZstd.decompress data output
 
                 let actual =
-                    ZstandardDecoder.decompress (inputOf data 0 data.Length) (outputOf room)
+                    ZstandardDecoder.decompress HostZstd.version (inputOf data 0 data.Length) (outputOf room)
                     |> Result.toOption
 
                 match actual with
@@ -2284,7 +2286,7 @@ module TestZstandardDecoder =
 
         let property (cover : string -> unit) (dictionary : byte[], level : int) : unit =
             let isAccepted =
-                ZstandardDictionary.read (inputOf dictionary 0 dictionary.Length)
+                ZstandardDictionary.read HostZstd.version (inputOf dictionary 0 dictionary.Length)
                 |> Option.isSome
 
             HostZstd.withPinned
@@ -2851,11 +2853,11 @@ module TestZstandardDecoder =
                 content
                 ByteSource.empty
                 (ZstandardOutput.Room 0UL)
-                ZstandardDecoder.start
+                (ZstandardDecoder.start HostZstd.version)
             |> ignore<Result<ZstandardDecompressed * ZstandardDecoderState, ZstandardUndecidable>>
 
         let content = Array.init 20 byte<int>
-        let dictionary = ZstandardDictionary.read (inputOf content 0 20)
+        let dictionary = ZstandardDictionary.read HostZstd.version (inputOf content 0 20)
         dictionary.IsSome |> shouldEqual true
         decompress dictionary (inputOf content 0 20)
         decompress None ByteSource.empty
@@ -2875,12 +2877,15 @@ module TestZstandardDecoder =
             ByteSource.empty
             (hex "28B52FFD00000220000502200005022000054D000008010154010B00BB0B")
             (ZstandardOutput.Room 4000UL)
-            ZstandardDecoder.start
+            (ZstandardDecoder.start HostZstd.version)
         |> Result.map _.Answer
         |> shouldEqual (Error (ZstandardUndecidable.MatchBeyondWindow 3000L))
 
         // A block of 100,000 literals and a match of 40,000 bytes.
-        ZstandardDecoder.decompress (hex "28B52FFD00386D00000D6A18070154230033A0863D9C") (ZstandardOutput.Room 150000UL)
+        ZstandardDecoder.decompress
+            HostZstd.version
+            (hex "28B52FFD00386D00000D6A18070154230033A0863D9C")
+            (ZstandardOutput.Room 150000UL)
         |> Result.map _.Error
         |> shouldEqual (Error (ZstandardUndecidable.BlockTooLong (140000L, 131072)))
 
@@ -2890,7 +2895,7 @@ module TestZstandardDecoder =
                 ByteSource.empty
                 (hex "28B52FFD200B")
                 (ZstandardOutput.Room 100UL)
-                ZstandardDecoder.start
+                (ZstandardDecoder.start HostZstd.version)
             |> Result.map _.State
 
         match within with
@@ -2904,8 +2909,8 @@ module TestZstandardDecoder =
         // Twenty zeros, and then a block of four sequences with more bits than they need, after each of two dictionaries that
         // are alike in all but where they are. There is too little room for all of it the last time.
         let content = Array.zeroCreate<byte> 50
-        let first = ZstandardDictionary.read (inputOf content 0 50)
-        let second = ZstandardDictionary.read (inputOf content 0 50)
+        let first = ZstandardDictionary.read HostZstd.version (inputOf content 0 50)
+        let second = ZstandardDictionary.read HostZstd.version (inputOf content 0 50)
 
         let decode (dictionary : ZstandardDictionary option) (room : uint64) (state : ZstandardDecoderState) =
             ZstandardDecoder.decompressWith
@@ -2921,7 +2926,7 @@ module TestZstandardDecoder =
             | Ok (_, state) -> state
             | Error undecidable -> failwith $"%O{undecidable}"
 
-        ZstandardDecoder.start
+        ZstandardDecoder.start HostZstd.version
         |> decode first 64UL
         |> after
         |> decode second 64UL

@@ -1,6 +1,6 @@
 # WoofWare.DeterministicCompression: the compression algorithms as a package of their own
 
-Status: agreed. Stages 1 to 5 are done. On 2026-12-27 Patrick chose the repository of its own, the name, one package for the three
+Status: agreed. Stages 1 to 6 are done. On 2026-12-27 Patrick chose the repository of its own, the name, one package for the three
 formats, the argument that names a library's version, refusals as results, and cleaning up here before the move.
 
 `docs/plans/2026-12-22-compression-primitives.md` put the compressor and the decoders in this repository, in modules that use
@@ -85,18 +85,18 @@ On 2026-12-27 dotnet/runtime's main branch had zlib-ng 2.3.3, Brotli 1.1.1 and Z
 other answers, while PawPrint goes on emulating .NET 10 and 11. So the package will have to hold two versions of a library at once.
 
 1. **An argument that names the version, from the start (Patrick's choice).** Each library has a union of its versions, which for now
-   has one case: `ZlibVersion.ZlibNg_2_2_5`, for example. The function that starts a stream takes it, and the stream keeps it, so
-   that no later call can name another. A function that needs no stream, such as the one that decodes whole Zstandard frames, takes
-   it too. Where a later version is already known to answer differently, as zlib-ng does after a reset, the code matches on the
-   version, so that a second case does not compile until someone has decided what it does there. Everywhere else it does not ask:
-   whether two versions can share the rest is for whoever adds the second to find out, and if they cannot, the union is what
-   chooses between two implementations.
+   has one case: `ZlibVersion.ZlibNg_2_2_5`, for example. The function that starts a stream takes it, and no later call does, so
+   none can name another. A function that needs no stream, such as the one that decodes whole Zstandard frames, takes it too. Each
+   of them matches on it, so that a second case does not compile until someone has said how it begins. So does the code where a
+   later version is already known to answer differently, which is zlib-ng after a reset, and Brotli when a metablock outlasts its
+   only block. Everywhere else it does not ask: whether two versions can share the rest is for whoever adds the second to find
+   out, and if they cannot, the union is what chooses between two implementations.
 2. **One version of each now, and that argument once there is a second.** Less to write now, but every caller would have relied on a
    version that it did not name, and the package's API would break when the second came.
 3. **A package version for each library version.** PawPrint cannot reference two versions of one package.
 
-PawPrint chooses the version by a match on `EmulatedRuntime`, so that a new runtime does not compile until someone has said what it
-links.
+PawPrint chooses the version by a match on `EmulatedRuntime`, in `Native/CompressionVersions.fs`, so that a new runtime does not
+compile until someone has said what it links. `TestCompressionVersions` holds the choice to each runtime's pinned source.
 
 ### How input is given
 

@@ -61,7 +61,7 @@ module TestInflate =
                 let input = GCHandle.Alloc (Array.append data [| 0uy |], GCHandleType.Pinned)
 
                 try
-                    let mutable state = Inflate.start format
+                    let mutable state = Inflate.start HostZlib.version format
                     let mutable offset = 0
 
                     for call in calls do

@@ -17,6 +17,9 @@ open WoofWare.PawPrint
 /// Their encoders are only a source of streams here.
 [<RequireQualifiedAccess>]
 module private HostBrotli =
+    /// The version whose answers these are, but for that metablock.
+    let version : BrotliVersion = BrotliVersion.Brotli_1_1_0
+
     [<DllImport("libSystem.IO.Compression.Native")>]
     extern nativeint BrotliDecoderCreateInstance(nativeint alloc, nativeint free, nativeint opaque)
 
@@ -616,7 +619,7 @@ module TestBrotliDecoder =
             HostBrotli.withPinned
                 (Array.append data [| 0uy |])
                 (fun input ->
-                    let mutable state = BrotliDecoder.start
+                    let mutable state = BrotliDecoder.start HostBrotli.version
                     let mutable offset = 0
 
                     for call in calls do
@@ -1183,7 +1186,9 @@ module TestBrotliDecoder =
         // All but the last byte of as many as one block holds, and then more.
         let offered = int64<int> header + 11L * (1L <<< 21) - 1L
 
-        let before = BrotliDecoder.run (from 0L offered) 100UL BrotliDecoder.start |> orFail
+        let before =
+            BrotliDecoder.run (from 0L offered) 100UL (BrotliDecoder.start HostBrotli.version)
+            |> orFail
 
         before.Result |> shouldEqual BrotliResult.NeedsMoreInput
         before.Consumed |> shouldEqual offered
@@ -1241,7 +1246,7 @@ module TestBrotliDecoder =
             BrotliDecoder.run
                 (ByteSource.ofImmutableArray (ImmutableArray.CreateRange (manyLiterals written)))
                 20000000UL
-                BrotliDecoder.start
+                (BrotliDecoder.start HostBrotli.version)
             |> Result.map _.Result
 
         run 0 |> shouldEqual (Ok BrotliResult.Error)
@@ -1331,7 +1336,7 @@ module TestBrotliDecoder =
                     BrotliDecoder.run
                         (ByteSource.ofImmutableArray (ImmutableArray.Create<byte> (stream, 0, offered)))
                         (uint64<int> room)
-                        BrotliDecoder.start
+                        (BrotliDecoder.start HostBrotli.version)
                     |> orFail
 
                 (resultNumber outcome.Result, unativeint<int64> (BrotliDecoder.totalOut outcome.State))

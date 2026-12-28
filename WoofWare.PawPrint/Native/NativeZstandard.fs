@@ -23,6 +23,15 @@ module NativeZstandard =
     [<Literal>]
     let private BufferBytes = 24
 
+    /// The Zstandard of the runtime that is emulated. Refuses a call of `operation` if it has none.
+    let private versionOf (ctx : NativeCallContext) (operation : string) : ZstandardVersion =
+        match
+            EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
+            |> CompressionVersions.zstandard
+        with
+        | Some version -> version
+        | None -> NativeCompression.refuseMissingExport operation
+
     let private sizeValue (value : uint64) : EvalStackValue =
         EvalStackValue.NativeInt (NativeIntSource.Verbatim (int64<uint64> value))
 
@@ -310,7 +319,7 @@ module NativeZstandard =
 
             let context =
                 {
-                    Decoder = ZstandardDecoder.start
+                    Decoder = ZstandardDecoder.start (versionOf ctx "ZSTD_createDCtx")
                     Reference = None
                 }
 
@@ -481,7 +490,7 @@ module NativeZstandard =
 
         let given, _ = readerOf ctx operation (Some reference) state
 
-        match ZstandardDictionary.read given with
+        match ZstandardDictionary.read (versionOf ctx operation) given with
         | None -> answerWith (NativeCompression.pointerValue ManagedPointerSource.Null) ctx state
         | Some dictionary ->
 
@@ -761,7 +770,8 @@ module NativeZstandard =
                 NativeCompression.inputFrom ctx operation "the input" (lazy input) size state
 
             let decompressed =
-                ZstandardDecoder.decompress given (outputOf output room) |> orRefuse operation
+                ZstandardDecoder.decompress (versionOf ctx operation) given (outputOf output room)
+                |> orRefuse operation
 
             state
             |> writeOutput ctx operation (input, asked.Value) None (output, room) [] decompressed.Output
@@ -854,7 +864,10 @@ module NativeZstandard =
                 NativeCompression.inputFrom ctx operation "the input" (lazy input) size state
 
             // `ZSTD_CONTENTSIZE_ERROR`.
-            let bound = ZstandardDecoder.bound given |> Option.defaultValue (0UL - 2UL)
+            let bound =
+                ZstandardDecoder.bound (versionOf ctx operation) given
+                |> Option.defaultValue (0UL - 2UL)
+
             answerWith (EvalStackValue.Int64 (Int64Source.Verbatim (int64<uint64> bound))) ctx state
         | _ -> NativeCall.refuseDeclaration ctx "ulong (byte*, nuint)"
 
@@ -944,7 +957,7 @@ module NativeZstandard =
         ]
         |> List.map (fun (name, handler) ->
             let handler (ctx : NativeCallContext) : NativeHandlerResult =
-                NativeCompression.requireNet11Export ctx name
+                versionOf ctx name |> ignore<ZstandardVersion>
                 handler ctx
 
             NativeIdentity.PInvoke (Library, name), handler

@@ -350,11 +350,12 @@
     <Compile Include="TestInterfaceVerification.fs" />
     <Compile Include="InterfaceCorpusGenerator.fs" />
     <Compile Include="TestCrc32.fs" />
-    <Compile Include="TestByteSource.fs" />
     <Compile Include="HostZlib.fs" />
+    <Compile Include="TestByteSource.fs" />
     <Compile Include="TestInflate.fs" />
     <Compile Include="TestDeflate.fs" />
     <Compile Include="TestZLibArguments.fs" />
+    <Compile Include="TestCompressionVersions.fs" />
     <Compile Include="TestBrotliDecoder.fs" />
     <Compile Include="TestZLibNativeRefusals.fs" />
     <Compile Include="TestBrotliNativeRefusals.fs" />
