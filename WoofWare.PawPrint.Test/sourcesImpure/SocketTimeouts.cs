@@ -162,7 +162,8 @@ class Program
         if (accepted.ReceiveTimeout != 0) return 20;
 
         // Linux gives the accepted socket the listener's timeout, which CoreLib
-        // does not know of; Darwin gives it none.
+        // does not know of (https://github.com/dotnet/runtime/issues/139926); Darwin
+        // gives it none.
         if (Darwin)
         {
             var sender = Soon(() =>
