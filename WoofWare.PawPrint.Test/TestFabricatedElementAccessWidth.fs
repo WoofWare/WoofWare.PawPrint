@@ -202,6 +202,9 @@ public struct TwoInts { public int A, B; }
 public struct OneFloat { public float F; }
 public struct TwoLongs { public long A, B; }
 public struct Three { public byte A, B, C; }
+public unsafe struct BesidePointer { public int A, B; public int* P; }
+// The runtime lays the reference out first, so A and B are the third and fourth ints.
+public struct BesideReference { public int A, B; public object O; }
 
 public static class Driver
 {
@@ -473,6 +476,32 @@ module TestFabricatedElementAccessWidth =
             "ElementAccess"
             (fabricate ())
             "PointerTokenDriver"
+            ((driver body).Replace ("public static class Driver", "public static unsafe class Driver"))
+            0
+
+    [<Test>]
+    let ``a field beside a pointer or a reference is accessed at its own width`` () : unit =
+        let body =
+            """
+        int x = 7;
+        var p = new BesidePointer[2];
+        p[0].P = &x; p[1].P = &x;
+        El.StoreI4(p, 0, 11); El.StoreI4(p, 1, 12);
+        if (p[0].A != 11 || p[0].B != 12 || *p[0].P != 7) return 1;
+        if (El.LoadI4(p, 0) != 11 || El.LoadI4(p, 1) != 12) return 2;
+
+        var o = new object();
+        var r = new BesideReference[4];
+        r[0].O = o;
+        El.StoreI4(r, 2, 21); El.StoreI4(r, 3, 22);
+        if (r[0].A != 21 || r[0].B != 22 || !ReferenceEquals(r[0].O, o)) return 3;
+        return El.LoadI4(r, 2) == 21 && El.LoadI4(r, 3) == 22 ? 0 : 4;
+"""
+
+        FabricatedGuest.run
+            "ElementAccess"
+            (fabricate ())
+            "BesidePointerDriver"
             ((driver body).Replace ("public static class Driver", "public static unsafe class Driver"))
             0
 

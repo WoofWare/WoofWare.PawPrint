@@ -99,21 +99,15 @@ module internal ArrayElementAccess =
             failwith
                 $"%s{operation} of %d{size} bytes at index %d{index} runs past the end of the array's data: array %O{arr} of %O{shape.ConcreteType} holds %d{dataLength} bytes"
 
-        let withinCell = int32<int64> (offset % stride)
-
-        let cell =
-            ManagedPointerSource.Byref
-                {
-                    Root = ByrefRoot.ArrayElement (arr, int32<int64> (offset / stride))
-                    Projections = []
-                }
-
-        if withinCell = 0 then
-            cell
-        else
-            cell
-            |> ManagedPointerByteView.anchorByteStrideOverArrayData baseClassTypes state
-            |> ManagedPointerByteView.addByteOffsetToByteView state withinCell
+        // A byte view even where it starts an element, since it is through one that the writer finds
+        // a field to write in an element that has no bytes as a whole.
+        ManagedPointerSource.Byref
+            {
+                Root = ByrefRoot.ArrayElement (arr, int32<int64> (offset / stride))
+                Projections = []
+            }
+        |> ManagedPointerByteView.anchorByteStrideOverArrayData baseClassTypes state
+        |> ManagedPointerByteView.addByteOffsetToByteView state (int32<int64> (offset % stride))
         |> ManagedPointerSource.requireAddressed
 
     /// Load a value of `accessed`'s type from element `index`, which must be within the array's
