@@ -289,10 +289,7 @@ module NativeDelegate =
                 else
 
                 let instanceFields =
-                    typeInfo.Fields
-                    |> List.filter (fun field ->
-                        not (field.Attributes.HasFlag System.Reflection.FieldAttributes.Static)
-                    )
+                    typeInfo.Fields |> List.filter (fun field -> field.HasInstanceStorage)
 
                 match instanceFields with
                 | [ field ] ->

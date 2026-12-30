@@ -138,6 +138,9 @@ type TypeLoadRefusal =
     /// the definition, from CoreCLR's detection of a recursive load
     /// (`ClassLoader::LoadTypeHandleForTypeKey_Body`, clsload.cpp).
     | CircularBaseType of definition : ResolvedTypeIdentity
+    /// The field called `field` of `definition` is both a literal and init-only, static or not.
+    /// `TypeLoadException` (`BFA_FIELD_LITERAL_AND_INIT`), which names neither.
+    | LiteralInitOnlyField of definition : ResolvedTypeIdentity * field : string
     /// `!index`, where the context instantiates `inScope` type parameters.
     /// `BadImageFormatException`.
     | TypeParameterOutOfScope of index : int * inScope : int
@@ -181,6 +184,8 @@ module TypeLoadRefusal =
                 )
 
             $"CoreCLR refuses to load the type definition 0x%08x{token} of %s{definition.AssemblyFullName} with TypeLoadException: its base type chain is circular, so it derives from itself"
+        | TypeLoadRefusal.LiteralInitOnlyField (definition, field) ->
+            $"CoreCLR refuses to load %O{definition} with TypeLoadException: its field %s{field} is both literal and init-only"
         | TypeLoadRefusal.TypeParameterOutOfScope (index, inScope) ->
             $"CoreCLR refuses a signature with BadImageFormatException: it names the type parameter !%d{index}, and its context instantiates %d{inScope}"
         | TypeLoadRefusal.MethodParameterOutOfScope (index, inScope) ->

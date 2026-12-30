@@ -1054,8 +1054,8 @@ module TypeConcretization =
 
     /// Register the nominal type `identity` instantiated at `generics`, having first loaded its
     /// base-type chain (`loadBaseChain`): a type whose base chain does not bind has no runtime type.
-    /// The failure is the chain's, or an instantiation `AllConcreteTypes.add` refuses, with what loaded
-    /// before it in the context.
+    /// The failure is the chain's, an instantiation `AllConcreteTypes.add` refuses, or a field CoreCLR
+    /// does not let a type declare, with what loaded before it in the context.
     let private registerNominal
         (loadAssembly : IAssemblyLoad)
         (ctx : ConcretizationContext<DumpedAssembly>)
@@ -1077,6 +1077,19 @@ module TypeConcretization =
             with
             | Error refusal -> Error (TypeBindingFailure.Refused refusal), ctx
             | Ok (handle, concreteTypes) ->
+
+            // `MethodTableBuilder::EnumerateClassFields` checks this of every type it builds.
+            let literalInitOnly =
+                (ctx.LoadedAssemblies.ByDefinitionName identity.AssemblyFullName)
+                    .TypeDefs.[identity.TypeDefinition.Get].Fields
+                |> List.tryFind (fun field ->
+                    field.Attributes.HasFlag (FieldAttributes.Literal ||| FieldAttributes.InitOnly)
+                )
+
+            match literalInitOnly with
+            | Some field ->
+                Error (TypeBindingFailure.Refused (TypeLoadRefusal.LiteralInitOnlyField (identity, field.Name))), ctx
+            | None ->
                 Ok handle,
                 { ctx with
                     ConcreteTypes = concreteTypes
@@ -2917,7 +2930,7 @@ module Concretization =
                                     | stopped -> stopped
 
                         outerTypeDef.Fields
-                        |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
+                        |> List.filter (fun field -> field.HasInstanceStorage)
                         |> primeFields assemblies concreteTypes
 
     /// Concretize a method's declaring type at `typeArgs`, and check the method's instantiation

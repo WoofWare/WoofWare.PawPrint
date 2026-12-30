@@ -545,6 +545,8 @@ module TestTypeLoadValidity =
             | TypeLoadRefusal.InvalidMethodInstantiation _
             | TypeLoadRefusal.TypeParameterOutOfScope _
             | TypeLoadRefusal.MethodParameterOutOfScope _ -> Outcome.BadImageFormat
+            | TypeLoadRefusal.LiteralInitOnlyField _ ->
+                failwith $"BUG: the fixture declares no such field: %s{TypeLoadRefusal.describe refusal}"
             | TypeLoadRefusal.MethodConstraintsViolated _ ->
                 failwith
                     $"BUG: loading a type signature checked a method instantiation's constraints: %s{TypeLoadRefusal.describe refusal}"

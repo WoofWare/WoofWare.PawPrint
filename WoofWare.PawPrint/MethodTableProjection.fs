@@ -748,7 +748,7 @@ module internal MethodTableProjection =
             else
                 ((false, state), fields)
                 ||> List.fold (fun (containsGcPointers, state) field ->
-                    if containsGcPointers || field.IsStatic then
+                    if containsGcPointers || not field.HasInstanceStorage then
                         containsGcPointers, state
                     else
                         typeDefnFieldMayContainGcPointers

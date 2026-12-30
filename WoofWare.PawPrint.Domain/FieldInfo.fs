@@ -106,6 +106,12 @@ type FieldInfo<'typeGeneric, 'fieldGeneric> =
     member this.HasFieldRVA = this.Attributes.HasFlag FieldAttributes.HasFieldRVA
     member this.IsStatic = this.Attributes.HasFlag FieldAttributes.Static
 
+    /// Whether each instance of the declaring type holds storage for this field: whether it is neither
+    /// static nor a literal. ECMA-335 II.22.15 requires a literal to be static, but CoreCLR loads a
+    /// type with one that is not, and gives that field no storage.
+    member this.HasInstanceStorage : bool =
+        not this.IsStatic && not (this.Attributes.HasFlag FieldAttributes.Literal)
+
     override this.ToString () : string =
         let assembly = AssemblyDefinitionName.simpleName this.DeclaringType.AssemblyFullName
 
