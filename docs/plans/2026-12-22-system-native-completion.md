@@ -49,8 +49,9 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
 7. **The console with no terminal.** `GetWindowSize`, `GetControlCharacters`, `StdinReady`, `ReadStdin`,
    `GetSignalForBreak`, `SetSignalForBreak`, `InitializeConsoleBeforeRead`, `UninitializeConsoleAfterRead`,
    `UninitializeTerminal`, `SetKeypadXmit`, `SetTerminalInvalidationHandler`, `ConfigureTerminalForChildProcess`. The
-   kernel models no terminal, so `tcgetattr` and `ioctl` fail, but the shim keeps state of its own
-   (`g_signalForBreak`, `g_reading`, the terminal callback) which a guest can read back.
+   kernel models no terminal, so `tcgetattr` and `ioctl` fail, and the state the shim keeps for itself never leaves
+   its first values. Done, but for `SetKeypadXmit` and `SetTerminalInvalidationHandler`, which refuse: each has the
+   signal dispatcher do something later, and `System.Console` calls them only when a standard stream is a terminal.
 
 ### B. The kernel needs a change first
 
