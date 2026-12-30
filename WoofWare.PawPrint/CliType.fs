@@ -5675,6 +5675,10 @@ module CliType =
 
         let isValueType = LoadedTypeInfo.isValueType corelib assemblies typeDef
 
+        // `visited` holds the types from the walk's root to this one, both included.
+        if isValueType && visited.Count > ByValueNesting.Limit then
+            failwith (TypeBindingFailure.describe (ByValueNesting.refusal (string concreteType)))
+
         if isValueType then
             // It's a value type - need to create zero values for all non-static fields
             let mutable currentConcreteTypes = concreteTypes

@@ -40,12 +40,15 @@ module GcReferences =
     // against a manufactured `GenericTypeParameter` placeholder. That is what makes `Box<string>`
     // distinguishable from `Box<int>`, and it is why the memo table is keyed on the handle:
     // `ConcreteTypeHandle` already identifies identity *and* instantiation.
+    //
+    // `depth` counts the value types from the walk's root to `handle`, both included.
     let rec private containsReferencesIn
         (loggerFactory : ILoggerFactory)
         (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (seenSoFar : ImmutableDictionary<ConcreteTypeHandle, Status>)
+        (depth : int)
         (handle : ConcreteTypeHandle)
         : TypeSystemState * Result<ImmutableDictionary<ConcreteTypeHandle, Status> * bool, TypeBindingFailure>
         =
@@ -98,6 +101,8 @@ module GcReferences =
             if not (LoadedTypeInfo.isValueType baseClassTypes state._LoadedAssemblies td) then
                 // Short-circuit: if the type itself is a reference type, we're done.
                 state, Ok (seenSoFar.Add (handle, Completed true), true)
+            elif depth > ByValueNesting.Limit then
+                state, Error (ByValueNesting.refusal (string concrete))
             else
 
             // It's a value type, so we must check its fields.
@@ -147,6 +152,7 @@ module GcReferences =
                             baseClassTypes
                             currentState
                             currentSeenSoFar
+                            (depth + 1)
                             field
                 )
 
@@ -161,8 +167,9 @@ module GcReferences =
 
     /// Whether storage of `handle` holds a managed reference or a byref, walking the fields of
     /// value types transitively: true for a reference type, an array or a byref, false for an
-    /// unmanaged pointer or a function pointer. A field on the way whose type does not bind is the
-    /// failure, returned with what loaded before it.
+    /// unmanaged pointer or a function pointer. A field on the way whose type does not bind, or is
+    /// nested by value deeper than `ByValueNesting.Limit`, is the failure, returned with what loaded
+    /// before it.
     let containsReferences
         (loggerFactory : ILoggerFactory)
         (dotnetRuntimeDirs : AssemblySource)
@@ -172,6 +179,6 @@ module GcReferences =
         : TypeSystemState * Result<bool, TypeBindingFailure>
         =
         let state, result =
-            containsReferencesIn loggerFactory dotnetRuntimeDirs baseClassTypes state ImmutableDictionary.Empty handle
+            containsReferencesIn loggerFactory dotnetRuntimeDirs baseClassTypes state ImmutableDictionary.Empty 1 handle
 
         state, result |> Result.map snd
