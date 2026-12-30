@@ -1357,44 +1357,49 @@ module NativeRuntimeTypeHelpers =
         | None -> false
         | Some typeInfo -> TypeInfo.NominallyEqual typeInfo baseClassTypes.Nullable
 
-    /// True iff `arg` satisfies the `where T : new()` constraint:
+    /// The definition a generic argument, closed or open, is or instantiates; `None` for a structural
+    /// shape (array, byref, pointer, function pointer), which has none. A type variable is not such an
+    /// argument: what holds of it follows from its own constraints.
+    let private definitionOfArgument
+        (operation : string)
+        (state : IlMachineState)
+        (arg : RuntimeTypeHandleTarget)
+        : TypeInfo<GenericParamFromMetadata, TypeDefn> option
+        =
+        match arg with
+        | RuntimeTypeHandleTarget.Closed handle -> nominalTypeInfoOfArgument state handle
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
+        | RuntimeTypeHandleTarget.OpenConstructed (identity, _) ->
+            match state.LoadedAssembly identity.AssemblyFullName with
+            | Some assembly -> Some assembly.TypeDefs.[identity.TypeDefinition.Get]
+            | None -> failwith $"%s{operation}: assembly %s{identity.AssemblyFullName} of a type argument is not loaded"
+        | RuntimeTypeHandleTarget.Composite _
+        | RuntimeTypeHandleTarget.FunctionPointer _ -> None
+        | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
+            RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
+        | RuntimeTypeHandleTarget.GenericParameter _
+        | RuntimeTypeHandleTarget.MethodGenericParameter _ ->
+            failwith $"BUG: %s{operation}: asked for the definition of the type variable %O{arg}"
+
+    /// True iff a type argument of this definition satisfies the `where T : new()` constraint:
     /// - value types implicitly satisfy it (every value type has a parameterless ctor);
     /// - reference types must be non-abstract, non-interface, and define a public
-    ///   parameterless instance ctor;
-    /// - structural shapes (array / byref / pointer) never satisfy it.
-    let argumentSatisfiesNewConstraint
+    ///   parameterless instance ctor.
+    let private satisfiesNewConstraint
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)
-        (arg : ConcreteTypeHandle)
+        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
         : bool
         =
-        match nominalTypeInfoOfArgument state arg with
-        | None -> false
-        | Some typeInfo ->
-            if LoadedTypeInfo.isValueType baseClassTypes state.TypeSystem._LoadedAssemblies typeInfo then
-                true
-            elif typeInfo.IsInterface then
-                false
-            elif typeInfo.TypeAttributes.HasFlag System.Reflection.TypeAttributes.Abstract then
-                false
-            else
-                typeInfo.Methods
-                |> List.exists (fun m -> m.Name = ".ctor" && not m.IsStatic && MethodInfo.arity m = 0 && m.IsPublic)
-
-    /// True iff `arg` is a byref-like type (a C# `ref struct`), which may not be used as a generic
-    /// argument unless the parameter carries `allows ref struct`. A structural shape is never
-    /// byref-like whatever its element type is; see `RuntimeTypeHandleTarget.isByRefLike`.
-    let argumentIsByRefLike
-        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
-        (state : IlMachineState)
-        (arg : ConcreteTypeHandle)
-        : bool
-        =
-        RuntimeTypeHandleTarget.isByRefLike
-            baseClassTypes
-            state.TypeSystem._LoadedAssemblies
-            state.TypeSystem.ConcreteTypes
-            (RuntimeTypeHandleTarget.Closed arg)
+        if LoadedTypeInfo.isValueType baseClassTypes state.TypeSystem._LoadedAssemblies typeInfo then
+            true
+        elif typeInfo.IsInterface then
+            false
+        elif typeInfo.TypeAttributes.HasFlag System.Reflection.TypeAttributes.Abstract then
+            false
+        else
+            typeInfo.Methods
+            |> List.exists (fun m -> m.Name = ".ctor" && not m.IsStatic && MethodInfo.arity m = 0 && m.IsPublic)
 
     /// Why CoreCLR's type loader will not construct an array type of `kind` over `element`, if it
     /// will not. The refusals are checked in `ArrayTypeRefusal`'s order
@@ -1500,14 +1505,13 @@ module NativeRuntimeTypeHelpers =
     /// (`IlMachineRuntimeMetadata.typeVariableSatisfiesSpecialConstraint` and
     /// `typeVariableSatisfiesGeneralConstraints`), and is never refused as byref-like
     /// (typedesc.cpp:1527-1606); so `class A&lt;S, T&gt; where S : T` admits `A&lt;U, U&gt;`. Any
-    /// other open argument, such as an open construction, is decided only against a parameter that
-    /// declares no constraint of its own, where it is refused only if it is byref-like, as an open
-    /// construction of a `ref struct` is. Against a parameter that does declare one, it fails
-    /// loudly: CoreCLR asks the open construction's MethodTable, which PawPrint does not model.
+    /// other open argument is judged as a closed one is: by its definition for the special
+    /// constraints, and by whether it casts to each general one.
     ///
     /// The static-virtual-method refinement at typedesc.cpp:1686 (an abstract argument against an
     /// interface constraint carrying unimplemented virtual statics) is likewise not implemented:
-    /// it needs `ResolveVirtualStaticMethod`, which PawPrint does not have.
+    /// it needs `ResolveVirtualStaticMethod`, which PawPrint does not have. An open argument it
+    /// applies to is refused, and a closed one is judged without it.
     ///
     /// Returns the first parameter, in declaration order, whose constraints refuse its argument, as
     /// CoreCLR checks them parameter by parameter; or `None` if every constraint is satisfied.
@@ -1549,29 +1553,41 @@ module NativeRuntimeTypeHelpers =
                 ReflectedTypeTarget.ReflectionTypeEnvironment.MethodVariables = methodVariables
             }
 
-        /// Whether the flag-style constraints or the byref-like rejection refuse `arg`. None of
-        /// these need to load anything, so they stay off the state-threading path.
-        let violatesSpecialConstraint (paramMd : GenericParamMetadata) (arg : ConcreteTypeHandle) : bool =
-            let isValue = argumentIsValueType baseClassTypes state arg
+        /// Whether the flag-style constraints or the byref-like rejection refuse `arg`, which is not a
+        /// type variable. None of these need to load anything, so they stay off the state-threading
+        /// path.
+        let violatesSpecialConstraint (paramMd : GenericParamMetadata) (arg : RuntimeTypeHandleTarget) : bool =
+            // Read only for a parameter that asks about it.
+            let definition = lazy (definitionOfArgument "validateConstraintsOn" state arg)
 
-            let violatesValueType () =
-                paramMd.RequiresNonNullableValueType
-                && (not isValue || argumentIsNullable baseClassTypes state arg)
+            let isValue () =
+                match definition.Force () with
+                | None -> false
+                | Some typeInfo -> LoadedTypeInfo.isValueType baseClassTypes state.TypeSystem._LoadedAssemblies typeInfo
 
-            let violatesReferenceType () =
-                paramMd.RequiresReferenceType && isValue
+            // `struct` forbids `Nullable<T>`, though it is itself a value type.
+            let isNullable () =
+                match definition.Force () with
+                | None -> false
+                | Some typeInfo -> TypeInfo.NominallyEqual typeInfo baseClassTypes.Nullable
 
-            let violatesNew () =
-                paramMd.RequiresParameterlessConstructor
-                && not (argumentSatisfiesNewConstraint baseClassTypes state arg)
+            let satisfiesNew () =
+                match definition.Force () with
+                | None -> false
+                | Some typeInfo -> satisfiesNewConstraint baseClassTypes state typeInfo
 
-            let violatesByRefLike () =
-                not paramMd.AllowsByRefLike && argumentIsByRefLike baseClassTypes state arg
+            // A structural shape is never byref-like whatever its element type is.
+            let isByRefLike () =
+                RuntimeTypeHandleTarget.isByRefLike
+                    baseClassTypes
+                    state.TypeSystem._LoadedAssemblies
+                    state.TypeSystem.ConcreteTypes
+                    arg
 
-            violatesValueType ()
-            || violatesReferenceType ()
-            || violatesNew ()
-            || violatesByRefLike ()
+            (paramMd.RequiresNonNullableValueType && (not (isValue ()) || isNullable ()))
+            || (paramMd.RequiresReferenceType && isValue ())
+            || (paramMd.RequiresParameterlessConstructor && not (satisfiesNew ()))
+            || (not paramMd.AllowsByRefLike && isByRefLike ())
 
         /// One of `param`'s general constraints, read under the declarer's context. Reading it can
         /// load assemblies and register types, hence the state threading.
@@ -1591,12 +1607,38 @@ module NativeRuntimeTypeHelpers =
                 state
                 constraintTypeDefn
 
-        /// Whether the general "must be assignable to" constraints refuse `arg`.
+        /// Stop the run if CoreCLR would go on to check that `arg`, which casts to
+        /// `constraintTarget`, implements every abstract static method of that interface.
+        let refuseUnmodelledStaticCheck
+            (state : IlMachineState)
+            (param : GenericParameter)
+            (arg : RuntimeTypeHandleTarget)
+            (constraintTarget : RuntimeTypeHandleTarget)
+            : unit
+            =
+            let isAbstract (attributes : System.Reflection.TypeAttributes) : bool =
+                attributes.HasFlag System.Reflection.TypeAttributes.Abstract
+
+            match
+                definitionOfArgument "validateConstraintsOn" state arg,
+                definitionOfArgument "validateConstraintsOn" state constraintTarget
+            with
+            | Some argument, Some constrainedTo when
+                isAbstract argument.TypeAttributes
+                && constrainedTo.IsInterface
+                && constrainedTo.Methods |> List.exists (fun m -> m.IsStatic && m.IsVirtual)
+                ->
+                failwith
+                    $"TODO: validateConstraintsOn: generic parameter '%s{param.Name}' of %s{ownerDisplayName} is constrained to the interface %s{constrainedTo.Namespace}.%s{constrainedTo.Name}, which has virtual static methods, and its argument is an open instantiation of the abstract type %s{argument.Namespace}.%s{argument.Name}; CoreCLR also asks whether the argument implements them, which PawPrint does not model"
+            | _ -> ()
+
+        /// Whether the general "must be assignable to" constraints refuse `arg`, which is not a type
+        /// variable.
         let violatesGeneralConstraint
             (state : IlMachineState)
             (param : GenericParameter)
             (paramMd : GenericParamMetadata)
-            (arg : ConcreteTypeHandle)
+            (arg : RuntimeTypeHandleTarget)
             : IlMachineState * bool
             =
             ((state, false), paramMd.Constraints)
@@ -1628,8 +1670,15 @@ module NativeRuntimeTypeHelpers =
                         loggerFactory
                         baseClassTypes
                         state
-                        (RuntimeTypeHandleTarget.Closed arg)
+                        arg
                         constraintTarget
+
+                match arg, constraintTarget with
+                | RuntimeTypeHandleTarget.Closed _, _
+                | _, RuntimeTypeHandleTarget.GenericParameter _
+                | _, RuntimeTypeHandleTarget.MethodGenericParameter _ -> ()
+                | _ when satisfied -> refuseUnmodelledStaticCheck state param arg constraintTarget
+                | _ -> ()
 
                 state, not satisfied
             )
@@ -1690,32 +1739,6 @@ module NativeRuntimeTypeHelpers =
 
                 state, not met
 
-        /// Whether `paramMd` refuses an argument that is neither closed nor a type variable, where
-        /// that is decidable without the argument's MethodTable.
-        let violatedByOpenArgument
-            (state : IlMachineState)
-            (param : GenericParameter)
-            (paramMd : GenericParamMetadata)
-            (arg : RuntimeTypeHandleTarget)
-            : bool
-            =
-            let declaresConstraint =
-                paramMd.RequiresReferenceType
-                || paramMd.RequiresNonNullableValueType
-                || paramMd.RequiresParameterlessConstructor
-                || not paramMd.Constraints.IsEmpty
-
-            if declaresConstraint then
-                failwith
-                    $"TODO: validateConstraintsOn: generic parameter '%s{param.Name}' of %s{ownerDisplayName} declares constraints, and its argument %O{arg} is neither closed nor a type variable; deciding them needs the open type's MethodTable, which PawPrint does not model"
-
-            not paramMd.AllowsByRefLike
-            && RuntimeTypeHandleTarget.isByRefLike
-                baseClassTypes
-                state.TypeSystem._LoadedAssemblies
-                state.TypeSystem.ConcreteTypes
-                arg
-
         ((state, None), Seq.zip generics genericArguments)
         ||> Seq.fold (fun (state, found) ((param, paramMd), arg) ->
             match found with
@@ -1724,14 +1747,18 @@ module NativeRuntimeTypeHelpers =
 
             let state, violated =
                 match arg with
-                | RuntimeTypeHandleTarget.Closed arg ->
+                | RuntimeTypeHandleTarget.GenericParameter _
+                | RuntimeTypeHandleTarget.MethodGenericParameter _ -> violatedByTypeVariable state param paramMd arg
+                | RuntimeTypeHandleTarget.Closed _
+                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+                | RuntimeTypeHandleTarget.OpenConstructed _
+                | RuntimeTypeHandleTarget.Composite _
+                | RuntimeTypeHandleTarget.FunctionPointer _
+                | RuntimeTypeHandleTarget.DynamicMethodsClass _ ->
                     if violatesSpecialConstraint paramMd arg then
                         state, true
                     else
                         violatesGeneralConstraint state param paramMd arg
-                | RuntimeTypeHandleTarget.GenericParameter _
-                | RuntimeTypeHandleTarget.MethodGenericParameter _ -> violatedByTypeVariable state param paramMd arg
-                | open' -> state, violatedByOpenArgument state param paramMd open'
 
             if violated then
                 state,
