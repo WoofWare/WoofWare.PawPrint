@@ -2013,6 +2013,57 @@ module IlMachineRuntimeMetadata =
         let isObject (state : IlMachineState) (target : RuntimeTypeHandleTarget) : bool =
             isClosedNonGeneric state baseClassTypes.Object target
 
+        // The underlying integer of an open enum, which is one nested in a generic type; `None` for any
+        // type that is not an enum. It is closed whatever the enum's arguments, because CoreCLR refuses
+        // an enum whose backing field has the type of a variable.
+        let underlyingOfOpenEnum
+            (state : IlMachineState)
+            (target : RuntimeTypeHandleTarget)
+            : IlMachineState * ConcreteTypeHandle option
+            =
+            match target with
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
+            | RuntimeTypeHandleTarget.OpenConstructed (identity, _) ->
+                let state = IlMachineTypeResolution.loadBaseChain loggerFactory state identity
+                let typeInfo = typeInfoOfIdentity state identity
+
+                if not (LoadedTypeInfo.isEnum baseClassTypes state.TypeSystem._LoadedAssemblies typeInfo) then
+                    state, None
+                else
+
+                // CoreCLR takes the one instance field that is not a literal, whatever its name.
+                let backingFields =
+                    typeInfo.Fields
+                    |> List.filter (fun field ->
+                        not field.IsStatic && not (field.Attributes.HasFlag FieldAttributes.Literal)
+                    )
+
+                match backingFields |> List.map (fun field -> field.Signature) with
+                | [ TypeDefn.PrimitiveType (PrimitiveType.SByte | PrimitiveType.Byte | PrimitiveType.Int16 | PrimitiveType.UInt16 | PrimitiveType.Int32 | PrimitiveType.UInt32 | PrimitiveType.Int64 | PrimitiveType.UInt64 | PrimitiveType.IntPtr | PrimitiveType.UIntPtr) as signature ] ->
+                    let state, underlying =
+                        IlMachineTypeResolution.concretizeType
+                            loggerFactory
+                            baseClassTypes
+                            state
+                            identity.AssemblyFullName
+                            ImmutableArray.Empty
+                            ImmutableArray.Empty
+                            signature
+
+                    state, Some underlying
+                | signatures ->
+                    // CoreCLR loads an enum backed by a bool, a char, a float or another enum, and
+                    // compares it by its primitive. The rule for closed elements does not
+                    // (`TypeAssignability`), so there is no answer here to agree with it.
+                    failwith
+                        $"TODO: isRuntimeTypeHandleTargetAssignableTo: the open enum %s{typeInfo.Namespace}.%s{typeInfo.Name} is compared as an array, byref or pointer element, and its backing fields are %O{signatures}; only an enum backed by one integer field is modelled"
+            | RuntimeTypeHandleTarget.Closed _
+            | RuntimeTypeHandleTarget.GenericParameter _
+            | RuntimeTypeHandleTarget.MethodGenericParameter _
+            | RuntimeTypeHandleTarget.Composite _
+            | RuntimeTypeHandleTarget.FunctionPointer _
+            | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> state, None
+
         // A type variable's metadata (for its flag-style constraints) and its declared
         // constraints as targets.
         let typeVariableFacts
@@ -2179,17 +2230,10 @@ module IlMachineRuntimeMetadata =
                 isInterfaceTarget state target
                 ->
                 // `ArraySupportsBizarreInterface` (methodtable.cpp:1433): an szarray is one of its
-                // implicit generic interfaces over an element `CanCastParam` accepts. Its
-                // primitive-width rule relates two closed primitives, so it cannot fire against
-                // an open target's argument; what is left is identity and `IsBoxedAndCanCastTo`.
+                // implicit generic interfaces over an element `CanCastParam` accepts.
                 match nominalInstantiation state target with
                 | Some (identity, [ targetElement ]) when baseClassTypes.IsImplicitInterfaceOfSzArray identity ->
-                    let sourceElement = RuntimeTypeHandleTarget.Closed element
-
-                    if sourceElement = targetElement then
-                        state, true
-                    else
-                        isBoxedAndCanCastTo visited state sourceElement targetElement
+                    canCastParam visited state (RuntimeTypeHandleTarget.Closed element) targetElement
                 | _ -> state, false
             // Any other array against an open target: an array is a class, so it matches an open
             // class only through its parent chain (System.Array, System.Object), which is closed;
@@ -2201,9 +2245,9 @@ module IlMachineRuntimeMetadata =
                 methodTableCanCast visited state source target
 
         // `TypeDesc::CanCastParam` (typedesc.cpp:386), how an array's, byref's or pointer's element
-        // is compared. It is reached only from a pair at least one side of which is open, so at
-        // least one element is open; its primitive-width rule relates two primitives, which are
-        // closed, and so what is left of it is identity and `IsBoxedAndCanCastTo`.
+        // is compared: identity, then `IsBoxedAndCanCastTo` for an object reference, and otherwise
+        // whether both are integers of one width. It is reached only from a pair at least one side
+        // of which is open, so at least one element is open, and an open integer is an open enum.
         and canCastParam
             (visited : Set<RuntimeTypeHandleTarget * RuntimeTypeHandleTarget>)
             (state : IlMachineState)
@@ -2220,7 +2264,34 @@ module IlMachineRuntimeMetadata =
             if from = ``to`` then
                 state, true
             else
-                isBoxedAndCanCastTo visited state from ``to``
+
+            let state, fromUnderlying = underlyingOfOpenEnum state from
+            let state, toUnderlying = underlyingOfOpenEnum state ``to``
+
+            // An open enum stands for its underlying primitive, and against a closed type (or another
+            // open enum) the closed rule decides.
+            let closedPair =
+                match fromUnderlying, from, toUnderlying, ``to`` with
+                | Some from, _, Some ``to``, _
+                | Some from, _, None, RuntimeTypeHandleTarget.Closed ``to``
+                | None, RuntimeTypeHandleTarget.Closed from, Some ``to``, _ -> Some (from, ``to``)
+                | _ -> None
+
+            match closedPair with
+            | Some (from, ``to``) ->
+                // Two szarrays are related exactly as `CanCastParam` relates their elements.
+                isConcreteTypeAssignableTo
+                    loggerFactory
+                    baseClassTypes
+                    state
+                    (ConcreteTypeHandle.OneDimArrayZero from)
+                    (ConcreteTypeHandle.OneDimArrayZero ``to``)
+            | None ->
+
+            match fromUnderlying with
+            // An enum is no object reference.
+            | Some _ -> state, false
+            | None -> isBoxedAndCanCastTo visited state from ``to``
 
         // `MethodTable::CanCastTo` (methodtable.cpp:1385) for an array source of the given shape and
         // element, against a target that is not the same type.
