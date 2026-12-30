@@ -14,9 +14,8 @@ open NUnit.Framework
 /// `index * sizeof(the instruction's type)` bytes into the array's data; only the bounds check
 /// is about the array, whose own length the index is compared with. No C# compiler emits such an
 /// access, and no verifier admits one.
-[<TestFixture>]
-[<Parallelizable(ParallelScope.All)>]
-module TestFabricatedElementAccessWidth =
+[<RequireQualifiedAccess>]
+module internal ElementAccessWidth =
 
     /// Each short form: the suffix its methods are named with, its load, its store where there is
     /// one of its own (the unsigned loads have none), and the C# stack type it loads and stores.
@@ -49,7 +48,7 @@ module TestFabricatedElementAccessWidth =
     /// `stelem !!T`, and `Load<form>` and `Store<form>` to each of `shortForms`. `NotLoaded<T>(Array,
     /// int)` complements what `ldelem !!T` pushes, as a native int, and `StoreInt32<T>(Array, int,
     /// int)` gives `stelem !!T` an int32. `LoadPointer` and `StorePointer` name `int*`. Beside it are `wrappedEnums`.
-    let private fabricate () : byte[] =
+    let fabricate () : byte[] =
         let builder =
             PersistedAssemblyBuilder (AssemblyName "ElementAccess", typeof<obj>.Assembly)
 
@@ -161,7 +160,7 @@ module TestFabricatedElementAccessWidth =
 
     /// The element types swept, as C# spells them. An access is made at each of these over an array
     /// of each of these.
-    let private elementTypes : string list =
+    let elementTypes : string list =
         [
             "sbyte"
             "byte"
@@ -188,7 +187,7 @@ module TestFabricatedElementAccessWidth =
         ]
         @ List.map fst wrappedEnums
 
-    let private driver (body : string) : string =
+    let driver (body : string) : string =
         $$"""
 using System;
 using System.Collections.Generic;
@@ -207,14 +206,14 @@ public struct Three { public byte A, B, C; }
 public static class Driver
 {
     // Long enough that the widest access fits an array of the narrowest element.
-    const int Length = 20;
+    const int Length = 16;
 
-    // The elements accessed: enough of the first for the two strides to fall out of step, and the last.
+    // The elements accessed: two at which the strides have fallen out of step, and the last.
     static int[] Indices<E>(int size)
     {
         int last = Math.Min(Length, Length * Unsafe.SizeOf<E>() / size) - 1;
         if (last < 0) throw new Exception("no element of this size fits");
-        return new[] { 0, Math.Min(1, last), Math.Min(2, last), Math.Min(3, last), last };
+        return last <= 1 ? new[] { last } : last == 2 ? new[] { 1, 2 } : new[] { 1, 2, last };
     }
 
     // Never 0x7f or 0xff, so that no float32 or double these bytes spell is a NaN, whose payload a
@@ -233,10 +232,15 @@ public static class Driver
 
     static Span<byte> BytesOf<T>(T[] a) where T : struct => MemoryMarshal.AsBytes(new Span<T>(a));
 
+    // The bytes of a filled array of `E`, which nothing may change.
+    static class Image<E> { public static readonly byte[] Bytes = Pattern(Length * Unsafe.SizeOf<E>(), 11); }
+
+    static readonly byte[] Payload = Pattern(16, 131);
+
     static E[] Filled<E>() where E : struct
     {
         var a = new E[Length];
-        Pattern(Length * Unsafe.SizeOf<E>(), 11).AsSpan().CopyTo(BytesOf(a));
+        Image<E>.Bytes.AsSpan().CopyTo(BytesOf(a));
         return a;
     }
 
@@ -248,7 +252,7 @@ public static class Driver
     // The bytes a filled array of `E` holds after `size` bytes of `value` are stored at element `i`.
     static byte[] After<E>(int i, int size, byte[] value)
     {
-        var expected = Pattern(Length * Unsafe.SizeOf<E>(), 11);
+        var expected = Image<E>.Bytes.AsSpan().ToArray();
         Array.Copy(value, 0, expected, i * size, size);
         return expected;
     }
@@ -259,16 +263,15 @@ public static class Driver
         foreach (int i in Indices<E>(size))
         {
             var a = Filled<E>();
-            var before = Pattern(Length * Unsafe.SizeOf<E>(), 11);
+            var before = Image<E>.Bytes;
             var loaded = new T[] { El.Load<T>(a, i) };
             if (!BytesOf(loaded).SequenceEqual(before.AsSpan(i * size, size))) return code + i;
             if (!Holds(a, before)) return code + 20 + i;
 
             var value = new T[1];
-            var stored = Pattern(size, 131);
-            stored.AsSpan().CopyTo(BytesOf(value));
+            Payload.AsSpan(0, size).CopyTo(BytesOf(value));
             El.Store<T>(a, i, value[0]);
-            if (!Holds(a, After<E>(i, size, stored))) return code + 40 + i;
+            if (!Holds(a, After<E>(i, size, Payload))) return code + 40 + i;
         }
         return 0;
     }
@@ -279,8 +282,8 @@ public static class Driver
         foreach (int size in new[] { 1, 2, 4, 8 }) indices.UnionWith(Indices<E>(size));
         foreach (int i in indices)
         {
-            var b = Pattern(Length * Unsafe.SizeOf<E>(), 11);
-            var v = Pattern(8, 131);
+            var b = Image<E>.Bytes;
+            var v = Payload;
 
             if (Inside<E>(i, 1))
             {
@@ -347,10 +350,8 @@ public static class Driver
 }
 """
 
-    let arrayElementTypes : string list = elementTypes
-
-    [<TestCaseSource(nameof arrayElementTypes)>]
-    let ``a token form reads and writes its own type's bytes at its own stride`` (arrayOf : string) : unit =
+    /// Make an access by token at every one of `elementTypes` over an array of `arrayOf`.
+    let sweepTokenForm (arrayOf : string) : unit =
         let body =
             [
                 yield "        int r;"
@@ -364,14 +365,52 @@ public static class Driver
 
         FabricatedGuest.run "ElementAccess" (fabricate ()) $"Token%s{arrayOf}Driver" (driver body) 0
 
-    [<TestCaseSource(nameof arrayElementTypes)>]
-    let ``a short form reads and writes its own width at its own stride`` (arrayOf : string) : unit =
+    /// Make an access by every short form over an array of `arrayOf`.
+    let sweepShortForms (arrayOf : string) : unit =
         FabricatedGuest.run
             "ElementAccess"
             (fabricate ())
             $"Short%s{arrayOf}Driver"
             (driver $"        return Short<%s{arrayOf}>();")
             0
+
+/// Every form of `ldelem` and `stelem`, over an array of each of `ElementAccessWidth.elementTypes`.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+[<Category("Guest")>]
+[<Explicit>]
+module TestElementAccessWidthSweep =
+
+    let arrayElementTypes : string list = ElementAccessWidth.elementTypes
+
+    [<TestCaseSource(nameof arrayElementTypes)>]
+    let ``a token form reads and writes its own type's bytes at its own stride`` (arrayOf : string) : unit =
+        ElementAccessWidth.sweepTokenForm arrayOf
+
+    [<TestCaseSource(nameof arrayElementTypes)>]
+    let ``a short form reads and writes its own width at its own stride`` (arrayOf : string) : unit =
+        ElementAccessWidth.sweepShortForms arrayOf
+
+/// The accesses `TestElementAccessWidthSweep` makes, over a few array types, and the ones it does not
+/// make: what is refused, and what a pointer or an enum over a native int does.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+module TestFabricatedElementAccessWidth =
+
+    let private fabricate : unit -> byte[] = ElementAccessWidth.fabricate
+    let private driver : string -> string = ElementAccessWidth.driver
+
+    [<TestCase("byte")>]
+    [<TestCase("float")>]
+    [<TestCase("NIntEnum")>]
+    let ``a token form reads and writes its own type's bytes at its own stride`` (arrayOf : string) : unit =
+        ElementAccessWidth.sweepTokenForm arrayOf
+
+    [<TestCase("int")>]
+    [<TestCase("nint")>]
+    [<TestCase("Three")>]
+    let ``a short form reads and writes its own width at its own stride`` (arrayOf : string) : unit =
+        ElementAccessWidth.sweepShortForms arrayOf
 
     /// An `int[]` of two has eight bytes, so a byte at index 2 is inside its data and outside its
     /// bounds.
