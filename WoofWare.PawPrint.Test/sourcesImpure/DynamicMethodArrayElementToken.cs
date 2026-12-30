@@ -26,10 +26,10 @@ public unsafe class Program
     // and a type with generic variables when it compiles the body. The token decides only the
     // width and kind of the access: the JIT does not compare it with the array's element type.
     //
-    // `ldelem` pushes the stored element whatever its operand says, so only the refusals (31 to
-    // 45, 53 and 54, 55 to 68) see which entry an `ldelem` resolved; 71 to 73 hand the loaded value
-    // to an instruction whose operand types must match its stack shape. `stelem` coerces what it
-    // stores to the type it resolved, which 9, 14, 16 and 19 see.
+    // Every `ldelem` here that completes names a type whose bits are the stored element's, so only
+    // the refusals (31 to 45, 53 and 54, 55 to 68) see which entry an `ldelem` resolved; 71 to 73
+    // hand the loaded value to an instruction whose operand types must match its stack shape.
+    // `stelem` converts what it stores to the type it resolved, which 9, 14, 16 and 19 see.
     //
     // Every expectation was measured on real .NET 10 and on 11, and each check, perturbed on its
     // own, exits with its own number on both.
@@ -385,9 +385,9 @@ public unsafe class Program
             return 22;
         }
 
-        // 23 to 28. The array's element type is not the operand's. `ldelem` reads the element
-        // whatever the operand says, and `stelem` of a reference makes the covariant store check
-        // against the array, not against the operand.
+        // 23 to 28. The array's element type is not the operand's, but has the same representation.
+        // `ldelem` of a reference makes no check, and `stelem` of one makes the covariant store
+        // check against the array, not against the operand.
         string stored = "s";
         if (!ReferenceEquals(Load<string[], object>(typeof(object), new[] { stored }, 0), stored))
         {

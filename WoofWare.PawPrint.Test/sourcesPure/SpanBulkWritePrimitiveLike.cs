@@ -23,9 +23,7 @@ namespace SpanBulkWritePrimitiveLikeTest
     //     enum   -> expected two-byte integer in Ldelem.i2, got: ValueType ... EnumLike
     //
     // The span write is not the sensitive part: a fresh `new bool[2]` read with no span
-    // anywhere in the program fails the same way, and `stelem.*` masks the problem by
-    // stamping the opcode's raw primitive over the cell, so only a read of a
-    // still-declared-form cell trips it. ArrayPrimitiveLikeElementRead.cs covers that
+    // anywhere in the program fails the same way. ArrayPrimitiveLikeElementRead.cs covers that
     // span-free half directly.
     class Program
     {
