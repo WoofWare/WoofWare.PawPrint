@@ -385,7 +385,11 @@ public static class Driver
         if (El.LoadI(enums, 1) != handle) return 2;
         if (El.LoadI(enums, 0) != 0) return 3;
         El.Store<NIntEnum>(ints, 0, El.Load<NIntEnum>(enums, 1));
-        return ints[0] == handle ? 0 : 4;
+        if (ints[0] != handle) return 4;
+        El.StoreI(enums, 0, 5);
+        if (El.NotLoaded<NIntEnum>(enums, 0) != ~(nint)5) return 5;
+        El.Store<NIntEnum>(enums, 1, El.Load<NIntEnum>(enums, 0));
+        return El.LoadI(enums, 1) == 5 ? 0 : 6;
 """
 
         FabricatedGuest.run "ElementAccess" (fabricate ()) "NativeIntEnumDriver" (driver body) 0
