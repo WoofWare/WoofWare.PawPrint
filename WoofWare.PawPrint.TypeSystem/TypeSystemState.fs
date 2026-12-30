@@ -939,8 +939,7 @@ module TypeSystemState =
         | None -> None
         | Some (ct, typeInfo) ->
             let instanceFields =
-                typeInfo.Fields
-                |> List.filter (fun f -> not (f.Attributes.HasFlag FieldAttributes.Static))
+                typeInfo.Fields |> List.filter (fun field -> field.HasInstanceStorage)
 
             match instanceFields with
             | [ valueField ] when valueField.Name = "value__" ->

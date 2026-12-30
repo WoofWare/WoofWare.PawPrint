@@ -1,5 +1,6 @@
 namespace WoofWare.PawPrint
 
+open System.Reflection
 open System.Runtime.InteropServices
 
 /// <summary>
@@ -97,12 +98,27 @@ module DeclaredTypeFacts =
     /// The base walk is the same one `LoadedTypeInfo.isValueType` performs, and every call site
     /// that reaches here was already performing it, so this adds no new failure mode: a base type
     /// naming an assembly that is not loaded fails here exactly as it already failed there.
+    ///
+    /// Fails for a type with a field that is both literal and init-only, static or not, because CoreCLR
+    /// refuses to load it. Only a type being laid out is asked about here, so one that is merely the
+    /// declared type of a reference field, which CoreCLR need never load, is not refused.
     let ofTypeInfo
         (bct : BaseClassTypes<DumpedAssembly>)
         (assemblies : LoadedAssemblies)
         (ti : TypeInfo<'generic, 'field>)
         : DeclaredTypeFacts
         =
+        match
+            ti.Fields
+            |> List.tryFind (fun field ->
+                field.Attributes.HasFlag (FieldAttributes.Literal ||| FieldAttributes.InitOnly)
+            )
+        with
+        | Some field ->
+            failwith
+                $"refusing to lay out %s{ti.Namespace}.%s{ti.Name}: its field %s{field.Name} is both literal and init-only; CoreCLR refuses to load the type with TypeLoadException (BFA_FIELD_LITERAL_AND_INIT), which PawPrint does not model"
+        | None ->
+
         let isValueType = LoadedTypeInfo.isValueType bct assemblies ti
 
         {

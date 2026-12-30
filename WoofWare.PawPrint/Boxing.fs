@@ -59,8 +59,7 @@ module internal Boxing =
                     state.TypeSystem._LoadedAssemblies.ByDefinitionName targetType.AssemblyFullName
 
                 let instanceFields =
-                    defn.Fields
-                    |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
+                    defn.Fields |> List.filter (fun field -> field.HasInstanceStorage)
 
                 let state, fieldValues =
                     ((state, []), instanceFields)
