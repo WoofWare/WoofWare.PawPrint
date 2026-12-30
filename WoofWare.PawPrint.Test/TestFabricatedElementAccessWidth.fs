@@ -48,7 +48,7 @@ module TestFabricatedElementAccessWidth =
     /// instruction: `Load<T>(Array, int)` and `Store<T>(Array, int, T)` to `ldelem !!T` and
     /// `stelem !!T`, and `Load<form>` and `Store<form>` to each of `shortForms`. `NotLoaded<T>(Array,
     /// int)` complements what `ldelem !!T` pushes, as a native int, and `StoreInt32<T>(Array, int,
-    /// int)` gives `stelem !!T` an int32. Beside it are `wrappedEnums`.
+    /// int)` gives `stelem !!T` an int32. `LoadPointer` and `StorePointer` name `int*`. Beside it are `wrappedEnums`.
     let private fabricate () : byte[] =
         let builder =
             PersistedAssemblyBuilder (AssemblyName "ElementAccess", typeof<obj>.Assembly)
@@ -106,6 +106,23 @@ module TestFabricatedElementAccessWidth =
         storeInt32.SetReturnType typeof<Void>
         storeInt32.SetParameters [| typeof<Array> ; typeof<int> ; typeof<int> |]
         emitStore (storeInt32.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Stelem, t))
+
+        let pointer = typeof<int>.MakePointerType ()
+
+        let loadPointer =
+            el.DefineMethod ("LoadPointer", attributes, typeof<nativeint>, [| typeof<Array> ; typeof<int> |])
+
+        emitLoad (loadPointer.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Ldelem, pointer))
+
+        let storePointer =
+            el.DefineMethod (
+                "StorePointer",
+                attributes,
+                typeof<Void>,
+                [| typeof<Array> ; typeof<int> ; typeof<nativeint> |]
+            )
+
+        emitStore (storePointer.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Stelem, pointer))
 
         let loadRef =
             el.DefineMethod ("LoadRef", attributes, typeof<obj>, [| typeof<Array> ; typeof<int> |])
@@ -393,6 +410,32 @@ public static class Driver
 """
 
         FabricatedGuest.run "ElementAccess" (fabricate ()) "NativeIntEnumDriver" (driver body) 0
+
+    [<TestCase("nint")>]
+    [<TestCase("long")>]
+    [<TestCase("NIntEnum")>]
+    [<TestCase("int*")>]
+    let ``a pointer token accesses any array of 8-byte integers`` (arrayOf : string) : unit =
+        let body =
+            [
+                $"        var a = new %s{arrayOf}[2];"
+                "        nint handle = typeof(int).TypeHandle.Value;"
+                "        El.StorePointer(a, 1, 42);"
+                "        if (El.LoadPointer(a, 1) != 42 || El.LoadI(a, 1) != 42 || El.LoadI8(a, 1) != 42) return 1;"
+                "        El.StorePointer(a, 0, handle);"
+                "        if (El.LoadPointer(a, 0) != handle || El.LoadI(a, 0) != handle) return 2;"
+                "        El.StoreI(a, 1, handle);"
+                "        if (El.LoadPointer(a, 1) != handle) return 3;"
+                "        return (nint)El.LoadI8(a, 1) == handle ? 0 : 4;"
+            ]
+            |> String.concat "\n"
+
+        FabricatedGuest.run
+            "ElementAccess"
+            (fabricate ())
+            "PointerTokenDriver"
+            ((driver body).Replace ("public static class Driver", "public static unsafe class Driver"))
+            0
 
     let private refusedByPawPrint (message : string) (outcome : FabricatedOutcome) : unit =
         match outcome with

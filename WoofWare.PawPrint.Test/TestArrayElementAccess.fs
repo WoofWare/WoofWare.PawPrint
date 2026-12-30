@@ -156,6 +156,63 @@ module TestArrayElementAccess =
                 |> ignore<CliType>
             )
 
+    [<Test>]
+    let ``a pointer or handle survives a store and a load as any 8-byte integers`` () : unit =
+        let int32Handle = handleOf baseClassTypes.Int32
+
+        let types =
+            ConcreteTypeHandle.Pointer int32Handle
+            :: ([
+                    baseClassTypes.Int64
+                    baseClassTypes.UInt64
+                    baseClassTypes.IntPtr
+                    baseClassTypes.UIntPtr
+                ]
+                |> List.map handleOf)
+
+        let _, target, _ = arrayOf int32Handle 1
+
+        let sources =
+            [
+                NativeIntSource.Verbatim 42L
+                NativeIntSource.Verbatim -42L
+                NativeIntSource.TypeHandlePtr (RuntimeTypeHandleTarget.Closed int32Handle)
+                NativeIntSource.ManagedPointer
+                    {
+                        Root = ByrefRoot.ArrayElement (target, 0)
+                        Projections = []
+                    }
+            ]
+
+        for element in types do
+            let elementZero, arr, state = arrayOf element 2
+
+            for storedAs in types do
+                for loadedAs in types do
+                    let storedZero, state =
+                        IlMachineState.cliTypeZeroOfHandle state baseClassTypes storedAs
+
+                    let loadedZero, state =
+                        IlMachineState.cliTypeZeroOfHandle state baseClassTypes loadedAs
+
+                    for source in sources do
+                        for onStack in
+                            [
+                                EvalStackValue.NativeInt source
+                                EvalStackValue.Int64 (Int64Source.widenedNativeInt source true)
+                            ] do
+                            let after =
+                                ArrayElementAccess.store baseClassTypes "stelem" storedZero arr 1 onStack state
+
+                            IlMachineState.getArrayValue arr 1 after
+                            |> CliType.ZeroLike
+                            |> shouldEqual elementZero
+
+                            ArrayElementAccess.load baseClassTypes "ldelem" loadedZero arr 1 after
+                            |> EvalStackValue.ofCliType
+                            |> EvalStackValue.toNativeInt
+                            |> shouldEqual source
+
     /// C# reads and writes the elements of an `int*[]` with `ldelem.i` and `stelem.i`.
     [<Test>]
     let ``a pointer array's element accessed as a native int stays a pointer`` () : unit =
