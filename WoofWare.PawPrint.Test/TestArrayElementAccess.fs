@@ -277,15 +277,17 @@ module TestArrayElementAccess =
                 |> ignore<CliType>
             )
 
-    /// The JIT extends an int32 to a native int where it is stored through an address, returned or
-    /// passed, but not where it is stored to an array element.
+    /// The JIT extends an int32 to 64 bits where a native int is stored through an address, returned
+    /// or passed, but not where either 8-byte integer is stored to an array element.
     [<Test>]
-    let ``an int32 stored as a native int element is refused`` () : unit =
+    let ``an int32 stored as an 8-byte element is refused`` () : unit =
         let int32Handle = handleOf baseClassTypes.Int32
 
         for element, accessed in
             [
                 handleOf baseClassTypes.Int64, handleOf baseClassTypes.IntPtr
+                handleOf baseClassTypes.Int64, handleOf baseClassTypes.Int64
+                handleOf baseClassTypes.IntPtr, handleOf baseClassTypes.Int64
                 handleOf baseClassTypes.IntPtr, handleOf baseClassTypes.IntPtr
                 ConcreteTypeHandle.Pointer int32Handle, ConcreteTypeHandle.Pointer int32Handle
             ] do

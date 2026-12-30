@@ -446,7 +446,9 @@ public static class Driver
     [<TestCase("nint", "nint")>]
     [<TestCase("NIntEnum", "nint")>]
     [<TestCase("NIntEnum", "int")>]
-    let ``an int32 stored as a native int is refused`` (accessedAs : string) (arrayOf : string) : unit =
+    [<TestCase("long", "nint")>]
+    [<TestCase("long", "long")>]
+    let ``an int32 stored as 8 bytes is refused`` (accessedAs : string) (arrayOf : string) : unit =
         FabricatedGuest.runOnPawPrintBounded
             "ElementAccess"
             (fabricate ())
