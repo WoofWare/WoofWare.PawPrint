@@ -2659,7 +2659,7 @@ module NativeRuntimeTypeQCall =
             // Arg 0: MethodTable* — already a closed RuntimeTypeHandleTarget. The .NET 10
             // wrapper short-circuits TypeDesc cases (byref/pointer/generic param) at the
             // managed level via `typeHandle.IsTypeDesc`, so we expect Closed Concrete /
-            // arrays / OpenGenericTypeDefinition here.
+            // arrays / open types here.
             let typeHandleTarget =
                 NativeCall.runtimeTypeHandleTargetOfEvalStackValue
                     operation
@@ -2684,22 +2684,19 @@ module NativeRuntimeTypeQCall =
                 match typeHandleTarget with
                 | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
                     RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-                | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                    failwith
-                        $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeQCall.fs:%s{__LINE__}; got %O{openConstructed}"
-                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity ->
-                    // CoreCLR's RuntimeTypeHandle::GetFields walks the canonical
-                    // (open-generic) MethodTable's FieldDescs. The resulting handles
-                    // carry `OpenGenericTypeDefinition` as the declaring target —
-                    // observably distinct from the closed-instantiation handles a
-                    // `typeof(G<int>)` walk would produce.
+                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
+                | RuntimeTypeHandleTarget.OpenConstructed (identity, _) ->
+                    // An open type has a MethodTable of its own, whose fields are its
+                    // definition's rows. The handles carry the receiver itself as the
+                    // declaring target, so `typeof(G<>)`, `typeof(G<int>)` and
+                    // `typeof(Derived<>).BaseType` each get handles of their own.
                     walkFieldsOfTypeDefinition
                         ctx.LoggerFactory
                         ctx.BaseClassTypes
                         operation
                         identity.AssemblyFullName
                         identity.TypeDefinition.Get
-                        (RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity)
+                        typeHandleTarget
                         state
                 | RuntimeTypeHandleTarget.GenericParameter (declaringType, position) ->
                     // The wrapper asserts !IsGenericVariable(type) before reaching us, so
@@ -2713,8 +2710,9 @@ module NativeRuntimeTypeQCall =
                 | RuntimeTypeHandleTarget.FunctionPointer _ ->
                     failwith
                         $"%s{operation}: TypeDesc target %O{typeHandleTarget} reached the QCall; the managed wrapper should have asserted before this point"
+                // An array has no FieldDescs, whatever its element.
                 | RuntimeTypeHandleTarget.Composite ((CompositeShape.OneDimArrayZero | CompositeShape.Array _), _) ->
-                    RuntimeTypeHandleTarget.refuseComposite operation typeHandleTarget
+                    state, []
                 | RuntimeTypeHandleTarget.Closed typeHandle ->
                     walkClosedTypeHandleFields ctx.LoggerFactory ctx.BaseClassTypes operation typeHandle state
 

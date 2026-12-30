@@ -171,9 +171,10 @@ module NativeRuntimeTypeHelpers =
     /// excluded. `declaringTarget` is the `RuntimeTypeHandleTarget` to record on
     /// each allocated `FieldHandle`: callers walking a closed type pass the
     /// `Closed` handle of that instantiation; callers walking an open generic
-    /// typedef pass `OpenGenericTypeDefinition`. CoreCLR observably distinguishes
+    /// typedef pass `OpenGenericTypeDefinition`; callers walking an open construction
+    /// of it pass that `OpenConstructed`. CoreCLR observably distinguishes
     /// these (`typeof(G<int>).GetField(...).FieldHandle` is incompatible with
-    /// `typeof(G<>)`'s) so the two cases produce distinct registry ids.
+    /// `typeof(G<>)`'s) so each case produces a registry id of its own.
     let walkFieldsOfTypeDefinition
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)

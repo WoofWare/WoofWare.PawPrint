@@ -18,7 +18,9 @@ type FieldHandle =
             /// rejects a mismatched declaring `RuntimeTypeHandle`. Mirror that here by
             /// keying on the full `RuntimeTypeHandleTarget` the caller supplied: a closed
             /// instantiation gets `Closed`; the open generic definition gets
-            /// `OpenGenericTypeDefinition`; and the two yield distinct registry ids.
+            /// `OpenGenericTypeDefinition`; an instantiation over at least one open argument,
+            /// such as a generic definition's base class, gets `OpenConstructed`; and each
+            /// yields a registry id of its own.
             DeclaringType : RuntimeTypeHandleTarget
             FieldHandle : ComparableFieldDefinitionHandle
         }
@@ -53,8 +55,8 @@ module FieldHandleRegistry =
     /// The assembly that defines the field a handle with this declaring type would name.
     ///
     /// Derived rather than supplied by the caller, because a `FieldDefinitionHandle` indexes the
-    /// tables of the assembly that *defines* the field and both declaring-type arms `getOrAllocate`
-    /// permits already pin that assembly. A separately-supplied name could therefore only agree
+    /// tables of the assembly that *defines* the field and every declaring-type arm `getOrAllocate`
+    /// permits already pins that assembly. A separately-supplied name could therefore only agree
     /// with this or be a bug — and the wrong one is easy to reach, since a caller resolving a
     /// `MemberReference` holds the *referencing* assembly, which is a different one. Supplying that
     /// would mint a second registry id for a field the guest already holds a handle to, breaking
@@ -74,17 +76,19 @@ module FieldHandleRegistry =
                 // handle that was never registered.
                 failwith
                     $"FieldHandleRegistry: declaring type %O{handle} has no registered ConcreteType, so the field's defining assembly cannot be determined"
-        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity -> identity.AssemblyFullName
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
+        | RuntimeTypeHandleTarget.OpenConstructed (identity, _) -> identity.AssemblyFullName
         | other ->
             // `getOrAllocate` refuses every other arm before reaching this.
             failwith
                 $"BUG: FieldHandleRegistry.definingAssemblyOf reached %O{other}, which getOrAllocate is supposed to have refused"
 
     /// Returns a (struct) System.RuntimeFieldHandle, with its contents (reference type) freshly allocated if necessary.
-    /// `declaringType` must be either `Closed` (a fully concrete declaring type — non-generic or
-    /// a particular closed instantiation) or `OpenGenericTypeDefinition` (the open generic typedef,
-    /// e.g. for `typeof(Foo&lt;&gt;).GetField`). Distinct targets allocate distinct registry ids,
-    /// matching CoreCLR's per-instantiation `RuntimeFieldHandle` identity. Type-parameter targets
+    /// `declaringType` must be `Closed` (a fully concrete declaring type — non-generic or
+    /// a particular closed instantiation), `OpenGenericTypeDefinition` (the open generic typedef,
+    /// e.g. for `typeof(Foo&lt;&gt;).GetField`) or `OpenConstructed` (an instantiation over open
+    /// arguments, e.g. for `typeof(Derived&lt;&gt;).BaseType.GetField`). Distinct targets allocate
+    /// distinct registry ids, one per exact instantiation. Type-parameter targets
     /// cannot own a field and are rejected.
     let getOrAllocate
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -99,9 +103,7 @@ module FieldHandleRegistry =
         match declaringType with
         | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
             RuntimeTypeHandleTarget.refuseMetadataQuery "FieldHandleRegistry.getOrAllocate" scopeAssembly
-        | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-            failwith
-                $"TODO: open constructed types are not handled at FieldHandleRegistry.fs:%s{__LINE__}; got %O{openConstructed}"
+        | RuntimeTypeHandleTarget.OpenConstructed _
         | RuntimeTypeHandleTarget.Closed _
         | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ -> ()
         | RuntimeTypeHandleTarget.GenericParameter _
@@ -109,13 +111,13 @@ module FieldHandleRegistry =
             // Generic-parameter declaring types cannot own a field: fields live on the
             // type that mentions the parameter, not on the parameter itself.
             failwith
-                $"FieldHandleRegistry.getOrAllocate: declaring type must be Closed or OpenGenericTypeDefinition, got %O{declaringType}"
+                $"FieldHandleRegistry.getOrAllocate: declaring type must be Closed, OpenGenericTypeDefinition or OpenConstructed, got %O{declaringType}"
         | RuntimeTypeHandleTarget.Composite _
         | RuntimeTypeHandleTarget.FunctionPointer _ ->
             // A byref, pointer or function pointer is a TypeDesc with no fields, and an array's
             // fields are synthesised rather than declared, so no FieldDefinitionHandle names one.
             failwith
-                $"FieldHandleRegistry.getOrAllocate: declaring type must be Closed or OpenGenericTypeDefinition, got %O{declaringType}"
+                $"FieldHandleRegistry.getOrAllocate: declaring type must be Closed, OpenGenericTypeDefinition or OpenConstructed, got %O{declaringType}"
 
         let runtimeFieldHandle (runtimeFieldInfoStub : ManagedHeapAddress) =
             // RuntimeFieldHandle is a struct; it contains one field, an IRuntimeFieldInfo

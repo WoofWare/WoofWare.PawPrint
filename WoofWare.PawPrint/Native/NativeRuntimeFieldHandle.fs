@@ -152,10 +152,11 @@ module NativeRuntimeFieldHandle =
             // PawPrint shares no field descriptions between instantiations (see
             // `AcquiresContextFromThis` below): a `FieldHandle` records the exact
             // `RuntimeTypeHandleTarget` it was minted against — `Closed` for any closed type,
-            // generic instantiations included, and `OpenGenericTypeDefinition` only for a
-            // handle taken from the generic definition itself — so the answer is that exact
+            // generic instantiations included, `OpenGenericTypeDefinition` only for a
+            // handle taken from the generic definition itself, and `OpenConstructed` for one
+            // taken from an instantiation over open arguments — so the answer is that exact
             // type. `NativeIntSource.MethodTablePtr` carries the full `RuntimeTypeHandleTarget`,
-            // so both arms surface directly.
+            // so every arm surfaces directly.
             let operation = "RuntimeFieldHandle.GetApproxDeclaringMethodTable"
 
             let fieldHandle =
@@ -165,6 +166,37 @@ module NativeRuntimeFieldHandle =
                 |> Option.defaultWith (fun () -> failwith $"%s{operation}: null field handle")
 
             let declaringTypeHandle = fieldHandle.GetDeclaringTypeHandle ()
+
+            match declaringTypeHandle with
+            | RuntimeTypeHandleTarget.OpenConstructed (definition, arguments) ->
+                let _, fieldInfo = FieldRvaData.fieldForHandle operation fieldHandle state
+
+                // `PopulateRtFields` exchanges the canonical form's static FieldDescs for the exact
+                // instantiation's only when that instantiation is closed, so an open construction
+                // shared over `__Canon` keeps the canonical ones. `AcquiresContextFromThis` is false
+                // of a static field, so the managed callers then compare `Base<__Canon>` exactly.
+                // Measured on real .NET, for a static field `s` of `Base<U[]>`:
+                // `GetFieldFromHandle(s.FieldHandle, s.DeclaringType.TypeHandle)` is an
+                // ArgumentException, where the exact type answered here would find the field.
+                if
+                    fieldInfo.IsStatic
+                    && arguments
+                       |> List.exists (
+                           IlMachineRuntimeMetadata.isSharedArgumentTarget
+                               ctx.BaseClassTypes
+                               state
+                               $"%s{operation}: an open construction of %O{definition}"
+                       )
+                then
+                    failwith
+                        $"TODO: %s{operation}: the static field %s{fieldInfo.Name} is declared by %O{declaringTypeHandle}, which CoreCLR shares over System.__Canon, and its answer is the canonical form; PawPrint does not model canonical forms"
+            | RuntimeTypeHandleTarget.Closed _
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+            | RuntimeTypeHandleTarget.GenericParameter _
+            | RuntimeTypeHandleTarget.MethodGenericParameter _
+            | RuntimeTypeHandleTarget.DynamicMethodsClass _
+            | RuntimeTypeHandleTarget.Composite _
+            | RuntimeTypeHandleTarget.FunctionPointer _ -> ()
 
             let state =
                 IlMachineState.pushToEvalStack'
@@ -272,10 +304,10 @@ module NativeRuntimeFieldHandle =
             let acquiresContextFromThis =
                 match fieldHandle.GetDeclaringTypeHandle () with
                 | RuntimeTypeHandleTarget.Closed _
-                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ -> false
+                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+                | RuntimeTypeHandleTarget.OpenConstructed _ -> false
                 | RuntimeTypeHandleTarget.GenericParameter _
                 | RuntimeTypeHandleTarget.MethodGenericParameter _
-                | RuntimeTypeHandleTarget.OpenConstructed _
                 | RuntimeTypeHandleTarget.DynamicMethodsClass _
                 | RuntimeTypeHandleTarget.Composite _
                 | RuntimeTypeHandleTarget.FunctionPointer _ as other ->

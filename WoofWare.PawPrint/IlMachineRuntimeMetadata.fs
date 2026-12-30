@@ -1,6 +1,7 @@
 namespace WoofWare.PawPrint
 
 open System
+open System.Collections.Generic
 open System.Collections.Immutable
 open System.Reflection
 open System.Reflection.Metadata
@@ -311,6 +312,53 @@ module IlMachineRuntimeMetadata =
                 |> Seq.exists (isSharedTypeArgument baseClassTypes state describe)
             else
                 true
+
+    /// `isSharedTypeArgument` for an argument that need not be closed. A type variable is its own
+    /// canonical form, so an instantiation over one is not shared on its account; an open class or
+    /// interface, and an array over anything, is a reference type like any other; and an open value
+    /// type is shared exactly when one of its own arguments is.
+    let isSharedArgumentTarget
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (describe : string)
+        (argument : RuntimeTypeHandleTarget)
+        : bool
+        =
+        let isValueType (identity : ResolvedTypeIdentity) : bool =
+            match state.LoadedAssembly identity.AssemblyFullName with
+            | Some assembly ->
+                LoadedTypeInfo.isValueType
+                    baseClassTypes
+                    state.TypeSystem._LoadedAssemblies
+                    assembly.TypeDefs.[identity.TypeDefinition.Get]
+            | None ->
+                failwith
+                    $"%s{describe} is instantiated with a type of the assembly %s{identity.AssemblyFullName}, which is not loaded"
+
+        // One argument can stand in several positions, at every level, so each is examined once.
+        let visited = HashSet<RuntimeTypeHandleTarget> HashIdentity.Reference
+
+        let rec go (argument : RuntimeTypeHandleTarget) : bool =
+            visited.Add argument
+            && (
+                match argument with
+                | RuntimeTypeHandleTarget.Closed handle -> isSharedTypeArgument baseClassTypes state describe handle
+                | RuntimeTypeHandleTarget.GenericParameter _
+                | RuntimeTypeHandleTarget.MethodGenericParameter _ -> false
+                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity -> not (isValueType identity)
+                | RuntimeTypeHandleTarget.OpenConstructed (identity, arguments) ->
+                    not (isValueType identity) || List.exists go arguments
+                | RuntimeTypeHandleTarget.Composite ((CompositeShape.OneDimArrayZero | CompositeShape.Array _), _) ->
+                    true
+                | RuntimeTypeHandleTarget.Composite ((CompositeShape.Byref | CompositeShape.Pointer), _)
+                | RuntimeTypeHandleTarget.FunctionPointer _ ->
+                    failwith
+                        $"TODO: %s{describe} is instantiated with %O{argument}, which is not a valid type argument; PawPrint does not model how CoreCLR refuses it"
+                | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
+                    RuntimeTypeHandleTarget.refuseMetadataQuery describe scopeAssembly
+            )
+
+        go argument
 
     /// Given a `RuntimeTypeHandleTarget`, resolve and return its parent's
     /// `RuntimeTypeHandleTarget`. Returns `None` only at `System.Object`.

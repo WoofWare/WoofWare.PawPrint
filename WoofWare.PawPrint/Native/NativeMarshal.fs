@@ -280,14 +280,35 @@ module NativeMarshal =
                         (CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim (int64 offset))))
                         ctx.Thread
                     |> NativeHandlerResult.completed
-            | RuntimeTypeHandleTarget.OpenConstructed _
+            | RuntimeTypeHandleTarget.OpenConstructed (definition, arguments) as declaringType ->
+                let isShared =
+                    arguments
+                    |> List.exists (
+                        IlMachineRuntimeMetadata.isSharedArgumentTarget
+                            ctx.BaseClassTypes
+                            state
+                            $"%s{operation}: an open construction of %O{definition}"
+                    )
+
+                if isShared then
+                    // The canonical form replaces each reference-type argument, open or not, by
+                    // `__Canon`, so it can hold no generic variable and then has a layout. Measured
+                    // on real .NET: `S<U[]>`, of two `int` fields, is answered from `S<__Canon>`,
+                    // and `S<KeyValuePair<U, string>>` is refused, naming
+                    // `S<KeyValuePair<U, __Canon>>`.
+                    failwith
+                        $"TODO: %s{operation}: %O{declaringType} is an instantiation shared over System.__Canon, whose native layout CoreCLR computes for the canonical form; PawPrint does not model canonical forms"
+
+                // Its own canonical form, and like the typical instantiation above it contains a
+                // generic variable.
+                raiseCannotMarshal operation ctx declaringType state
             | RuntimeTypeHandleTarget.GenericParameter _
             | RuntimeTypeHandleTarget.MethodGenericParameter _
             | RuntimeTypeHandleTarget.DynamicMethodsClass _
             | RuntimeTypeHandleTarget.Composite _
             | RuntimeTypeHandleTarget.FunctionPointer _ as other ->
-                // Reflection mints a field handle against a closed type or an open generic
-                // definition only; nothing else declares fields.
+                // `FieldHandleRegistry.getOrAllocate` refuses to mint a field handle against any of
+                // these, none of which declares fields.
                 failwith $"%s{operation}: a FieldDesc's declaring type cannot be %O{other}"
         | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
 
