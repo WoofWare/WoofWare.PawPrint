@@ -339,6 +339,24 @@ module ReflectedTypeTarget =
             let state, definition =
                 resolveDefinitionIdentity loggerFactory baseClassTypes assembly state genericDef
 
+            // CoreCLR refuses a head spelled as the wrong kind of type, and the target built below does
+            // not record the spelling, so it is checked here, as concretisation checks a closed one.
+            let spelled =
+                match genericDef with
+                | TypeDefn.FromDefinition (_, spelled)
+                | TypeDefn.FromReference (_, spelled) -> spelled
+                | _ -> System.Reflection.Metadata.SignatureTypeKind.Unknown
+
+            let state = IlMachineTypeResolution.loadBaseChain loggerFactory state definition
+
+            if
+                TypeResolution.spellingMismatches baseClassTypes state.TypeSystem._LoadedAssemblies definition spelled
+            then
+                TypeLoadRefusal.KindMismatch (definition, spelled)
+                |> TypeBindingFailure.Refused
+                |> Error
+                |> BindingStop.bound
+
             let state, argumentTargets =
                 ((state, []), args)
                 ||> Seq.fold (fun (state, acc) arg ->
