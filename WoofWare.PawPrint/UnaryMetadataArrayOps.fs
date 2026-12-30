@@ -331,9 +331,14 @@ module internal UnaryMetadataArrayOps =
 
         // ECMA-335 III.4.x runtime-assignment-compatibility gate (see
         // IlMachineStateExecution.checkArrayStoreVariance).
-        match
-            IlMachineStateExecution.checkArrayStoreVariance loggerFactory baseClassTypes thread arr contents state
-        with
+        let variance =
+            match zeroOfType with
+            | CliType.ObjectRef _ ->
+                IlMachineStateExecution.checkArrayStoreVariance loggerFactory baseClassTypes thread arr contents state
+            // The JIT stores a value with no check, whatever the array holds.
+            | _ -> IlMachineStateExecution.ArrayStoreVarianceCheck.Allowed state
+
+        match variance with
         | IlMachineStateExecution.ArrayStoreVarianceCheck.Refused state ->
             IlMachineStateExecution.raiseRuntimeException
                 loggerFactory
@@ -344,9 +349,8 @@ module internal UnaryMetadataArrayOps =
                 state
         | IlMachineStateExecution.ArrayStoreVarianceCheck.Allowed state ->
 
-        let contents = EvalStackValue.toCliTypeCoerced zeroOfType contents
-
-        IlMachineState.setArrayValue arr contents index state
+        state
+        |> ArrayElementAccess.store baseClassTypes "stelem" zeroOfType arr index contents
         |> IlMachineState.advanceProgramCounter thread
         |> Tuple.withRight WhatWeDid.Executed
 
@@ -368,7 +372,8 @@ module internal UnaryMetadataArrayOps =
         | ArrayElementOperands.Faulted (state, whatWeDid) -> state, whatWeDid
         | ArrayElementOperands.InRange (arr, index) ->
 
-        let toPush = ManagedHeap.getArrayValue arr index state.ManagedHeap
+        let toPush, state =
+            ArrayElementAccess.loadNamed baseClassTypes "ldelem" concreteTypeHandle arr index state
 
         IlMachineState.pushToEvalStack toPush thread state
         |> IlMachineState.advanceProgramCounter thread

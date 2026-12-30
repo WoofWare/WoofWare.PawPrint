@@ -11,12 +11,9 @@ namespace ArrayPrimitiveLikeElementReadTest
 
     // `newarr` zero-fills cells with the element type's *declared* CliType: `CliType.Bool` for
     // bool[], and a primitive-like value type for nint[]/nuint[]/enum arrays. The concrete-width
-    // `ldelem.*` opcodes must accept these declared forms, not only `CliType.Numeric`; and
-    // since `stelem.*` stamps the opcode's raw primitive over the cell, only a read of a
-    // still-declared-form cell (a fresh array, or one just cleared) exercises this.
+    // `ldelem.*` opcodes must accept these declared forms, not only `CliType.Numeric`.
     //
-    // Every read below is a plain `ldelem.*` on an array; no Span, no byref, no generics. The
-    // read-before-any-write cases are the ones at stake.
+    // Every read below is a plain `ldelem.*` on an array; no Span, no byref, no generics.
     class Program
     {
         static int Main(string[] args)

@@ -316,10 +316,10 @@ module ConcreteVirtualDispatch =
         //
         // That is safe even for the mutating slots, because the store check does not consult
         // this `T`: `SZArrayHelper.set_Item<T>` bottoms out in a `stelem`, and
-        // `UnaryMetadataArrayOps.executeStelem` uses the token-resolved element type only to
-        // pick a coercion target, delegating the ArrayTypeMismatchException decision to
-        // `checkArrayStoreVariance`, which reads the array's real allocation-time element type
-        // and the stored value's real runtime type. So
+        // `UnaryMetadataArrayOps.executeStelem` takes from the token-resolved element type only
+        // where and what it writes, and that it is a reference at all. It leaves the
+        // ArrayTypeMismatchException decision to `checkArrayStoreVariance`, which reads the
+        // array's real allocation-time element type and the stored value's real runtime type. So
         // `((IList<object>) new string[3])[0] = new object()` still throws.
         //
         let theT =

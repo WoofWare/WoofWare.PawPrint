@@ -1,0 +1,635 @@
+namespace WoofWare.PawPrint.Test
+
+open System
+open System.IO
+open System.Reflection
+open System.Reflection.Emit
+open FsUnitTyped
+open NUnit.Framework
+
+/// `ldelem` and `stelem` whose instruction names another element type than the array holds,
+/// against the real runtime.
+///
+/// The JIT takes the width and kind of the access from the instruction, and the address is
+/// `index * sizeof(the instruction's type)` bytes into the array's data; only the bounds check
+/// is about the array, whose own length the index is compared with. No C# compiler emits such an
+/// access, and no verifier admits one.
+[<RequireQualifiedAccess>]
+module internal ElementAccessWidth =
+
+    /// Each short form: the suffix its methods are named with, its load, its store where there is
+    /// one of its own (the unsigned loads have none), and the C# stack type it loads and stores.
+    let private shortForms : (string * OpCode * OpCode option * Type) list =
+        [
+            "I1", OpCodes.Ldelem_I1, Some OpCodes.Stelem_I1, typeof<int>
+            "U1", OpCodes.Ldelem_U1, None, typeof<int>
+            "I2", OpCodes.Ldelem_I2, Some OpCodes.Stelem_I2, typeof<int>
+            "U2", OpCodes.Ldelem_U2, None, typeof<int>
+            "I4", OpCodes.Ldelem_I4, Some OpCodes.Stelem_I4, typeof<int>
+            "U4", OpCodes.Ldelem_U4, None, typeof<int>
+            "I8", OpCodes.Ldelem_I8, Some OpCodes.Stelem_I8, typeof<int64>
+            "I", OpCodes.Ldelem_I, Some OpCodes.Stelem_I, typeof<nativeint>
+            "R4", OpCodes.Ldelem_R4, Some OpCodes.Stelem_R4, typeof<float32>
+            "R8", OpCodes.Ldelem_R8, Some OpCodes.Stelem_R8, typeof<float>
+        ]
+
+    /// Enums over the primitives PawPrint leaves wrapped in the enum's `value__`, which no C# source
+    /// can declare.
+    let private wrappedEnums : (string * Type) list =
+        [
+            "NIntEnum", typeof<nativeint>
+            "NUIntEnum", typeof<unativeint>
+            "BoolEnum", typeof<bool>
+            "CharEnum", typeof<char>
+        ]
+
+    /// `El`, a static class whose methods take the array as a `System.Array` and hand it to one
+    /// instruction: `Load<T>(Array, int)` and `Store<T>(Array, int, T)` to `ldelem !!T` and
+    /// `stelem !!T`, and `Load<form>` and `Store<form>` to each of `shortForms`. `NotLoaded<T>(Array,
+    /// int)` complements what `ldelem !!T` pushes, as a native int, and `StoreInt32<T>(Array, int,
+    /// int)` gives `stelem !!T` an int32. `LoadPointer` and `StorePointer` name `int*`, and `StoreI1Of<T>` gives `stelem.i1` a `T`. Beside it are `wrappedEnums`.
+    let fabricate () : byte[] =
+        let builder =
+            PersistedAssemblyBuilder (AssemblyName "ElementAccess", typeof<obj>.Assembly)
+
+        let modul = builder.DefineDynamicModule "ElementAccess"
+
+        for name, underlying in wrappedEnums do
+            modul.DefineEnum(name, TypeAttributes.Public, underlying).CreateType ()
+            |> ignore<Type>
+
+        let el =
+            modul.DefineType ("El", TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed)
+
+        let attributes = MethodAttributes.Public ||| MethodAttributes.Static
+
+        let emitLoad (il : ILGenerator) (emit : ILGenerator -> unit) : unit =
+            il.Emit OpCodes.Ldarg_0
+            il.Emit OpCodes.Ldarg_1
+            emit il
+            il.Emit OpCodes.Ret
+
+        let emitStore (il : ILGenerator) (emit : ILGenerator -> unit) : unit =
+            il.Emit OpCodes.Ldarg_0
+            il.Emit OpCodes.Ldarg_1
+            il.Emit OpCodes.Ldarg_2
+            emit il
+            il.Emit OpCodes.Ret
+
+        let load = el.DefineMethod ("Load", attributes)
+        let t = (load.DefineGenericParameters [| "T" |]).[0] :> Type
+        load.SetReturnType t
+        load.SetParameters [| typeof<Array> ; typeof<int> |]
+        emitLoad (load.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Ldelem, t))
+
+        let store = el.DefineMethod ("Store", attributes)
+        let t = (store.DefineGenericParameters [| "T" |]).[0] :> Type
+        store.SetReturnType typeof<Void>
+        store.SetParameters [| typeof<Array> ; typeof<int> ; t |]
+        emitStore (store.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Stelem, t))
+
+        let notLoaded = el.DefineMethod ("NotLoaded", attributes)
+        let t = (notLoaded.DefineGenericParameters [| "T" |]).[0] :> Type
+        notLoaded.SetReturnType typeof<nativeint>
+        notLoaded.SetParameters [| typeof<Array> ; typeof<int> |]
+
+        emitLoad
+            (notLoaded.GetILGenerator ())
+            (fun il ->
+                il.Emit (OpCodes.Ldelem, t)
+                il.Emit OpCodes.Not
+            )
+
+        let storeInt32 = el.DefineMethod ("StoreInt32", attributes)
+        let t = (storeInt32.DefineGenericParameters [| "T" |]).[0] :> Type
+        storeInt32.SetReturnType typeof<Void>
+        storeInt32.SetParameters [| typeof<Array> ; typeof<int> ; typeof<int> |]
+        emitStore (storeInt32.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Stelem, t))
+
+        let storeI1Of = el.DefineMethod ("StoreI1Of", attributes)
+        let t = (storeI1Of.DefineGenericParameters [| "T" |]).[0] :> Type
+        storeI1Of.SetReturnType typeof<Void>
+        storeI1Of.SetParameters [| typeof<Array> ; typeof<int> ; t |]
+        emitStore (storeI1Of.GetILGenerator ()) (fun il -> il.Emit OpCodes.Stelem_I1)
+
+        let pointer = typeof<int>.MakePointerType ()
+
+        let loadPointer =
+            el.DefineMethod ("LoadPointer", attributes, typeof<nativeint>, [| typeof<Array> ; typeof<int> |])
+
+        emitLoad (loadPointer.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Ldelem, pointer))
+
+        let storePointer =
+            el.DefineMethod (
+                "StorePointer",
+                attributes,
+                typeof<Void>,
+                [| typeof<Array> ; typeof<int> ; typeof<nativeint> |]
+            )
+
+        emitStore (storePointer.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Stelem, pointer))
+
+        let loadRef =
+            el.DefineMethod ("LoadRef", attributes, typeof<obj>, [| typeof<Array> ; typeof<int> |])
+
+        emitLoad (loadRef.GetILGenerator ()) (fun il -> il.Emit OpCodes.Ldelem_Ref)
+
+        let storeRef =
+            el.DefineMethod ("StoreRef", attributes, typeof<Void>, [| typeof<Array> ; typeof<int> ; typeof<obj> |])
+
+        emitStore (storeRef.GetILGenerator ()) (fun il -> il.Emit OpCodes.Stelem_Ref)
+
+        for name, ldelem, stelem, stackType in shortForms do
+            let load =
+                el.DefineMethod ("Load" + name, attributes, stackType, [| typeof<Array> ; typeof<int> |])
+
+            emitLoad (load.GetILGenerator ()) (fun il -> il.Emit ldelem)
+
+            match stelem with
+            | None -> ()
+            | Some stelem ->
+                let store =
+                    el.DefineMethod (
+                        "Store" + name,
+                        attributes,
+                        typeof<Void>,
+                        [| typeof<Array> ; typeof<int> ; stackType |]
+                    )
+
+                emitStore (store.GetILGenerator ()) (fun il -> il.Emit stelem)
+
+        el.CreateType () |> ignore<Type>
+
+        use image = new MemoryStream ()
+        builder.Save image
+        image.ToArray ()
+
+    /// The element types swept, as C# spells them. An access is made at each of these over an array
+    /// of each of these.
+    let elementTypes : string list =
+        [
+            "sbyte"
+            "byte"
+            "bool"
+            "short"
+            "ushort"
+            "char"
+            "int"
+            "uint"
+            "long"
+            "ulong"
+            "nint"
+            "nuint"
+            "float"
+            "double"
+            "ByteEnum"
+            "IntEnum"
+            "LongEnum"
+            "TwoShorts"
+            "TwoInts"
+            "OneFloat"
+            "TwoLongs"
+            "Three"
+        ]
+        @ List.map fst wrappedEnums
+
+    let driver (body : string) : string =
+        $$"""
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+public enum ByteEnum : byte { A }
+public enum IntEnum : int { A }
+public enum LongEnum : long { A }
+public struct TwoShorts { public short A, B; }
+public struct TwoInts { public int A, B; }
+public struct OneFloat { public float F; }
+public struct TwoLongs { public long A, B; }
+public struct Three { public byte A, B, C; }
+public unsafe struct BesidePointer { public int A, B; public int* P; }
+// The runtime lays the reference out first, so A and B are the third and fourth ints.
+public struct BesideNativeInt { public int A, B; public nint N; }
+public struct BesideReference { public int A, B; public object O; }
+
+public static class Driver
+{
+    // Long enough that the widest access fits an array of the narrowest element.
+    const int Length = 16;
+
+    // The elements accessed: two at which the strides have fallen out of step, and the last.
+    static int[] Indices<E>(int size)
+    {
+        int last = Math.Min(Length, Length * Unsafe.SizeOf<E>() / size) - 1;
+        if (last < 0) throw new Exception("no element of this size fits");
+        return last <= 1 ? new[] { last } : last == 2 ? new[] { 1, 2 } : new[] { 1, 2, last };
+    }
+
+    // Never 0x7f or 0xff, so that no float32 or double these bytes spell is a NaN, whose payload a
+    // conversion between the two widths may change. The top bit is set in some, so that a load that
+    // sign-extends differs from one that does not.
+    static byte[] Pattern(int count, int seed)
+    {
+        var bytes = new byte[count];
+        for (int i = 0; i < count; i++)
+        {
+            byte b = (byte)(i * 53 + seed);
+            bytes[i] = (b & 0x7f) == 0x7f ? (byte)0x5a : b;
+        }
+        return bytes;
+    }
+
+    static Span<byte> BytesOf<T>(T[] a) where T : struct => MemoryMarshal.AsBytes(new Span<T>(a));
+
+    // The bytes of a filled array of `E`, which nothing may change.
+    static class Image<E> { public static readonly byte[] Bytes = Pattern(Length * Unsafe.SizeOf<E>(), 11); }
+
+    static readonly byte[] Payload = Pattern(16, 131);
+
+    static E[] Filled<E>() where E : struct
+    {
+        var a = new E[Length];
+        Image<E>.Bytes.AsSpan().CopyTo(BytesOf(a));
+        return a;
+    }
+
+    static bool Holds<E>(E[] a, byte[] expected) where E : struct => BytesOf(a).SequenceEqual(expected);
+
+    // Whether element `i` at a width of `size` lies inside an array of `E`.
+    static bool Inside<E>(int i, int size) => (i + 1) * size <= Length * Unsafe.SizeOf<E>();
+
+    // The bytes a filled array of `E` holds after `size` bytes of `value` are stored at element `i`.
+    static byte[] After<E>(int i, int size, byte[] value)
+    {
+        var expected = Image<E>.Bytes.AsSpan().ToArray();
+        Array.Copy(value, 0, expected, i * size, size);
+        return expected;
+    }
+
+    static int Token<E, T>(int code) where E : struct where T : struct
+    {
+        int size = Unsafe.SizeOf<T>();
+        foreach (int i in Indices<E>(size))
+        {
+            var a = Filled<E>();
+            var before = Image<E>.Bytes;
+            var loaded = new T[] { El.Load<T>(a, i) };
+            if (!BytesOf(loaded).SequenceEqual(before.AsSpan(i * size, size))) return code + i;
+            if (!Holds(a, before)) return code + 20 + i;
+
+            var value = new T[1];
+            Payload.AsSpan(0, size).CopyTo(BytesOf(value));
+            El.Store<T>(a, i, value[0]);
+            if (!Holds(a, After<E>(i, size, Payload))) return code + 40 + i;
+        }
+        return 0;
+    }
+
+    static int Short<E>() where E : struct
+    {
+        var indices = new HashSet<int>();
+        foreach (int size in new[] { 1, 2, 4, 8 }) indices.UnionWith(Indices<E>(size));
+        foreach (int i in indices)
+        {
+            var b = Image<E>.Bytes;
+            var v = Payload;
+
+            if (Inside<E>(i, 1))
+            {
+                if (El.LoadI1(Filled<E>(), i) != (sbyte)b[i]) return 100 + i;
+                if (El.LoadU1(Filled<E>(), i) != b[i]) return 110 + i;
+                // The bits above the width stored are dropped.
+                var a = Filled<E>();
+                El.StoreI1(a, i, BitConverter.ToInt32(v, 0));
+                if (!Holds(a, After<E>(i, 1, v))) return 120 + i;
+            }
+
+            if (Inside<E>(i, 2))
+            {
+                if (El.LoadI2(Filled<E>(), i) != BitConverter.ToInt16(b, i * 2)) return 200 + i;
+                if (El.LoadU2(Filled<E>(), i) != BitConverter.ToUInt16(b, i * 2)) return 210 + i;
+                var a = Filled<E>();
+                El.StoreI2(a, i, BitConverter.ToInt32(v, 0));
+                if (!Holds(a, After<E>(i, 2, v))) return 220 + i;
+            }
+
+            if (Inside<E>(i, 4))
+            {
+                if (El.LoadI4(Filled<E>(), i) != BitConverter.ToInt32(b, i * 4)) return 400 + i;
+                if (El.LoadU4(Filled<E>(), i) != BitConverter.ToInt32(b, i * 4)) return 410 + i;
+                if (El.LoadR4(Filled<E>(), i) != BitConverter.ToSingle(b, i * 4)) return 420 + i;
+                var a = Filled<E>();
+                El.StoreI4(a, i, BitConverter.ToInt32(v, 0));
+                if (!Holds(a, After<E>(i, 4, v))) return 430 + i;
+                a = Filled<E>();
+                El.StoreR4(a, i, BitConverter.ToSingle(v, 0));
+                if (!Holds(a, After<E>(i, 4, v))) return 440 + i;
+            }
+
+            if (Inside<E>(i, 8))
+            {
+                if (El.LoadI8(Filled<E>(), i) != BitConverter.ToInt64(b, i * 8)) return 800 + i;
+                if (El.LoadI(Filled<E>(), i) != (nint)BitConverter.ToInt64(b, i * 8)) return 810 + i;
+                if (El.LoadR8(Filled<E>(), i) != BitConverter.ToDouble(b, i * 8)) return 820 + i;
+                var a = Filled<E>();
+                El.StoreI8(a, i, BitConverter.ToInt64(v, 0));
+                if (!Holds(a, After<E>(i, 8, v))) return 830 + i;
+                a = Filled<E>();
+                El.StoreI(a, i, (nint)BitConverter.ToInt64(v, 0));
+                if (!Holds(a, After<E>(i, 8, v))) return 840 + i;
+                a = Filled<E>();
+                El.StoreR8(a, i, BitConverter.ToDouble(v, 0));
+                if (!Holds(a, After<E>(i, 8, v))) return 850 + i;
+            }
+        }
+        return 0;
+    }
+
+    static bool OutOfRange(Action act)
+    {
+        try { act(); }
+        catch (IndexOutOfRangeException) { return true; }
+        return false;
+    }
+
+    public static int Main(string[] args)
+    {
+{{body}}
+    }
+}
+"""
+
+    /// Make an access by token at every one of `elementTypes` over an array of `arrayOf`.
+    let sweepTokenForm (arrayOf : string) : unit =
+        let body =
+            [
+                yield "        int r;"
+
+                for i, accessedAs in List.indexed elementTypes do
+                    yield $"        r = Token<%s{arrayOf}, %s{accessedAs}>(%d{(i + 1) * 1000}); if (r != 0) return r;"
+
+                yield "        return 0;"
+            ]
+            |> String.concat "\n"
+
+        FabricatedGuest.run "ElementAccess" (fabricate ()) $"Token%s{arrayOf}Driver" (driver body) 0
+
+    /// Make an access by every short form over an array of `arrayOf`.
+    let sweepShortForms (arrayOf : string) : unit =
+        FabricatedGuest.run
+            "ElementAccess"
+            (fabricate ())
+            $"Short%s{arrayOf}Driver"
+            (driver $"        return Short<%s{arrayOf}>();")
+            0
+
+/// Every form of `ldelem` and `stelem`, over an array of each of `ElementAccessWidth.elementTypes`.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+[<Category("Guest")>]
+[<Explicit>]
+module TestElementAccessWidthSweep =
+
+    let arrayElementTypes : string list = ElementAccessWidth.elementTypes
+
+    [<TestCaseSource(nameof arrayElementTypes)>]
+    let ``a token form reads and writes its own type's bytes at its own stride`` (arrayOf : string) : unit =
+        ElementAccessWidth.sweepTokenForm arrayOf
+
+    [<TestCaseSource(nameof arrayElementTypes)>]
+    let ``a short form reads and writes its own width at its own stride`` (arrayOf : string) : unit =
+        ElementAccessWidth.sweepShortForms arrayOf
+
+/// The accesses `TestElementAccessWidthSweep` makes, over a few array types, and the ones it does not
+/// make: what is refused, and what a pointer or an enum over a native int does.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+module TestFabricatedElementAccessWidth =
+
+    let private fabricate : unit -> byte[] = ElementAccessWidth.fabricate
+    let private driver : string -> string = ElementAccessWidth.driver
+
+    [<TestCase("byte")>]
+    [<TestCase("float")>]
+    [<TestCase("NIntEnum")>]
+    let ``a token form reads and writes its own type's bytes at its own stride`` (arrayOf : string) : unit =
+        ElementAccessWidth.sweepTokenForm arrayOf
+
+    [<TestCase("int")>]
+    [<TestCase("nint")>]
+    [<TestCase("Three")>]
+    let ``a short form reads and writes its own width at its own stride`` (arrayOf : string) : unit =
+        ElementAccessWidth.sweepShortForms arrayOf
+
+    /// An `int[]` of two has eight bytes, so a byte at index 2 is inside its data and outside its
+    /// bounds.
+    [<Test>]
+    let ``the index is compared with the array's own length`` () : unit =
+        let body =
+            """
+        var a = new int[] { 1, 2 };
+        if (!OutOfRange(() => El.Load<byte>(a, 2))) return 1;
+        if (!OutOfRange(() => El.Store<byte>(a, 2, 9))) return 2;
+        if (!OutOfRange(() => El.LoadI1(a, 2))) return 3;
+        if (!OutOfRange(() => El.StoreI1(a, 2, 9))) return 4;
+        if (!OutOfRange(() => El.LoadI8(a, 2))) return 5;
+        return a[0] == 1 && a[1] == 2 ? 0 : 6;
+"""
+
+        FabricatedGuest.run "ElementAccess" (fabricate ()) "OwnLengthDriver" (driver body) 0
+
+    [<Test>]
+    let ``a native int enum is accessed as the native int it is`` () : unit =
+        let body =
+            """
+        var ints = new nint[] { 0, 5 };
+        if (El.NotLoaded<NIntEnum>(ints, 1) != ~(nint)5) return 1;
+        nint handle = typeof(int).TypeHandle.Value;
+        var enums = new NIntEnum[2];
+        El.StoreI(enums, 1, handle);
+        if (El.LoadI(enums, 1) != handle) return 2;
+        if (El.LoadI(enums, 0) != 0) return 3;
+        El.Store<NIntEnum>(ints, 0, El.Load<NIntEnum>(enums, 1));
+        if (ints[0] != handle) return 4;
+        El.StoreI(enums, 0, 5);
+        if (El.NotLoaded<NIntEnum>(enums, 0) != ~(nint)5) return 5;
+        El.Store<NIntEnum>(enums, 1, El.Load<NIntEnum>(enums, 0));
+        return El.LoadI(enums, 1) == 5 ? 0 : 6;
+"""
+
+        FabricatedGuest.run "ElementAccess" (fabricate ()) "NativeIntEnumDriver" (driver body) 0
+
+    [<TestCase("nint")>]
+    [<TestCase("long")>]
+    [<TestCase("NIntEnum")>]
+    [<TestCase("int*")>]
+    let ``a pointer token accesses any array of 8-byte integers`` (arrayOf : string) : unit =
+        let body =
+            [
+                $"        var a = new %s{arrayOf}[2];"
+                "        nint handle = typeof(int).TypeHandle.Value;"
+                "        El.StorePointer(a, 1, 42);"
+                "        if (El.LoadPointer(a, 1) != 42 || El.LoadI(a, 1) != 42 || El.LoadI8(a, 1) != 42) return 1;"
+                "        El.StorePointer(a, 0, handle);"
+                "        if (El.LoadPointer(a, 0) != handle || El.LoadI(a, 0) != handle) return 2;"
+                "        El.StoreI(a, 1, handle);"
+                "        if (El.LoadPointer(a, 1) != handle) return 3;"
+                "        return (nint)El.LoadI8(a, 1) == handle ? 0 : 4;"
+            ]
+            |> String.concat "\n"
+
+        FabricatedGuest.run
+            "ElementAccess"
+            (fabricate ())
+            "PointerTokenDriver"
+            ((driver body).Replace ("public static class Driver", "public static unsafe class Driver"))
+            0
+
+    [<Test>]
+    let ``a field beside a pointer or a reference is accessed at its own width`` () : unit =
+        let body =
+            """
+        int x = 7;
+        var p = new BesidePointer[2];
+        p[0].P = &x; p[1].P = &x;
+        El.StoreI4(p, 0, 11); El.StoreI4(p, 1, 12);
+        if (p[0].A != 11 || p[0].B != 12 || *p[0].P != 7) return 1;
+        if (El.LoadI4(p, 0) != 11 || El.LoadI4(p, 1) != 12) return 2;
+
+        var o = new object();
+        var r = new BesideReference[4];
+        r[0].O = o;
+        El.StoreI4(r, 2, 21); El.StoreI4(r, 3, 22);
+        if (r[0].A != 21 || r[0].B != 22 || !ReferenceEquals(r[0].O, o)) return 3;
+        return El.LoadI4(r, 2) == 21 && El.LoadI4(r, 3) == 22 ? 0 : 4;
+"""
+
+        FabricatedGuest.run
+            "ElementAccess"
+            (fabricate ())
+            "BesidePointerDriver"
+            ((driver body).Replace ("public static class Driver", "public static unsafe class Driver"))
+            0
+
+    /// Every form that stores 8 bytes, over a pointer field, a native int field and two ints, each of
+    /// which held something else before.
+    [<TestCase("address")>]
+    [<TestCase("handle")>]
+    [<TestCase("number")>]
+    let ``a pointer is stored where it is not a whole element`` (value : string) : unit =
+        let body =
+            """
+        int n = 7, old = 8;
+        nint address = (nint)(&n), handle = typeof(int).TypeHandle.Value, number = unchecked((nint)0x1234567890);
+        nint v = VALUE;
+        var stores = new Action<Array>[]
+        {
+            a => El.StorePointer(a, 1, v), a => El.StoreI(a, 1, v), a => El.StoreI8(a, 1, (long)v),
+            a => El.Store<nint>(a, 1, v), a => El.Store<nuint>(a, 1, (nuint)v), a => El.Store<long>(a, 1, (long)v),
+        };
+        for (int i = 0; i < stores.Length; i++)
+        {
+            var p = new BesidePointer[2];
+            p[0].A = 1; p[0].B = 2; p[0].P = &old;
+            stores[i](p);
+            if ((nint)p[0].P != v || p[0].A != 1 || p[0].B != 2 || p[1].P != null) return 10 + i;
+            if (El.LoadPointer(p, 1) != v || El.LoadI(p, 1) != v) return 20 + i;
+
+            var q = new BesideNativeInt[2];
+            q[0].A = 1; q[0].B = 2; q[0].N = (nint)(&old);
+            stores[i](q);
+            if (q[0].N != v || q[0].A != 1 || q[0].B != 2 || q[1].N != 0) return 30 + i;
+            if (El.LoadPointer(q, 1) != v || (nint)El.LoadI8(q, 1) != v) return 40 + i;
+
+            if ("VALUE" != "number") continue;
+            var ints = new int[] { 1, 2, 3, 4 };
+            stores[i](ints);
+            if (ints[0] != 1 || ints[1] != 2 || ints[2] != 0x34567890 || ints[3] != 0x12) return 50 + i;
+            if (El.LoadPointer(ints, 1) != v || El.LoadI(ints, 1) != v) return 60 + i;
+        }
+        return n == 7 && old == 8 ? 0 : 1;
+"""
+
+        FabricatedGuest.run
+            "ElementAccess"
+            (fabricate ())
+            "PointerWithinElementDriver"
+            ((driver (body.Replace ("VALUE", value)))
+                .Replace ("public static class Driver", "public static unsafe class Driver"))
+            0
+
+    let private refusedByPawPrint (message : string) (outcome : FabricatedOutcome) : unit =
+        match outcome with
+        | FabricatedOutcome.Failed e -> e.ToString () |> shouldContainText message
+        | FabricatedOutcome.Exited code -> failwith $"PawPrint served the access, exiting %d{code}"
+
+    /// What the upper half of the element becomes depends on what the JIT left in the register.
+    [<TestCase("nint", "nint")>]
+    [<TestCase("NIntEnum", "nint")>]
+    [<TestCase("NIntEnum", "int")>]
+    [<TestCase("long", "nint")>]
+    [<TestCase("long", "long")>]
+    let ``an int32 stored as 8 bytes is refused`` (accessedAs : string) (arrayOf : string) : unit =
+        FabricatedGuest.runOnPawPrintBounded
+            "ElementAccess"
+            (fabricate ())
+            "Int32AsNativeIntDriver"
+            (driver $"        El.StoreInt32<%s{accessedAs}>(new %s{arrayOf}[4], 1, -1); return 0;")
+            50_000_000L
+        |> refusedByPawPrint "the upper 32 bits have no defined value"
+
+    /// What real .NET stores varies from run to run: the JIT does not take the struct's first field.
+    [<TestCase("int")>]
+    [<TestCase("byte")>]
+    let ``a struct stored by an instruction naming a primitive is refused`` (arrayOf : string) : unit =
+        FabricatedGuest.runOnPawPrintBounded
+            "ElementAccess"
+            (fabricate ())
+            "StructAsPrimitiveDriver"
+            (driver $"        El.StoreI1Of(new %s{arrayOf}[4], 1, new Three {{ A = 2, B = 3, C = 4 }}); return 0;")
+            50_000_000L
+        |> refusedByPawPrint "stores a struct as the primitive"
+
+    /// A `RuntimeTypeHandle` is a struct whose one field is a reference.
+    [<Test>]
+    let ``a reference is not stored into an array of structs that hold one`` () : unit =
+        let body =
+            """
+        try { El.StoreRef(new RuntimeTypeHandle[1], 0, new object()); }
+        catch (ArrayTypeMismatchException) { return 7; }
+        return 0;
+"""
+
+        let onHost, onPawPrint =
+            FabricatedGuest.runOnBoth "ElementAccess" (fabricate ()) "ReferenceAmongStructsDriver" (driver body)
+
+        onHost |> shouldEqual (RealRuntimeResult.NormalExit 7)
+        onPawPrint |> refusedByPawPrint "only one of the two is an object reference"
+
+    /// Real .NET compares the index with the array's length alone, so it reads, or overwrites,
+    /// whatever the heap holds after the array. The driver is therefore run on PawPrint alone.
+    [<TestCase("El.LoadI8(a, 1);")>]
+    [<TestCase("El.StoreI8(a, 1, 5L);")>]
+    [<TestCase("El.Load<TwoInts>(a, 1);")>]
+    [<TestCase("El.Store<TwoLongs>(a, 0, default);")>]
+    let ``an access that runs past the end of the array's data is refused`` (access : string) : unit =
+        let body =
+            [
+                "        var a = new int[] { 1, 2 };"
+                $"        %s{access}"
+                "        return 0;"
+            ]
+            |> String.concat "\n"
+
+        let outcome =
+            FabricatedGuest.runOnPawPrintBounded
+                "ElementAccess"
+                (fabricate ())
+                "PastEndDriver"
+                (driver body)
+                50_000_000L
+
+        match outcome with
+        | FabricatedOutcome.Failed e -> e.ToString () |> shouldContainText "past the end of the array's data"
+        | FabricatedOutcome.Exited code -> failwith $"PawPrint made up what follows an array, exiting %d{code}"

@@ -1357,17 +1357,11 @@ module NullaryIlOp =
         |> Tuple.withRight WhatWeDid.Executed
         |> ExecutionResult.stepped
 
-    /// Read an array element and project it to the width and signedness that the concrete-width
-    /// `ldelem.*` opcode is asking for.
-    ///
-    /// Array cells hold the element type's *declared* `CliType` — `CliType.Bool` for `bool[]`,
-    /// `CliType.Char` for `char[]`, a primitive-like value type for `nint[]`/`nuint[]`/enum
-    /// arrays — which is the same representation locals, fields and statics use. The opcode is
-    /// asking for a *view* of that cell at a given width.
+    /// Load an array element at the type a short-form `ldelem.*` names.
     let internal ldElem
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
-        (targetCliType : CliType)
+        (accessed : CliType)
         (index : EvalStackValue)
         (arr : EvalStackValue)
         (currentThread : ThreadId)
@@ -1378,19 +1372,11 @@ module NullaryIlOp =
         | ArrayElementOperands.Faulted (state, whatWeDid) -> ExecutionResult.stepped (state, whatWeDid)
         | ArrayElementOperands.InRange (arrAddr, index) ->
 
-        let value = IlMachineState.getArrayValue arrAddr index state
-
-        // The identical two-step projection `executeLdind` performs: `ofCliType` canonically
-        // widens the stored form (flattening `Bool`, `Char` and primitive-like wrappers to
-        // their underlying primitive), and `toCliTypeCoerced` narrows that to the requested
-        // template.
-        let coerced =
-            value
-            |> EvalStackValue.ofCliType
-            |> EvalStackValue.toCliTypeCoerced targetCliType
+        let loaded =
+            ArrayElementAccess.load baseClassTypes "ldelem" accessed arrAddr index state
 
         state
-        |> IlMachineState.pushToEvalStack coerced currentThread
+        |> IlMachineState.pushToEvalStack loaded currentThread
         |> IlMachineState.advanceProgramCounter currentThread
         |> Tuple.withRight WhatWeDid.Executed
         |> ExecutionResult.stepped
@@ -1413,10 +1399,11 @@ module NullaryIlOp =
                 $"Endfilter: refusing to decide whether managed pointer %O{ptr}, truncated to 32 bits, is the filter result 1; that depends on the container's address, which PawPrint does not model"
         | value -> failwith $"Endfilter requires an int32 result on the stack; got %O{value}"
 
-    /// Store into an array element, coercing to the array's *declared* element type.
+    /// Store into an array element at the type a short-form `stelem.*` names.
     let internal stElem
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (accessed : CliType)
         (value : EvalStackValue)
         (index : EvalStackValue)
         (arr : EvalStackValue)
@@ -1431,15 +1418,20 @@ module NullaryIlOp =
 
         // ECMA-335 III.4.x runtime-assignment-compatibility gate (see
         // IlMachineStateExecution.checkArrayStoreVariance).
-        match
-            IlMachineStateExecution.checkArrayStoreVariance
-                loggerFactory
-                baseClassTypes
-                currentThread
-                arrAddr
-                value
-                state
-        with
+        let variance =
+            match accessed with
+            | CliType.ObjectRef _ ->
+                IlMachineStateExecution.checkArrayStoreVariance
+                    loggerFactory
+                    baseClassTypes
+                    currentThread
+                    arrAddr
+                    value
+                    state
+            // The JIT stores a value with no check, whatever the array holds.
+            | _ -> IlMachineStateExecution.ArrayStoreVarianceCheck.Allowed state
+
+        match variance with
         | IlMachineStateExecution.ArrayStoreVarianceCheck.Refused state ->
             IlMachineStateExecution.raiseRuntimeException
                 loggerFactory
@@ -1451,23 +1443,9 @@ module NullaryIlOp =
             |> ExecutionResult.stepped
         | IlMachineStateExecution.ArrayStoreVarianceCheck.Allowed state ->
 
-        // Re-read the allocation from the post-check state rather than reusing the `arr` binding
-        // above: the variance check returns an updated state, and everything after it should be
-        // derived from that one. (An array's `ConcreteType` is fixed at allocation, so this is
-        // the same handle either way.)
-        let elementHandle =
-            match (ManagedHeap.getArrayShape arrAddr state.ManagedHeap).ConcreteType with
-            | ConcreteTypeHandle.OneDimArrayZero element -> element
-            | other ->
-                failwith
-                    $"stelem reached an array whose concrete type is not a single-dimension zero-based array (multi-dimensional stores go through Array::Set): %O{other}"
-
-        let targetCliTypeZero, state =
-            IlMachineState.cliTypeZeroOfHandle state baseClassTypes elementHandle
-
         let state =
             state
-            |> IlMachineState.setArrayValue arrAddr (EvalStackValue.toCliTypeCoerced targetCliTypeZero value) index
+            |> ArrayElementAccess.store baseClassTypes "stelem" accessed arrAddr index value
             |> IlMachineState.advanceProgramCounter currentThread
 
         ExecutionResult.stepped (state, WhatWeDid.Executed)
@@ -3318,71 +3296,87 @@ module NullaryIlOp =
             let index, state = IlMachineState.popEvalStack currentThread state
             let arr, state = IlMachineState.popEvalStack currentThread state
 
-            match ArrayElementOperands.resolve loggerFactory corelib index arr currentThread state with
-            | ArrayElementOperands.Faulted (state, whatWeDid) -> ExecutionResult.stepped (state, whatWeDid)
-            | ArrayElementOperands.InRange (arrAddr, index) ->
-
-            let value = IlMachineState.getArrayValue arrAddr index state
-
-            match value with
-            | CliType.ObjectRef _
-            | CliType.RuntimePointer _ -> ()
-            | _ -> failwith "expected object reference in Ldelem.ref"
-
-            let state =
-                state
-                |> IlMachineState.pushToEvalStack value currentThread
-                |> IlMachineState.advanceProgramCounter currentThread
-
-            ExecutionResult.stepped (state, WhatWeDid.Executed)
+            ldElem loggerFactory corelib (CliType.ObjectRef None) index arr currentThread state
         | Stelem_i ->
             let value, state = IlMachineState.popEvalStack currentThread state
             let index, state = IlMachineState.popEvalStack currentThread state
             let arr, state = IlMachineState.popEvalStack currentThread state
 
-            stElem loggerFactory corelib value index arr currentThread state
+            stElem
+                loggerFactory
+                corelib
+                (CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L)))
+                value
+                index
+                arr
+                currentThread
+                state
         | Stelem_i1 ->
             let value, state = IlMachineState.popEvalStack currentThread state
             let index, state = IlMachineState.popEvalStack currentThread state
             let arr, state = IlMachineState.popEvalStack currentThread state
 
-            stElem loggerFactory corelib value index arr currentThread state
+            stElem loggerFactory corelib (CliType.Numeric (CliNumericType.Int8 0y)) value index arr currentThread state
         | Stelem_i2 ->
             let value, state = IlMachineState.popEvalStack currentThread state
             let index, state = IlMachineState.popEvalStack currentThread state
             let arr, state = IlMachineState.popEvalStack currentThread state
 
-            stElem loggerFactory corelib value index arr currentThread state
+            stElem loggerFactory corelib (CliType.Numeric (CliNumericType.Int16 0s)) value index arr currentThread state
         | Stelem_i4 ->
             let value, state = IlMachineState.popEvalStack currentThread state
             let index, state = IlMachineState.popEvalStack currentThread state
             let arr, state = IlMachineState.popEvalStack currentThread state
 
-            stElem loggerFactory corelib value index arr currentThread state
+            stElem loggerFactory corelib (CliType.Numeric (CliNumericType.Int32 0)) value index arr currentThread state
         | Stelem_i8 ->
             let value, state = IlMachineState.popEvalStack currentThread state
             let index, state = IlMachineState.popEvalStack currentThread state
             let arr, state = IlMachineState.popEvalStack currentThread state
 
-            stElem loggerFactory corelib value index arr currentThread state
+            stElem
+                loggerFactory
+                corelib
+                (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
+                value
+                index
+                arr
+                currentThread
+                state
         | Stelem_r4 ->
             let value, state = IlMachineState.popEvalStack currentThread state
             let index, state = IlMachineState.popEvalStack currentThread state
             let arr, state = IlMachineState.popEvalStack currentThread state
 
-            stElem loggerFactory corelib value index arr currentThread state
+            stElem
+                loggerFactory
+                corelib
+                (CliType.Numeric (CliNumericType.Float32 0.0f))
+                value
+                index
+                arr
+                currentThread
+                state
         | Stelem_r8 ->
             let value, state = IlMachineState.popEvalStack currentThread state
             let index, state = IlMachineState.popEvalStack currentThread state
             let arr, state = IlMachineState.popEvalStack currentThread state
 
-            stElem loggerFactory corelib value index arr currentThread state
+            stElem
+                loggerFactory
+                corelib
+                (CliType.Numeric (CliNumericType.Float64 0.0))
+                value
+                index
+                arr
+                currentThread
+                state
         | Stelem_ref ->
             let value, state = IlMachineState.popEvalStack currentThread state
             let index, state = IlMachineState.popEvalStack currentThread state
             let arr, state = IlMachineState.popEvalStack currentThread state
 
-            stElem loggerFactory corelib value index arr currentThread state
+            stElem loggerFactory corelib (CliType.ObjectRef None) value index arr currentThread state
         | Cpblk ->
             // ECMA-335 III.3.30, shared with the `Unsafe.CopyBlock` intrinsics that lower to it.
             match IntrinsicHelpers.executeCopyBlock corelib currentThread "cpblk" state with
