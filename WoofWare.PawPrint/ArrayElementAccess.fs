@@ -173,8 +173,8 @@ module internal ArrayElementAccess =
 
     /// Store `value`, as a value of `accessed`'s type, to element `index`, which must be within the
     /// array's length. Every element keeps the type the array declares. Refuses a store that runs
-    /// past the end of the array's data; one of an int32 as an int64, a native int or a pointer; and
-    /// one of a reference where the array holds values, or of a value where it holds references.
+    /// past the end of the array's data; one of an int32 as an int64, a native int or a pointer; one
+    /// of a struct as a primitive; and one of a reference where the array holds values, or of a value where it holds references.
     let store
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
@@ -211,7 +211,12 @@ module internal ArrayElementAccess =
         | EvalStackValue.Int32 _, CliType.RuntimePointer _ ->
             failwith
                 $"%s{operation} stores the int32 %O{value} as 8 bytes in array %O{arr} of %O{shape.ConcreteType}: the JIT does not extend it, so the upper 32 bits have no defined value"
-        | _ ->
+        | EvalStackValue.UserDefinedValueType _, CliType.ValueType _ -> ()
+        // A primitive-like struct is flattened on the stack, so this one is a struct to the JIT too.
+        | EvalStackValue.UserDefinedValueType vt, primitive ->
+            failwith
+                $"%s{operation} stores a struct as the primitive %O{primitive} in array %O{arr} of %O{shape.ConcreteType}, which has no defined result: %O{vt.Declared}"
+        | _ -> ()
 
         let size = CliType.sizeOf accessed
 

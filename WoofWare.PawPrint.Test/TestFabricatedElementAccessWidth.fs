@@ -47,7 +47,7 @@ module internal ElementAccessWidth =
     /// instruction: `Load<T>(Array, int)` and `Store<T>(Array, int, T)` to `ldelem !!T` and
     /// `stelem !!T`, and `Load<form>` and `Store<form>` to each of `shortForms`. `NotLoaded<T>(Array,
     /// int)` complements what `ldelem !!T` pushes, as a native int, and `StoreInt32<T>(Array, int,
-    /// int)` gives `stelem !!T` an int32. `LoadPointer` and `StorePointer` name `int*`. Beside it are `wrappedEnums`.
+    /// int)` gives `stelem !!T` an int32. `LoadPointer` and `StorePointer` name `int*`, and `StoreI1Of<T>` gives `stelem.i1` a `T`. Beside it are `wrappedEnums`.
     let fabricate () : byte[] =
         let builder =
             PersistedAssemblyBuilder (AssemblyName "ElementAccess", typeof<obj>.Assembly)
@@ -105,6 +105,12 @@ module internal ElementAccessWidth =
         storeInt32.SetReturnType typeof<Void>
         storeInt32.SetParameters [| typeof<Array> ; typeof<int> ; typeof<int> |]
         emitStore (storeInt32.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Stelem, t))
+
+        let storeI1Of = el.DefineMethod ("StoreI1Of", attributes)
+        let t = (storeI1Of.DefineGenericParameters [| "T" |]).[0] :> Type
+        storeI1Of.SetReturnType typeof<Void>
+        storeI1Of.SetParameters [| typeof<Array> ; typeof<int> ; t |]
+        emitStore (storeI1Of.GetILGenerator ()) (fun il -> il.Emit OpCodes.Stelem_I1)
 
         let pointer = typeof<int>.MakePointerType ()
 
@@ -572,6 +578,18 @@ module TestFabricatedElementAccessWidth =
             (driver $"        El.StoreInt32<%s{accessedAs}>(new %s{arrayOf}[4], 1, -1); return 0;")
             50_000_000L
         |> refusedByPawPrint "the upper 32 bits have no defined value"
+
+    /// What real .NET stores varies from run to run: the JIT does not take the struct's first field.
+    [<TestCase("int")>]
+    [<TestCase("byte")>]
+    let ``a struct stored by an instruction naming a primitive is refused`` (arrayOf : string) : unit =
+        FabricatedGuest.runOnPawPrintBounded
+            "ElementAccess"
+            (fabricate ())
+            "StructAsPrimitiveDriver"
+            (driver $"        El.StoreI1Of(new %s{arrayOf}[4], 1, new Three {{ A = 2, B = 3, C = 4 }}); return 0;")
+            50_000_000L
+        |> refusedByPawPrint "stores a struct as the primitive"
 
     /// A `RuntimeTypeHandle` is a struct whose one field is a reference.
     [<Test>]
