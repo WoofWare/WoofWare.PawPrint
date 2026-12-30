@@ -414,14 +414,15 @@ type CliType =
             | CliType.Char _
             | CliType.Numeric _
             | CliType.RuntimePointer _ -> FieldStorageClass.Primitive false
+            // CoreCLR normalises the element type of an enum to its underlying one, and of
+            // `IntPtr`/`UIntPtr` to `ELEMENT_TYPE_I`. This is not a question about the eval stack, on
+            // which some enums stay wrapped, and some structs that are value classes here flatten.
+            | CliType.ValueType vt when vt.IsEnum ->
+                (CliType.FieldShape (CliValueType.EnumValueField vt).Contents).StorageClass
             | CliType.ValueType vt ->
                 match vt.PrimitiveLikeKind with
-                // These two are exactly the value types whose element type CoreCLR normalises to a
-                // primitive: an enum to its underlying integer, `IntPtr`/`UIntPtr` to `ELEMENT_TYPE_I`.
-                // The remaining primitive-like kinds are ordinary single-field structs to the type
-                // loader, so they are value classes here despite flattening on the eval stack.
-                | Some PrimitiveLikeKind.EnumLike
                 | Some PrimitiveLikeKind.FlattenToNativeInt -> FieldStorageClass.Primitive false
+                | Some PrimitiveLikeKind.EnumLike
                 | Some PrimitiveLikeKind.FlattenToObjectRef
                 | Some PrimitiveLikeKind.FlattenToRuntimePointer
                 | Some PrimitiveLikeKind.FlattenToManagedPointer

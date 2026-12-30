@@ -554,8 +554,11 @@ module IlMachineRuntimeMetadata =
         =
         match IlMachineTypeResolution.cliTypeZeroOfHandle state baseClassTypes concreteType with
         // A value type inherits no instance fields, so its own layout is the whole of it.
-        | CliType.ValueType storage, state -> state, storage
+        | CliType.ValueType storage, state when storage.PrimitiveLikeKind <> Some PrimitiveLikeKind.FlattenToNativeInt ->
+            state, storage
         // A class; or one of CoreLib's primitives, whose box holds the field the primitive declares.
+        // For `IntPtr` and `UIntPtr`, as `Boxing` writes it, that field holds a whole `IntPtr`, where
+        // their own zero has the bare integer.
         | _, state ->
 
         let state, chain =

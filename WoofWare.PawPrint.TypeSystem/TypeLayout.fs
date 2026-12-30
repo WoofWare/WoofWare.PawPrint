@@ -298,8 +298,8 @@ module TypeLayout =
         concreteType.Identity = baseTypes.IntPtr.Identity
         || concreteType.Identity = baseTypes.UIntPtr.Identity
 
-    /// Whether auto layout places a field of this value type among the primitives. See
-    /// `FieldStorageClass`.
+    /// Whether auto layout places a field of this value type among the primitives: a native integer, or an
+    /// enum over a primitive. See `FieldStorageClass`.
     let private isPlacedAsPrimitive
         (baseTypes : BaseClassTypes<DumpedAssembly>)
         (concreteType : ConcreteType<ConcreteTypeHandle>)
@@ -313,28 +313,7 @@ module TypeLayout =
             false
         else
             match fields with
-            | [ field ] ->
-                match field.Layout with
-                | TypeLayout.Cell cell ->
-                    match cell with
-                    | StorageCell.SByte
-                    | StorageCell.Byte
-                    | StorageCell.Int16
-                    | StorageCell.UInt16
-                    | StorageCell.Int32
-                    | StorageCell.UInt32
-                    | StorageCell.Int64
-                    | StorageCell.UInt64 -> true
-                    // Only `Reflection.Emit` or hand-written IL can declare an enum over one of these.
-                    // The interpreter keeps such an enum wrapped, and places it as the struct it keeps.
-                    | StorageCell.Boolean
-                    | StorageCell.Char
-                    | StorageCell.Single
-                    | StorageCell.Double
-                    | StorageCell.NativeInteger
-                    | StorageCell.Pointer
-                    | StorageCell.ObjectReference -> false
-                | TypeLayout.ValueType _ -> false
+            | [ field ] -> field.Layout.Shape.StorageClass = FieldStorageClass.Primitive false
             | _ -> false
 
     /// `inProgress` holds the value types whose fields are being laid out, outermost included.
@@ -436,11 +415,15 @@ module TypeLayout =
 
         let rec layOutFields
             (context : TypeLayoutContext)
+            (refused : TypeLayoutRefusal option)
             (acc : (FieldInfo<GenericParamFromMetadata, TypeDefn> * ConcreteTypeHandle * TypeLayout) list)
             (fields : FieldInfo<GenericParamFromMetadata, TypeDefn> list)
             =
             match fields with
-            | [] -> Ok (List.rev acc), context
+            | [] ->
+                match refused with
+                | Some refusal -> Error (TypeLayoutFailure.Refused refusal), context
+                | None -> Ok (List.rev acc), context
             | field :: rest ->
 
             let concretization : TypeConcretization.ConcretizationContext<DumpedAssembly> =
@@ -478,13 +461,16 @@ module TypeLayout =
                     layOut loadAssembly baseTypes (Set.add handle inProgress) context fieldType
 
             match layout with
-            | Error failure -> Error failure, context
-            | Ok layout -> layOutFields context ((field, fieldType, layout) :: acc) rest
+            | Error (TypeLayoutFailure.Unbound failure) -> Error (TypeLayoutFailure.Unbound failure), context
+            // The first refusal is the answer if everything binds, so go on to see whether it does.
+            | Error (TypeLayoutFailure.Refused refusal) ->
+                layOutFields context (Some (Option.defaultValue refusal refused)) acc rest
+            | Ok layout -> layOutFields context refused ((field, fieldType, layout) :: acc) rest
 
         let fields, context =
             typeDef.Fields
             |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
-            |> layOutFields context []
+            |> layOutFields context None []
 
         match fields with
         | Error failure -> Error failure, context

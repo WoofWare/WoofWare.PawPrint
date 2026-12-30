@@ -640,3 +640,140 @@ using System.Runtime.InteropServices;
         match TypeLayout.ofHandle hostLoader bct context handle with
         | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.EnumOfAnotherSize _)), _ -> ()
         | other, _ -> failwith $"expected the enum to be refused, got %O{other}"
+
+    /// ECMA-335 II.14.3 allows an enum over any of these, though C# only over the fixed-width integers.
+    /// Auto layout places a field of one where it would place its integer.
+    [<Test>]
+    let ``auto layout places an enum as its underlying type`` () : unit =
+        let underlying : Type list =
+            [
+                typeof<bool>
+                typeof<char>
+                typeof<sbyte>
+                typeof<byte>
+                typeof<int16>
+                typeof<uint16>
+                typeof<int>
+                typeof<uint32>
+                typeof<int64>
+                typeof<uint64>
+                typeof<nativeint>
+                typeof<unativeint>
+            ]
+
+        let bytes =
+            let builder =
+                PersistedAssemblyBuilder (AssemblyName "EnumFields", typeof<obj>.Assembly)
+
+            let modul = builder.DefineDynamicModule "EnumFields"
+
+            // Eight bytes that need no alignment.
+            let loose =
+                modul.DefineType (
+                    "Loose",
+                    TypeAttributes.Public
+                    ||| TypeAttributes.SequentialLayout
+                    ||| TypeAttributes.Sealed,
+                    typeof<ValueType>
+                )
+
+            for i in 1..8 do
+                loose.DefineField ($"B%d{i}", typeof<byte>, FieldAttributes.Public)
+                |> ignore<FieldBuilder>
+
+            loose.CreateType () |> ignore<Type>
+
+            for ty in underlying do
+                let enumType =
+                    modul.DefineType (
+                        $"Enum%s{ty.Name}",
+                        TypeAttributes.Public ||| TypeAttributes.AutoLayout ||| TypeAttributes.Sealed,
+                        typeof<Enum>
+                    )
+
+                enumType.DefineField (
+                    "value__",
+                    ty,
+                    FieldAttributes.Public
+                    ||| FieldAttributes.SpecialName
+                    ||| FieldAttributes.RTSpecialName
+                )
+                |> ignore<FieldBuilder>
+
+                let holder =
+                    modul.DefineType (
+                        $"Holds%s{ty.Name}",
+                        TypeAttributes.Public ||| TypeAttributes.AutoLayout ||| TypeAttributes.Sealed,
+                        typeof<ValueType>
+                    )
+
+                holder.DefineField ("Before", loose, FieldAttributes.Public)
+                |> ignore<FieldBuilder>
+
+                holder.DefineField ("Held", enumType, FieldAttributes.Public)
+                |> ignore<FieldBuilder>
+
+                enumType.CreateType () |> ignore<Type>
+                holder.CreateType () |> ignore<Type>
+
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray ()
+
+        let host = Assembly.Load bytes
+        let image = readImage bytes
+
+        for ty in underlying do
+            let name = $"Holds%s{ty.Name}"
+
+            let handle, context =
+                concretize image (valueType (named image "" name) []) (contextOver image)
+
+            match TypeLayout.ofHandle hostLoader bct context handle with
+            | Ok (TypeLayout.ValueType layout), context ->
+                let expected =
+                    System.Runtime.CompilerServices.RuntimeHelpers.SizeOf (host.GetType (name, true)).TypeHandle
+
+                (name, layout.Shape.Size.Size) |> shouldEqual (name, expected)
+                layout.Fields |> List.map _.Offset |> List.item 1 |> shouldEqual 0
+
+                // The interpreter places an object's fields from the cells that hold them.
+                for field in layout.Fields do
+                    CliType.zeroOfLayout bct context.ConcreteTypes field.Layout
+                    |> CliType.FieldShape
+                    |> shouldEqual field.Layout.Shape
+            | other, _ -> failwith $"%s{name}: %O{other}"
+
+    /// Which failure a type gives must not depend on the order of its fields: a method that mentions a
+    /// type which does not bind is to fail, whatever else is wrong with the type.
+    [<Test>]
+    let ``a field that does not bind is reported past one whose layout is refused`` () : unit =
+        let missing =
+            Roslyn.compileAssembly
+                "NobodySuppliesThis"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                []
+                [ "public struct Absent { public int X; }" ]
+
+        let bytes =
+            Roslyn.compileAssembly
+                "HoldsBoth"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                [ Microsoft.CodeAnalysis.MetadataReference.CreateFromImage missing ]
+                [
+                    """
+using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential, Size = 0x7FFFFFFF)] public struct Max { byte b; }
+public struct TooLarge { Max m; byte b; }
+public struct Holds { public TooLarge First; public Absent Second; }
+"""
+                ]
+
+        let image = readImage bytes
+
+        let handle, context =
+            concretize image (valueType (named image "" "Holds") []) (contextOver image)
+
+        match TypeLayout.prepare hostLoader bct context.ConcreteTypes context.LoadedAssemblies [ handle ] with
+        | Error (TypeBindingFailure.AssemblyUnavailable _), _, _ -> ()
+        | other, _, _ -> failwith $"expected the missing assembly to be reported, got %O{other}"
