@@ -50,9 +50,8 @@ module NativeArray =
     ///
     /// Pointers and function pointers are `TypeDesc`s this screen deliberately lets through:
     /// only a byref or a generic variable is refused there, and `int*[,]` is a legal array
-    /// type (measured on real .NET). Open generic types, generic parameters and open
-    /// constructed types never reach here — each is its own `RuntimeTypeHandleTarget` arm,
-    /// refused before the element is in hand.
+    /// type (measured on real .NET). `forbiddenOpenElementTypeMessage` is the same screen for an
+    /// element type that is not closed.
     let private forbiddenElementTypeMessage
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)
@@ -81,6 +80,46 @@ module NativeArray =
                 else
                     None
 
+    /// `forbiddenElementTypeMessage` for an element type that contains a generic variable. One is
+    /// allowed only behind a pointer or function pointer; those come back `None`.
+    let private forbiddenOpenElementTypeMessage
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (state : IlMachineState)
+        (element : RuntimeTypeHandleTarget)
+        : string option
+        =
+        match element with
+        | RuntimeTypeHandleTarget.Closed handle ->
+            failwith $"BUG: %s{operation}: the closed element type %O{handle} was screened as an open one"
+        | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
+            RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
+        | RuntimeTypeHandleTarget.OpenConstructed (identity, _) ->
+            let assembly =
+                state.LoadedAssembly identity.AssemblyFullName
+                |> Option.defaultWith (fun () ->
+                    failwith $"%s{operation}: assembly %s{identity.AssemblyFullName} is not loaded"
+                )
+
+            // CoreCLR asks about byref-likeness before openness.
+            if
+                LoadedTypeInfo.isByRefLike
+                    baseClassTypes
+                    state.TypeSystem._LoadedAssemblies
+                    assembly.TypeDefs.[identity.TypeDefinition.Get]
+            then
+                Some "Cannot create arrays of ByRef-like values."
+            else
+                Some "Cannot create arrays of open type."
+        | RuntimeTypeHandleTarget.Composite ((CompositeShape.OneDimArrayZero | CompositeShape.Array _), _) ->
+            Some "Cannot create arrays of open type."
+        | RuntimeTypeHandleTarget.GenericParameter _
+        | RuntimeTypeHandleTarget.MethodGenericParameter _
+        | RuntimeTypeHandleTarget.Composite (CompositeShape.Byref, _) -> Some "Type is not supported."
+        | RuntimeTypeHandleTarget.Composite (CompositeShape.Pointer, _)
+        | RuntimeTypeHandleTarget.FunctionPointer _ -> None
+
     /// The array type to allocate and its element type, or the message of the
     /// `NotSupportedException` CoreCLR raises for an element type no array can hold.
     let private arrayTypeForCreateInstance
@@ -95,18 +134,31 @@ module NativeArray =
         match target with
         | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
             RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-        | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-            failwith
-                $"TODO: open constructed types are not handled at Native/NativeArray.fs:%s{__LINE__}; got %O{openConstructed}"
-        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity ->
-            failwith $"TODO: %s{operation} for open generic type definition %O{identity}"
-        | RuntimeTypeHandleTarget.GenericParameter (declaringType, position) ->
-            failwith $"TODO: %s{operation} for generic parameter #%i{position} of %O{declaringType.TypeDefinition.Get}"
-        | RuntimeTypeHandleTarget.MethodGenericParameter (declaringType, declaringMethod, position) ->
-            failwith
-                $"TODO: %s{operation} for method generic parameter #%i{position} of method %O{declaringMethod.Get} on %O{declaringType.TypeDefinition.Get}"
+        // The array type is already loaded, and its element contains a generic variable, for otherwise
+        // the array type would be closed. Nothing about the element but its openness is asked.
+        | RuntimeTypeHandleTarget.Composite ((CompositeShape.OneDimArrayZero | CompositeShape.Array _), _) when
+            fromArrayType
+            ->
+            Error "Cannot create arrays of open type."
+        | RuntimeTypeHandleTarget.OpenConstructed _
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+        | RuntimeTypeHandleTarget.GenericParameter _
+        | RuntimeTypeHandleTarget.MethodGenericParameter _
         | RuntimeTypeHandleTarget.Composite _
-        | RuntimeTypeHandleTarget.FunctionPointer _ -> RuntimeTypeHandleTarget.refuseComposite operation target
+        | RuntimeTypeHandleTarget.FunctionPointer _ when fromArrayType ->
+            failwith $"%s{operation}: fromArrayType=true expected array RuntimeType, got %O{target}"
+        | RuntimeTypeHandleTarget.OpenConstructed _
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+        | RuntimeTypeHandleTarget.GenericParameter _
+        | RuntimeTypeHandleTarget.MethodGenericParameter _
+        | RuntimeTypeHandleTarget.Composite _
+        | RuntimeTypeHandleTarget.FunctionPointer _ ->
+            match forbiddenOpenElementTypeMessage baseClassTypes operation state target with
+            | Some message -> Error message
+            | None ->
+                // CoreCLR makes this array (`T*[]`, measured), whose type is not closed, and a heap
+                // array here is of a closed type.
+                failwith $"TODO: %s{operation} of the open element type %O{target}"
         | RuntimeTypeHandleTarget.Closed typeHandle ->
             if fromArrayType then
                 // No element-type screen on this path, as CoreCLR has none: the array type is

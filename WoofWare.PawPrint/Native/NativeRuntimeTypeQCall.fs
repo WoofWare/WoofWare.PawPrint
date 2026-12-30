@@ -1172,10 +1172,8 @@ module NativeRuntimeTypeQCall =
             match typeHandleTarget with
             | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
                 RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-            | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                failwith
-                    $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeQCall.fs:%s{__LINE__}; got %O{openConstructed}"
             | RuntimeTypeHandleTarget.Closed _
+            | RuntimeTypeHandleTarget.OpenConstructed _
             | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
             | RuntimeTypeHandleTarget.Composite _
             | RuntimeTypeHandleTarget.FunctionPointer _ ->
@@ -1521,9 +1519,6 @@ module NativeRuntimeTypeQCall =
                 match target with
                 | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
                     RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-                | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                    failwith
-                        $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeQCall.fs:%s{__LINE__}; got %O{openConstructed}"
                 | RuntimeTypeHandleTarget.GenericParameter (declaringType, _) ->
                     // The owning type of a type-generic parameter is always generic
                     // (the parameter could not exist otherwise), so the declaring
@@ -1567,6 +1562,7 @@ module NativeRuntimeTypeQCall =
                     else
                         RuntimeTypeHandleTarget.OpenGenericTypeDefinition declaringType, state
                 | RuntimeTypeHandleTarget.Closed _
+                | RuntimeTypeHandleTarget.OpenConstructed _
                 | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
                 | RuntimeTypeHandleTarget.Composite _
                 | RuntimeTypeHandleTarget.FunctionPointer _ ->
@@ -1618,9 +1614,6 @@ module NativeRuntimeTypeQCall =
             match typeHandleTarget with
             | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
                 RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-            | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                failwith
-                    $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeQCall.fs:%s{__LINE__}; got %O{openConstructed}"
             | RuntimeTypeHandleTarget.GenericParameter _ ->
                 // Type-level generic parameter: CoreCLR's `defToken` is mdtTypeDef,
                 // so the early-exit branch leaves `result` null. Mirror that.
@@ -1682,6 +1675,7 @@ module NativeRuntimeTypeQCall =
 
                 NativeHandlerResult.completed state
             | RuntimeTypeHandleTarget.Closed _
+            | RuntimeTypeHandleTarget.OpenConstructed _
             | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
             | RuntimeTypeHandleTarget.Composite _
             | RuntimeTypeHandleTarget.FunctionPointer _ ->

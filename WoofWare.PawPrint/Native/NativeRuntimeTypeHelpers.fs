@@ -373,45 +373,50 @@ module NativeRuntimeTypeHelpers =
             | other -> failwith $"%s{operation}: enum value__ field had non-primitive signature %O{other}"
         | _ -> None
 
+    /// The answer of CoreCLR's `MethodTable::GetPrimitiveCorElementType` for a primitive, or for an
+    /// enum, whose answer is its underlying primitive's. An enum need not be closed: one nested in a
+    /// generic type is generic, and its underlying type is its definition's whatever the arguments.
+    /// Any other type stops the run.
     let primitiveMethodTableCorElementType
         (operation : string)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)
-        (methodTableFor : ConcreteTypeHandle)
+        (methodTableFor : RuntimeTypeHandleTarget)
         : int32
         =
-        match methodTableFor with
-        | ConcretePrimitive state.TypeSystem.ConcreteTypes primitive -> primitiveCorElementType primitive
-        | ConcreteTypeHandle.Concrete _ ->
-            let concreteType =
-                AllConcreteTypes.lookup methodTableFor state.TypeSystem.ConcreteTypes
-                |> Option.defaultWith (fun () ->
-                    failwith $"%s{operation}: concrete type handle was not registered: %O{methodTableFor}"
-                )
-
+        let ofEnumDefinition (identity : ResolvedTypeIdentity) : int32 =
             let assembly =
-                state.LoadedAssembly concreteType.AssemblyFullName
+                state.LoadedAssembly identity.AssemblyFullName
                 |> Option.defaultWith (fun () ->
-                    failwith
-                        $"%s{operation}: assembly for concrete type is not loaded: %s{concreteType.AssemblyFullName}"
+                    failwith $"%s{operation}: assembly for enum type is not loaded: %s{identity.AssemblyFullName}"
                 )
 
-            let typeInfo = assembly.TypeDefs.[concreteType.Definition.Get]
+            let typeInfo = assembly.TypeDefs.[identity.TypeDefinition.Get]
 
             match enumUnderlyingPrimitive operation typeInfo with
-            // CoreCLR debug-builds assert IsPrimitive for GetPrimitiveCorElementType, which excludes
-            // enums. Release builds still fall through to the underlying primitive element type; match
-            // that observable behaviour because managed enum code can reach this helper.
             | Some primitive -> primitiveCorElementType primitive
             | None ->
                 failwith
                     $"%s{operation}: expected primitive or enum MethodTable, got %s{typeInfo.Namespace}.%s{typeInfo.Name}"
-        | ConcreteTypeHandle.Continuation layout -> ContinuationType.unasked operation layout
-        | ConcreteTypeHandle.Byref _
-        | ConcreteTypeHandle.Pointer _
-        | ConcreteTypeHandle.FunctionPointer _
-        | ConcreteTypeHandle.OneDimArrayZero _
-        | ConcreteTypeHandle.Array _ ->
+
+        match methodTableFor with
+        | RuntimeTypeHandleTarget.Closed (ConcretePrimitive state.TypeSystem.ConcreteTypes primitive) ->
+            primitiveCorElementType primitive
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as handle) ->
+            match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
+            | Some concreteType -> ofEnumDefinition concreteType.Identity
+            | None -> failwith $"%s{operation}: concrete type handle was not registered: %O{handle}"
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
+        | RuntimeTypeHandleTarget.OpenConstructed (identity, _) -> ofEnumDefinition identity
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Continuation layout) ->
+            ContinuationType.unasked operation layout
+        | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
+            RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
+        | RuntimeTypeHandleTarget.Closed _
+        | RuntimeTypeHandleTarget.GenericParameter _
+        | RuntimeTypeHandleTarget.MethodGenericParameter _
+        | RuntimeTypeHandleTarget.Composite _
+        | RuntimeTypeHandleTarget.FunctionPointer _ ->
             failwith $"%s{operation}: expected primitive or enum MethodTable, got %O{methodTableFor}"
 
     let requiredValueTypeMethod
@@ -1105,8 +1110,10 @@ module NativeRuntimeTypeHelpers =
         | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
             RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
         | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
+            // `RuntimeType.MakeGenericType` throws InvalidOperationException for a type that is not a
+            // generic type definition, and nothing else instantiates a type the guest chooses.
             failwith
-                $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeHelpers.fs:%s{__LINE__}; got %O{openConstructed}"
+                $"BCL contract violation: asked to instantiate %O{openConstructed}, which is not a generic type definition; RuntimeType.MakeGenericType should have thrown InvalidOperationException"
         | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity -> identity
         | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as typeHandle) ->
             let concreteType =
@@ -1308,8 +1315,10 @@ module NativeRuntimeTypeHelpers =
                 "RuntimeTypeHandle.openGenericTypeInfoForValidation"
                 scopeAssembly
         | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
+            // `RuntimeType.MakeGenericType` throws InvalidOperationException for a type that is not a
+            // generic type definition, and nothing else instantiates a type the guest chooses.
             failwith
-                $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeHelpers.fs:%s{__LINE__}; got %O{openConstructed}"
+                $"BCL contract violation: asked to instantiate %O{openConstructed}, which is not a generic type definition; RuntimeType.MakeGenericType should have thrown InvalidOperationException"
         | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity -> lookupFromIdentity identity
         | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as handle) ->
             match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
@@ -2756,10 +2765,8 @@ module ActivationInfo =
             match target with
             | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
                 RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-            | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                failwith
-                    $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeHelpers.fs:%s{__LINE__}; got %O{openConstructed}"
             | RuntimeTypeHandleTarget.Closed handle -> handle
+            | RuntimeTypeHandleTarget.OpenConstructed _
             | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
             | RuntimeTypeHandleTarget.GenericParameter _
             | RuntimeTypeHandleTarget.MethodGenericParameter _
@@ -2915,10 +2922,8 @@ module BoxInfo =
             match target with
             | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
                 RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-            | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                failwith
-                    $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeHelpers.fs:%s{__LINE__}; got %O{openConstructed}"
             | RuntimeTypeHandleTarget.Closed handle -> handle
+            | RuntimeTypeHandleTarget.OpenConstructed _
             | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
             | RuntimeTypeHandleTarget.GenericParameter _
             | RuntimeTypeHandleTarget.MethodGenericParameter _
