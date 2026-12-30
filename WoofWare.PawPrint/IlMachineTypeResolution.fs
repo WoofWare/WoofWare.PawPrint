@@ -46,6 +46,34 @@ module IlMachineTypeResolution =
     let internal loader (loggerFactory : ILoggerFactory) (state : IlMachineState) : IAssemblyLoad =
         TypeResolution.directoryLoader loggerFactory state.DotnetRuntimeDirs
 
+    /// Load every assembly the base-type chain of the definition `identity` runs through, as CoreCLR does
+    /// before it can use a type at all. `LoadedTypeInfo.isValueType` and the like require it. Reading or
+    /// concretising a type does it already; an open type's arguments need not have been through either.
+    let loadBaseChain
+        (loggerFactory : ILoggerFactory)
+        (state : IlMachineState)
+        (identity : ResolvedTypeIdentity)
+        : IlMachineState
+        =
+        let assembly =
+            state.LoadedAssembly identity.AssemblyFullName
+            |> Option.defaultWith (fun () ->
+                failwith $"loadBaseChain: assembly %s{identity.AssemblyFullName} is not loaded"
+            )
+
+        let assemblies, failure =
+            BaseChainLoading.tryEnsureTypeDefinitionBaseAssembliesLoaded
+                (loader loggerFactory state)
+                state.TypeSystem._LoadedAssemblies
+                assembly
+                identity.TypeDefinition.Get
+
+        match failure with
+        | None -> ()
+        | Some failure -> Error (TypeBindingFailure.ofBaseChain failure) |> BindingStop.bound
+
+        state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
+
     /// `TypeSystemState.concretizeType` against the machine's type system.
     let concretizeType
         (loggerFactory : ILoggerFactory)

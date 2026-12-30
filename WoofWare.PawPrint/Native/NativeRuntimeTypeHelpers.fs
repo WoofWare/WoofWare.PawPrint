@@ -171,9 +171,16 @@ module NativeRuntimeTypeHelpers =
     /// excluded. `declaringTarget` is the `RuntimeTypeHandleTarget` to record on
     /// each allocated `FieldHandle`: callers walking a closed type pass the
     /// `Closed` handle of that instantiation; callers walking an open generic
-    /// typedef pass `OpenGenericTypeDefinition`. CoreCLR observably distinguishes
+    /// typedef pass `OpenGenericTypeDefinition`; callers walking an open construction
+    /// of it pass that `OpenConstructed`. CoreCLR observably distinguishes
     /// these (`typeof(G<int>).GetField(...).FieldHandle` is incompatible with
-    /// `typeof(G<>)`'s) so the two cases produce distinct registry ids.
+    /// `typeof(G<>)`'s) so each case produces a registry id of its own.
+    ///
+    /// A static field of an open construction is instead recorded on the construction's canonical
+    /// form, whichever construction shares it. CoreCLR takes every FieldDesc from the canonical
+    /// MethodTable, and `RuntimeType.PopulateRtFields` exchanges a static one for the exact
+    /// instantiation's only where that instantiation is closed. Reflection can tell: its member cache
+    /// merges two fields of one handle, and `GetFieldFromHandle` compares the handle's declaring type.
     let walkFieldsOfTypeDefinition
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -199,10 +206,24 @@ module NativeRuntimeTypeHelpers =
         let instanceFields, staticFields =
             fields |> List.partition (fun field -> not field.IsStatic)
 
-        let fields = instanceFields @ staticFields
+        let state, staticTarget =
+            match declaringTarget with
+            | RuntimeTypeHandleTarget.OpenConstructed (definition, arguments) when not staticFields.IsEmpty ->
+                IlMachineRuntimeMetadata.canonicalInstantiation
+                    loggerFactory
+                    baseClassTypes
+                    operation
+                    state
+                    definition
+                    arguments
+            | _ -> state, declaringTarget
+
+        let fields =
+            (instanceFields |> List.map (fun field -> declaringTarget, field))
+            @ (staticFields |> List.map (fun field -> staticTarget, field))
 
         ((state, []), fields)
-        ||> List.fold (fun (state, ids) field ->
+        ||> List.fold (fun (state, ids) (declaringTarget, field) ->
             let runtimeFieldHandle, state =
                 IlMachineState.getOrAllocateField loggerFactory baseClassTypes declaringTarget field.Handle state
 
