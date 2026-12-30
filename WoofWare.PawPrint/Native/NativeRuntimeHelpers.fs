@@ -21,19 +21,15 @@ module NativeRuntimeHelpers =
             match typeHandleTarget with
             | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
                 RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-            | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                failwith
-                    $"TODO: open constructed types are not handled at Native/NativeRuntimeHelpers.fs:%s{__LINE__}; got %O{openConstructed}"
-            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ ->
-                failwith
-                    $"TODO: RuntimeHelpers.RunClassConstructor for open generic type definition %O{typeHandleTarget}"
+            // `ReflectionInvocation_RunClassConstructor` (reflectioninvocation.cpp) returns at once for
+            // a TypeDesc, and for a MethodTable that contains generic variables, which has no statics
+            // of its own to initialise.
+            | RuntimeTypeHandleTarget.OpenConstructed _
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
             | RuntimeTypeHandleTarget.GenericParameter _
-            | RuntimeTypeHandleTarget.MethodGenericParameter _ ->
-                failwith $"TODO: RuntimeHelpers.RunClassConstructor for generic parameter %O{typeHandleTarget}"
+            | RuntimeTypeHandleTarget.MethodGenericParameter _
             | RuntimeTypeHandleTarget.Composite _
-            | RuntimeTypeHandleTarget.FunctionPointer _ ->
-                // No .cctor, for the same reason as the closed shapes below.
-                NativeHandlerResult.completed state
+            | RuntimeTypeHandleTarget.FunctionPointer _ -> NativeHandlerResult.completed state
             | RuntimeTypeHandleTarget.Closed typeHandle ->
                 match typeHandle with
                 | ConcreteTypeHandle.Byref _

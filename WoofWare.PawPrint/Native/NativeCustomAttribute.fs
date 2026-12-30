@@ -452,8 +452,9 @@ module NativeCustomAttribute =
                     | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
                         RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
                     | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
+                        // `[A<T>]`, which C# refuses to compile (CS8968), but which metadata can spell.
                         failwith
-                            $"TODO: open constructed types are not handled at Native/NativeCustomAttribute.fs:%s{__LINE__}; got %O{openConstructed}"
+                            $"TODO: %s{operation}: the attribute type %O{openConstructed} is an open construction, which only metadata C# refuses to emit can name; what CoreCLR does with one has not been measured"
                     | RuntimeTypeHandleTarget.Closed handle -> handle
                     | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity ->
                         failwith

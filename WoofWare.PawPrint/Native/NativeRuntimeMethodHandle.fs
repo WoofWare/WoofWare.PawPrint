@@ -695,9 +695,6 @@ module NativeRuntimeMethodHandle =
         match target with
         | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
             RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-        | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-            failwith
-                $"TODO: open constructed types are not handled at Native/NativeRuntimeMethodHandle.fs:%s{__LINE__}; got %O{openConstructed}"
         | RuntimeTypeHandleTarget.Closed handle ->
             match handle with
             | ConcreteTypeHandle.Concrete _ ->
@@ -731,6 +728,11 @@ module NativeRuntimeMethodHandle =
         | RuntimeTypeHandleTarget.FunctionPointer _ ->
             failwith
                 $"TODO: %s{operation}: %s{label} is a structural type (%O{target}); CoreCLR throws ArgumentNullException(\"Arg_InvalidHandle\") for TypeDesc handles here"
+        | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
+            // `CustomAttribute` resolves the decorated type from its TypeDef token, which names a
+            // definition; and C# refuses to compile an attribute whose own type is open (CS8968).
+            failwith
+                $"%s{operation}: %s{label} is %O{openConstructed}, where the managed caller resolves a TypeDef token for a decorated type, and only metadata C# refuses to emit names an attribute type like this"
         | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity ->
             // typeof(G<>) is a MethodTable in CoreCLR (the "typical
             // instantiation"); reflection passes it here when filtering CAs on
@@ -1646,10 +1648,8 @@ module NativeRuntimeMethodHandle =
                     match target with
                     | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
                         RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-                    | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                        failwith
-                            $"TODO: open constructed types are not handled at Native/NativeRuntimeMethodHandle.fs:%s{__LINE__}; got %O{openConstructed}"
                     | RuntimeTypeHandleTarget.Closed handle -> handle
+                    | RuntimeTypeHandleTarget.OpenConstructed _
                     | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
                     | RuntimeTypeHandleTarget.GenericParameter _
                     | RuntimeTypeHandleTarget.MethodGenericParameter _

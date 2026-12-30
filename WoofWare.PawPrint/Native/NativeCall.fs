@@ -105,10 +105,10 @@ module NativeCall =
         match qCallTypeHandleToRuntimeTypeHandleTarget operation state arg with
         | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
             RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
+        | RuntimeTypeHandleTarget.Closed cth -> cth
         | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
             failwith
-                $"TODO: open constructed types are not handled at Native/NativeCall.fs:%s{__LINE__}; got %O{openConstructed}"
-        | RuntimeTypeHandleTarget.Closed cth -> cth
+                $"%s{operation}: expected closed RuntimeTypeHandleTarget in QCallTypeHandle._handle, but got %O{openConstructed}"
         | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ ->
             failwith
                 $"%s{operation}: expected closed RuntimeTypeHandleTarget in QCallTypeHandle._handle, but got open generic"

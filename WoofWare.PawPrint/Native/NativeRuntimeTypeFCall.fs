@@ -136,7 +136,9 @@ module NativeRuntimeTypeFCall =
             let operation = "MethodTable.GetPrimitiveCorElementType"
             let state = IlMachineState.loadArgument ctx.Thread 0 state
             let methodTableArg, state = IlMachineState.popEvalStack ctx.Thread state
-            let methodTableFor = NativeCall.methodTableOfEvalStackValue operation methodTableArg
+
+            let methodTableFor =
+                NativeCall.runtimeTypeHandleTargetOfEvalStackValue operation methodTableArg
 
             let elementType =
                 primitiveMethodTableCorElementType operation ctx.BaseClassTypes state methodTableFor
@@ -384,11 +386,9 @@ module NativeRuntimeTypeFCall =
                 match target with
                 | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
                     RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-                | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                    failwith
-                        $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeFCall.fs:%s{__LINE__}; got %O{openConstructed}"
                 | RuntimeTypeHandleTarget.GenericParameter (_, position)
                 | RuntimeTypeHandleTarget.MethodGenericParameter (_, _, position) -> position
+                | RuntimeTypeHandleTarget.OpenConstructed _
                 | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
                 | RuntimeTypeHandleTarget.Closed _
                 | RuntimeTypeHandleTarget.Composite _

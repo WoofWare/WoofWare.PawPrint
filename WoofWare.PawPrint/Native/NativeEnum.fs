@@ -11,7 +11,10 @@ module NativeEnum =
         else
             $"%s{typeInfo.Namespace}.%s{typeInfo.Name}"
 
-    let private requireConcreteEnumType
+    /// The metadata of the enum `arg` names, which need not be closed: an enum nested in a generic type
+    /// is generic, and its members are its definition's whatever the arguments. Anything but an enum
+    /// stops the run, since the managed callers ask only about one.
+    let private requireEnumType
         (operation : string)
         (ctx : NativeCallContext)
         (arg : EvalStackValue)
@@ -19,48 +22,30 @@ module NativeEnum =
         =
         let state = ctx.State
 
-        let concreteTypeHandle =
+        let identity : ResolvedTypeIdentity =
             match NativeCall.qCallTypeHandleToRuntimeTypeHandleTarget operation state arg with
             | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
                 RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-            | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                failwith
-                    $"TODO: open constructed types are not handled at Native/NativeEnum.fs:%s{__LINE__}; got %O{openConstructed}"
-            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity ->
-                failwith $"%s{operation}: expected a closed enum RuntimeTypeHandle, got open generic %O{identity}"
-            | RuntimeTypeHandleTarget.GenericParameter (declaringType, position) ->
-                failwith
-                    $"%s{operation}: expected a closed enum RuntimeTypeHandle, got generic parameter #%i{position} of %O{declaringType.TypeDefinition.Get}"
-            | RuntimeTypeHandleTarget.MethodGenericParameter (declaringType, declaringMethod, position) ->
-                failwith
-                    $"%s{operation}: expected a closed enum RuntimeTypeHandle, got method generic parameter #%i{position} of method %O{declaringMethod.Get} on %O{declaringType.TypeDefinition.Get}"
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
+            | RuntimeTypeHandleTarget.OpenConstructed (identity, _) -> identity
+            | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as typeHandle) ->
+                match AllConcreteTypes.lookup typeHandle state.TypeSystem.ConcreteTypes with
+                | Some concreteType -> concreteType.Identity
+                | None -> failwith $"%s{operation}: concrete type handle %O{typeHandle} is not registered"
+            | RuntimeTypeHandleTarget.Closed _
+            | RuntimeTypeHandleTarget.GenericParameter _
+            | RuntimeTypeHandleTarget.MethodGenericParameter _
             | RuntimeTypeHandleTarget.Composite _
-            | RuntimeTypeHandleTarget.FunctionPointer _ as composite ->
-                failwith $"%s{operation}: expected a closed enum RuntimeTypeHandle, got %O{composite}"
-            | RuntimeTypeHandleTarget.Closed typeHandle ->
-                match typeHandle with
-                | ConcreteTypeHandle.Concrete _ -> typeHandle
-                | ConcreteTypeHandle.Byref _
-                | ConcreteTypeHandle.Pointer _
-                | ConcreteTypeHandle.FunctionPointer _
-                | ConcreteTypeHandle.OneDimArrayZero _
-                | ConcreteTypeHandle.Continuation _
-                | ConcreteTypeHandle.Array _ ->
-                    failwith $"%s{operation}: expected exact concrete enum type handle, got non-concrete %O{typeHandle}"
-
-        let concreteType =
-            AllConcreteTypes.lookup concreteTypeHandle state.TypeSystem.ConcreteTypes
-            |> Option.defaultWith (fun () ->
-                failwith $"%s{operation}: concrete type handle %O{concreteTypeHandle} is not registered"
-            )
+            | RuntimeTypeHandleTarget.FunctionPointer _ as other ->
+                failwith $"%s{operation}: expected an enum RuntimeTypeHandle, got %O{other}"
 
         let assembly =
-            state.LoadedAssembly concreteType.AssemblyFullName
+            state.LoadedAssembly identity.AssemblyFullName
             |> Option.defaultWith (fun () ->
-                failwith $"%s{operation}: defining assembly is not loaded: %s{concreteType.AssemblyFullName}"
+                failwith $"%s{operation}: defining assembly is not loaded: %s{identity.AssemblyFullName}"
             )
 
-        let typeInfo = assembly.TypeDefs.[concreteType.Definition.Get]
+        let typeInfo = assembly.TypeDefs.[identity.TypeDefinition.Get]
 
         let state =
             match typeInfo.BaseType with
@@ -271,7 +256,7 @@ module NativeEnum =
 
             let enumHandleArg = instruction.Arguments.[0] |> EvalStackValue.ofCliType
 
-            let state, assembly, typeInfo = requireConcreteEnumType operation ctx enumHandleArg
+            let state, assembly, typeInfo = requireEnumType operation ctx enumHandleArg
 
             let valuesOut =
                 NativeCall.objectHandleOnStackTarget operation state "pReturnValues" instruction.Arguments.[1]
