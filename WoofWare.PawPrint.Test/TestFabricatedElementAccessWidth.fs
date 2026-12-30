@@ -1,0 +1,344 @@
+namespace WoofWare.PawPrint.Test
+
+open System
+open System.IO
+open System.Reflection
+open System.Reflection.Emit
+open FsUnitTyped
+open NUnit.Framework
+
+/// `ldelem` and `stelem` whose instruction names another element type than the array holds,
+/// against the real runtime.
+///
+/// The JIT takes the width and kind of the access from the instruction, and the address is
+/// `index * sizeof(the instruction's type)` bytes into the array's data; only the bounds check
+/// is about the array, whose own length the index is compared with. No C# compiler emits such an
+/// access, and no verifier admits one.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+module TestFabricatedElementAccessWidth =
+
+    /// Each short form: the suffix its methods are named with, its load, its store where there is
+    /// one of its own (the unsigned loads have none), and the C# stack type it loads and stores.
+    let private shortForms : (string * OpCode * OpCode option * Type) list =
+        [
+            "I1", OpCodes.Ldelem_I1, Some OpCodes.Stelem_I1, typeof<int>
+            "U1", OpCodes.Ldelem_U1, None, typeof<int>
+            "I2", OpCodes.Ldelem_I2, Some OpCodes.Stelem_I2, typeof<int>
+            "U2", OpCodes.Ldelem_U2, None, typeof<int>
+            "I4", OpCodes.Ldelem_I4, Some OpCodes.Stelem_I4, typeof<int>
+            "U4", OpCodes.Ldelem_U4, None, typeof<int>
+            "I8", OpCodes.Ldelem_I8, Some OpCodes.Stelem_I8, typeof<int64>
+            "I", OpCodes.Ldelem_I, Some OpCodes.Stelem_I, typeof<nativeint>
+            "R4", OpCodes.Ldelem_R4, Some OpCodes.Stelem_R4, typeof<float32>
+            "R8", OpCodes.Ldelem_R8, Some OpCodes.Stelem_R8, typeof<float>
+        ]
+
+    /// `El`, a static class whose methods take the array as a `System.Array` and hand it to one
+    /// instruction: `Load<T>(Array, int)` and `Store<T>(Array, int, T)` to `ldelem !!T` and
+    /// `stelem !!T`, and `Load<form>` and `Store<form>` to each of `shortForms`.
+    let private fabricate () : byte[] =
+        let builder =
+            PersistedAssemblyBuilder (AssemblyName "ElementAccess", typeof<obj>.Assembly)
+
+        let modul = builder.DefineDynamicModule "ElementAccess"
+
+        let el =
+            modul.DefineType ("El", TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed)
+
+        let attributes = MethodAttributes.Public ||| MethodAttributes.Static
+
+        let emitLoad (il : ILGenerator) (emit : ILGenerator -> unit) : unit =
+            il.Emit OpCodes.Ldarg_0
+            il.Emit OpCodes.Ldarg_1
+            emit il
+            il.Emit OpCodes.Ret
+
+        let emitStore (il : ILGenerator) (emit : ILGenerator -> unit) : unit =
+            il.Emit OpCodes.Ldarg_0
+            il.Emit OpCodes.Ldarg_1
+            il.Emit OpCodes.Ldarg_2
+            emit il
+            il.Emit OpCodes.Ret
+
+        let load = el.DefineMethod ("Load", attributes)
+        let t = (load.DefineGenericParameters [| "T" |]).[0] :> Type
+        load.SetReturnType t
+        load.SetParameters [| typeof<Array> ; typeof<int> |]
+        emitLoad (load.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Ldelem, t))
+
+        let store = el.DefineMethod ("Store", attributes)
+        let t = (store.DefineGenericParameters [| "T" |]).[0] :> Type
+        store.SetReturnType typeof<Void>
+        store.SetParameters [| typeof<Array> ; typeof<int> ; t |]
+        emitStore (store.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Stelem, t))
+
+        for name, ldelem, stelem, stackType in shortForms do
+            let load =
+                el.DefineMethod ("Load" + name, attributes, stackType, [| typeof<Array> ; typeof<int> |])
+
+            emitLoad (load.GetILGenerator ()) (fun il -> il.Emit ldelem)
+
+            match stelem with
+            | None -> ()
+            | Some stelem ->
+                let store =
+                    el.DefineMethod (
+                        "Store" + name,
+                        attributes,
+                        typeof<Void>,
+                        [| typeof<Array> ; typeof<int> ; stackType |]
+                    )
+
+                emitStore (store.GetILGenerator ()) (fun il -> il.Emit stelem)
+
+        el.CreateType () |> ignore<Type>
+
+        use image = new MemoryStream ()
+        builder.Save image
+        image.ToArray ()
+
+    /// The element types swept, as C# spells them. An access is made at each of these over an array
+    /// of each of these.
+    let private elementTypes : string list =
+        [
+            "sbyte"
+            "byte"
+            "bool"
+            "short"
+            "ushort"
+            "char"
+            "int"
+            "uint"
+            "long"
+            "ulong"
+            "nint"
+            "nuint"
+            "float"
+            "double"
+            "ByteEnum"
+            "IntEnum"
+            "LongEnum"
+            "TwoShorts"
+            "TwoInts"
+            "OneFloat"
+            "TwoLongs"
+            "Three"
+        ]
+
+    let private driver (body : string) : string =
+        $$"""
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+public enum ByteEnum : byte { A }
+public enum IntEnum : int { A }
+public enum LongEnum : long { A }
+public struct TwoShorts { public short A, B; }
+public struct TwoInts { public int A, B; }
+public struct OneFloat { public float F; }
+public struct TwoLongs { public long A, B; }
+public struct Three { public byte A, B, C; }
+
+public static class Driver
+{
+    const int Length = 6;
+
+    // Never 0x7f or 0xff, so that no float32 or double these bytes spell is a NaN, whose payload a
+    // conversion between the two widths may change. The top bit is set in some, so that a load that
+    // sign-extends differs from one that does not.
+    static byte[] Pattern(int count, int seed)
+    {
+        var bytes = new byte[count];
+        for (int i = 0; i < count; i++)
+        {
+            byte b = (byte)(i * 53 + seed);
+            bytes[i] = (b & 0x7f) == 0x7f ? (byte)0x5a : b;
+        }
+        return bytes;
+    }
+
+    static Span<byte> BytesOf<T>(T[] a) where T : struct => MemoryMarshal.AsBytes(new Span<T>(a));
+
+    static E[] Filled<E>() where E : struct
+    {
+        var a = new E[Length];
+        Pattern(Length * Unsafe.SizeOf<E>(), 11).AsSpan().CopyTo(BytesOf(a));
+        return a;
+    }
+
+    static bool Holds<E>(E[] a, byte[] expected) where E : struct => BytesOf(a).SequenceEqual(expected);
+
+    // Whether element `i` at a width of `size` lies inside an array of `E`.
+    static bool Inside<E>(int i, int size) => (i + 1) * size <= Length * Unsafe.SizeOf<E>();
+
+    // The bytes a filled array of `E` holds after `size` bytes of `value` are stored at element `i`.
+    static byte[] After<E>(int i, int size, byte[] value)
+    {
+        var expected = Pattern(Length * Unsafe.SizeOf<E>(), 11);
+        Array.Copy(value, 0, expected, i * size, size);
+        return expected;
+    }
+
+    static int Token<E, T>(int code) where E : struct where T : struct
+    {
+        int size = Unsafe.SizeOf<T>();
+        for (int i = 0; i < Length && Inside<E>(i, size); i++)
+        {
+            var a = Filled<E>();
+            var before = Pattern(Length * Unsafe.SizeOf<E>(), 11);
+            var loaded = new T[] { El.Load<T>(a, i) };
+            if (!BytesOf(loaded).SequenceEqual(before.AsSpan(i * size, size))) return code + i;
+            if (!Holds(a, before)) return code + 20 + i;
+
+            var value = new T[1];
+            var stored = Pattern(size, 131);
+            stored.AsSpan().CopyTo(BytesOf(value));
+            El.Store<T>(a, i, value[0]);
+            if (!Holds(a, After<E>(i, size, stored))) return code + 40 + i;
+        }
+        return 0;
+    }
+
+    static int Short<E>() where E : struct
+    {
+        for (int i = 0; i < Length; i++)
+        {
+            var b = Pattern(Length * Unsafe.SizeOf<E>(), 11);
+            var v = Pattern(8, 131);
+
+            if (Inside<E>(i, 1))
+            {
+                if (El.LoadI1(Filled<E>(), i) != (sbyte)b[i]) return 100 + i;
+                if (El.LoadU1(Filled<E>(), i) != b[i]) return 110 + i;
+                // The bits above the width stored are dropped.
+                var a = Filled<E>();
+                El.StoreI1(a, i, BitConverter.ToInt32(v, 0));
+                if (!Holds(a, After<E>(i, 1, v))) return 120 + i;
+            }
+
+            if (Inside<E>(i, 2))
+            {
+                if (El.LoadI2(Filled<E>(), i) != BitConverter.ToInt16(b, i * 2)) return 200 + i;
+                if (El.LoadU2(Filled<E>(), i) != BitConverter.ToUInt16(b, i * 2)) return 210 + i;
+                var a = Filled<E>();
+                El.StoreI2(a, i, BitConverter.ToInt32(v, 0));
+                if (!Holds(a, After<E>(i, 2, v))) return 220 + i;
+            }
+
+            if (Inside<E>(i, 4))
+            {
+                if (El.LoadI4(Filled<E>(), i) != BitConverter.ToInt32(b, i * 4)) return 400 + i;
+                if (El.LoadU4(Filled<E>(), i) != BitConverter.ToInt32(b, i * 4)) return 410 + i;
+                if (El.LoadR4(Filled<E>(), i) != BitConverter.ToSingle(b, i * 4)) return 420 + i;
+                var a = Filled<E>();
+                El.StoreI4(a, i, BitConverter.ToInt32(v, 0));
+                if (!Holds(a, After<E>(i, 4, v))) return 430 + i;
+                a = Filled<E>();
+                El.StoreR4(a, i, BitConverter.ToSingle(v, 0));
+                if (!Holds(a, After<E>(i, 4, v))) return 440 + i;
+            }
+
+            if (Inside<E>(i, 8))
+            {
+                if (El.LoadI8(Filled<E>(), i) != BitConverter.ToInt64(b, i * 8)) return 800 + i;
+                if (El.LoadI(Filled<E>(), i) != (nint)BitConverter.ToInt64(b, i * 8)) return 810 + i;
+                if (El.LoadR8(Filled<E>(), i) != BitConverter.ToDouble(b, i * 8)) return 820 + i;
+                var a = Filled<E>();
+                El.StoreI8(a, i, BitConverter.ToInt64(v, 0));
+                if (!Holds(a, After<E>(i, 8, v))) return 830 + i;
+                a = Filled<E>();
+                El.StoreI(a, i, (nint)BitConverter.ToInt64(v, 0));
+                if (!Holds(a, After<E>(i, 8, v))) return 840 + i;
+                a = Filled<E>();
+                El.StoreR8(a, i, BitConverter.ToDouble(v, 0));
+                if (!Holds(a, After<E>(i, 8, v))) return 850 + i;
+            }
+        }
+        return 0;
+    }
+
+    static bool OutOfRange(Action act)
+    {
+        try { act(); }
+        catch (IndexOutOfRangeException) { return true; }
+        return false;
+    }
+
+    public static int Main(string[] args)
+    {
+{{body}}
+    }
+}
+"""
+
+    let arrayElementTypes : string list = elementTypes
+
+    [<TestCaseSource(nameof arrayElementTypes)>]
+    let ``a token form reads and writes its own type's bytes at its own stride`` (arrayOf : string) : unit =
+        let body =
+            [
+                yield "        int r;"
+
+                for i, accessedAs in List.indexed elementTypes do
+                    yield $"        r = Token<%s{arrayOf}, %s{accessedAs}>(%d{(i + 1) * 1000}); if (r != 0) return r;"
+
+                yield "        return 0;"
+            ]
+            |> String.concat "\n"
+
+        FabricatedGuest.run "ElementAccess" (fabricate ()) $"Token%s{arrayOf}Driver" (driver body) 0
+
+    [<TestCaseSource(nameof arrayElementTypes)>]
+    let ``a short form reads and writes its own width at its own stride`` (arrayOf : string) : unit =
+        FabricatedGuest.run
+            "ElementAccess"
+            (fabricate ())
+            $"Short%s{arrayOf}Driver"
+            (driver $"        return Short<%s{arrayOf}>();")
+            0
+
+    /// An `int[]` of two has eight bytes, so a byte at index 2 is inside its data and outside its
+    /// bounds.
+    [<Test>]
+    let ``the index is compared with the array's own length`` () : unit =
+        let body =
+            """
+        var a = new int[] { 1, 2 };
+        if (!OutOfRange(() => El.Load<byte>(a, 2))) return 1;
+        if (!OutOfRange(() => El.Store<byte>(a, 2, 9))) return 2;
+        if (!OutOfRange(() => El.LoadI1(a, 2))) return 3;
+        if (!OutOfRange(() => El.StoreI1(a, 2, 9))) return 4;
+        if (!OutOfRange(() => El.LoadI8(a, 2))) return 5;
+        return a[0] == 1 && a[1] == 2 ? 0 : 6;
+"""
+
+        FabricatedGuest.run "ElementAccess" (fabricate ()) "OwnLengthDriver" (driver body) 0
+
+    /// Real .NET compares the index with the array's length alone, so it reads, or overwrites,
+    /// whatever the heap holds after the array. The driver is therefore run on PawPrint alone.
+    [<TestCase("El.LoadI8(a, 1);")>]
+    [<TestCase("El.StoreI8(a, 1, 5L);")>]
+    [<TestCase("El.Load<TwoInts>(a, 1);")>]
+    [<TestCase("El.Store<TwoLongs>(a, 0, default);")>]
+    let ``an access that runs past the end of the array's data is refused`` (access : string) : unit =
+        let body =
+            [
+                "        var a = new int[] { 1, 2 };"
+                $"        %s{access}"
+                "        return 0;"
+            ]
+            |> String.concat "\n"
+
+        let outcome =
+            FabricatedGuest.runOnPawPrintBounded
+                "ElementAccess"
+                (fabricate ())
+                "PastEndDriver"
+                (driver body)
+                50_000_000L
+
+        match outcome with
+        | FabricatedOutcome.Failed e -> e.ToString () |> shouldContainText "past the end of the array's data"
+        | FabricatedOutcome.Exited code -> failwith $"PawPrint made up what follows an array, exiting %d{code}"
