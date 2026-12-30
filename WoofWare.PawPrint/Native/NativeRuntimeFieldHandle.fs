@@ -152,10 +152,12 @@ module NativeRuntimeFieldHandle =
             // PawPrint shares no field descriptions between instantiations (see
             // `AcquiresContextFromThis` below): a `FieldHandle` records the exact
             // `RuntimeTypeHandleTarget` it was minted against — `Closed` for any closed type,
-            // generic instantiations included, and `OpenGenericTypeDefinition` only for a
-            // handle taken from the generic definition itself — so the answer is that exact
-            // type. `NativeIntSource.MethodTablePtr` carries the full `RuntimeTypeHandleTarget`,
-            // so both arms surface directly.
+            // generic instantiations included, `OpenGenericTypeDefinition` only for a
+            // handle taken from the generic definition itself, and `OpenConstructed` for one
+            // taken from an instantiation over open arguments — so the answer is that exact
+            // type. The one exception is a static field of an open construction, whose handle
+            // `RuntimeTypeHandle.GetFields` mints on the canonical form, as CoreCLR does. `NativeIntSource.MethodTablePtr` carries the full `RuntimeTypeHandleTarget`,
+            // so every arm surfaces directly.
             let operation = "RuntimeFieldHandle.GetApproxDeclaringMethodTable"
 
             let fieldHandle =
@@ -272,10 +274,10 @@ module NativeRuntimeFieldHandle =
             let acquiresContextFromThis =
                 match fieldHandle.GetDeclaringTypeHandle () with
                 | RuntimeTypeHandleTarget.Closed _
-                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ -> false
+                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+                | RuntimeTypeHandleTarget.OpenConstructed _ -> false
                 | RuntimeTypeHandleTarget.GenericParameter _
                 | RuntimeTypeHandleTarget.MethodGenericParameter _
-                | RuntimeTypeHandleTarget.OpenConstructed _
                 | RuntimeTypeHandleTarget.DynamicMethodsClass _
                 | RuntimeTypeHandleTarget.Composite _
                 | RuntimeTypeHandleTarget.FunctionPointer _ as other ->
