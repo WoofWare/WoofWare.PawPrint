@@ -31,15 +31,32 @@ module internal ArrayElementAccess =
         | CliType.ObjectRef _ -> true
         | _ -> false
 
+    /// `value` as a value of `target`'s type.
+    ///
+    /// A native int, a pointer and an int64 are one 64-bit integer to the JIT, and a pointer stays
+    /// that pointer whichever of the three it is held as.
+    let private ofStack (target : CliType) (value : EvalStackValue) : CliType =
+        let value =
+            match CliType.unwrapPrimitiveLikeDeep (enumAsUnderlying target), value with
+            | CliType.Numeric (CliNumericType.Int64 _), EvalStackValue.NativeInt _
+            | CliType.Numeric (CliNumericType.Int64 _), EvalStackValue.ManagedPointer _ ->
+                EvalStackValue.Int64 (EvalStackValue.convToInt64 value)
+            | CliType.Numeric (CliNumericType.NativeInt _), EvalStackValue.Int64 _
+            | CliType.RuntimePointer _, EvalStackValue.Int64 _ ->
+                EvalStackValue.NativeInt (EvalStackValue.toNativeInt value)
+            | _ -> value
+
+        EvalStackValue.toCliTypeCoerced target value
+
     /// Whether moving a value between a cell holding `cell` and a value of `accessed`'s type, by
     /// way of the evaluation stack, moves exactly the bits a memory access would.
     ///
-    /// Beyond the cells that are already of the accessed type, that is so of two integers of one
-    /// or two bytes, since each conversion keeps the low bits and extends as its target says; and
-    /// of a pointer cell accessed as a native int, which on the stack is what a pointer is.
+    /// Beyond the cells that are already of the accessed type, that is so of two integers of the
+    /// same size, where a pointer counts as one of eight bytes: a conversion of one or two bytes
+    /// keeps the low bits and extends as its target says, and `ofStack` describes the others.
     /// Neither argument may be an enum: see `enumAsUnderlying`.
     let private stackMovesTheBits (cell : CliType) (accessed : CliType) : bool =
-        let smallIntegerSize (value : CliType) : int voption =
+        let integerSize (value : CliType) : int voption =
             match value with
             | CliType.Bool _
             | CliType.Numeric (CliNumericType.Int8 _)
@@ -47,20 +64,19 @@ module internal ArrayElementAccess =
             | CliType.Char _
             | CliType.Numeric (CliNumericType.Int16 _)
             | CliType.Numeric (CliNumericType.UInt16 _) -> ValueSome 2
+            | CliType.Numeric (CliNumericType.Int32 _) -> ValueSome 4
+            | CliType.Numeric (CliNumericType.Int64 _)
+            | CliType.Numeric (CliNumericType.NativeInt _)
+            | CliType.RuntimePointer _ -> ValueSome 8
             | _ -> ValueNone
 
         isReference cell = isReference accessed
         && IlMachineState.cellStandsInFor cell accessed
-        || (let cell = CliType.unwrapPrimitiveLikeDeep cell
-            let accessed = CliType.unwrapPrimitiveLikeDeep accessed
-
-            match smallIntegerSize cell, smallIntegerSize accessed with
-            | ValueSome cellSize, ValueSome accessedSize -> cellSize = accessedSize
-            | _ ->
-
-            match cell, accessed with
-            | CliType.RuntimePointer _, CliType.Numeric (CliNumericType.NativeInt _) -> true
-            | _ -> false)
+        || match
+            integerSize (CliType.unwrapPrimitiveLikeDeep cell), integerSize (CliType.unwrapPrimitiveLikeDeep accessed)
+           with
+           | ValueSome cellSize, ValueSome accessedSize -> cellSize = accessedSize
+           | _ -> false
 
     /// The address `index * size` bytes into the data of `arr`, for an access of `size` bytes.
     let private addressOf
@@ -132,7 +148,7 @@ module internal ArrayElementAccess =
             // Element `index` need not be among the bytes this accesses, so it is not read.
             readThroughAddress ()
         |> EvalStackValue.ofCliType
-        |> EvalStackValue.toCliTypeCoerced accessed
+        |> ofStack accessed
 
     /// Store `value`, as a value of `accessed`'s type, to element `index`, which must be within the
     /// array's length. Every element keeps the type the array declares. Refuses a store that runs
@@ -181,13 +197,13 @@ module internal ArrayElementAccess =
             size = shape.ElementStride
             && stackMovesTheBits (enumAsUnderlying shape.ElementZero) accessed
         then
-            IlMachineState.setArrayValue arr (EvalStackValue.toCliTypeCoerced shape.ElementZero value) index state
+            IlMachineState.setArrayValue arr (ofStack shape.ElementZero value) index state
         else
             IlMachineState.writeManagedByrefBytesOrTypedCell
                 baseClassTypes
                 state
                 (addressOf baseClassTypes operation state arr shape index size)
-                (EvalStackValue.toCliTypeCoerced accessed value)
+                (ofStack accessed value)
 
     /// Load a value of the type `handle` names from element `index`, which must be within the
     /// array's length. `handle` must not be a byref or `System.Void`.
