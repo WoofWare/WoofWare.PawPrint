@@ -72,10 +72,44 @@ module ConstraintSatisfaction =
             LoadedTypeInfo.isValueType baseClassTypes state._LoadedAssemblies typeInfo,
             concrete.Identity = baseClassTypes.Nullable.Identity
 
-    /// Not abstract, and `MethodTable::HasExplicitOrImplicitPublicDefaultConstructor`: a value type,
-    /// or a class whose default constructor is public. `MethodTableBuilder` takes for the default
-    /// constructor the last instance constructor (`RTSpecialName`, named `.ctor`), in metadata
-    /// order, whose signature is exactly `instance void ()`. An array is neither.
+    /// Whether an instantiation of this definition satisfies `new()`, whatever its arguments and whether
+    /// or not they are closed: not abstract, and
+    /// `MethodTable::HasExplicitOrImplicitPublicDefaultConstructor`, so a value type, or a class whose
+    /// default constructor is public. `MethodTableBuilder` takes for the default constructor the last
+    /// instance constructor (`RTSpecialName`, named `.ctor`), in metadata order, whose signature is
+    /// exactly `instance void ()`. The definition's base-chain assemblies must be loaded.
+    let definitionSatisfiesParameterlessConstructor
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (assemblies : LoadedAssemblies)
+        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        : bool
+        =
+        if typeInfo.TypeAttributes.HasFlag System.Reflection.TypeAttributes.Abstract then
+            false
+        elif LoadedTypeInfo.isValueType baseClassTypes assemblies typeInfo then
+            true
+        else
+            typeInfo.Methods
+            |> List.choose (fun method ->
+                match method.TryMetadata with
+                | Some facts when
+                    method.Name = ".ctor"
+                    && facts.MethodAttributes.HasFlag System.Reflection.MethodAttributes.RTSpecialName
+                    && not method.IsStatic
+                    && method.Signature.ParameterTypes.IsEmpty
+                    && method.Signature.GenericParameterCount = 0
+                    && method.Signature.ReturnType = MethodReturnType.Void
+                    && method.Signature.Header.Get.CallingConvention = SignatureCallingConvention.Default
+                    ->
+                    let row : EntityHandle = MethodDefinitionHandle.op_Implicit facts.Handle
+                    Some (System.Reflection.Metadata.Ecma335.MetadataTokens.GetRowNumber row, method)
+                | _ -> None
+            )
+            |> List.sortBy fst
+            |> List.tryLast
+            |> Option.exists (fun (_, defaultConstructor) -> defaultConstructor.IsPublic)
+
+    /// `definitionSatisfiesParameterlessConstructor` for a closed argument. An array does not.
     let private satisfiesParameterlessConstructor
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
@@ -85,30 +119,7 @@ module ConstraintSatisfaction =
         match TypeSystemState.tryGetConcreteTypeInfo state argument with
         | None -> false
         | Some (_, typeInfo) ->
-            if typeInfo.TypeAttributes.HasFlag System.Reflection.TypeAttributes.Abstract then
-                false
-            elif LoadedTypeInfo.isValueType baseClassTypes state._LoadedAssemblies typeInfo then
-                true
-            else
-                typeInfo.Methods
-                |> List.choose (fun method ->
-                    match method.TryMetadata with
-                    | Some facts when
-                        method.Name = ".ctor"
-                        && facts.MethodAttributes.HasFlag System.Reflection.MethodAttributes.RTSpecialName
-                        && not method.IsStatic
-                        && method.Signature.ParameterTypes.IsEmpty
-                        && method.Signature.GenericParameterCount = 0
-                        && method.Signature.ReturnType = MethodReturnType.Void
-                        && method.Signature.Header.Get.CallingConvention = SignatureCallingConvention.Default
-                        ->
-                        let row : EntityHandle = MethodDefinitionHandle.op_Implicit facts.Handle
-                        Some (System.Reflection.Metadata.Ecma335.MetadataTokens.GetRowNumber row, method)
-                    | _ -> None
-                )
-                |> List.sortBy fst
-                |> List.tryLast
-                |> Option.exists (fun (_, defaultConstructor) -> defaultConstructor.IsPublic)
+            definitionSatisfiesParameterlessConstructor baseClassTypes state._LoadedAssemblies typeInfo
 
     /// Whether a nominal handle names a byref-like type; no structural handle is one.
     let private isByRefLike
@@ -121,23 +132,25 @@ module ConstraintSatisfaction =
         | None -> false
         | Some (_, typeInfo) -> LoadedTypeInfo.isByRefLike baseClassTypes state._LoadedAssemblies typeInfo
 
-    /// Whether a nominal handle names a type that itself declares an abstract static virtual
-    /// method: those of an interface constraint are what CoreCLR asks to resolve on an abstract
-    /// argument (typedesc.cpp:1700, iterating the constraint's own methods), and an interface that
-    /// only inherits one has none.
+    /// Whether this definition itself declares an abstract static virtual method: those of an interface
+    /// constraint are what CoreCLR asks to resolve on an abstract argument (typedesc.cpp:1700,
+    /// iterating the constraint's own methods), and an interface that only inherits one has none.
+    let definitionDeclaresStaticAbstract (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>) : bool =
+        typeInfo.Methods
+        |> List.exists (fun method ->
+            method.IsStatic
+            && method.IsVirtual
+            && (method.TryMetadata
+                |> Option.exists (fun facts ->
+                    facts.MethodAttributes.HasFlag System.Reflection.MethodAttributes.Abstract
+                ))
+        )
+
+    /// `definitionDeclaresStaticAbstract` for a closed type; a structural one has no methods of its own.
     let private declaresStaticAbstract (state : TypeSystemState) (handle : ConcreteTypeHandle) : bool =
         match TypeSystemState.tryGetConcreteTypeInfo state handle with
         | None -> false
-        | Some (_, typeInfo) ->
-            typeInfo.Methods
-            |> List.exists (fun method ->
-                method.IsStatic
-                && method.IsVirtual
-                && (method.TryMetadata
-                    |> Option.exists (fun facts ->
-                        facts.MethodAttributes.HasFlag System.Reflection.MethodAttributes.Abstract
-                    ))
-            )
+        | Some (_, typeInfo) -> definitionDeclaresStaticAbstract typeInfo
 
     /// <summary>
     /// Whether <paramref name="arguments" />, closed types, satisfy the constraints of

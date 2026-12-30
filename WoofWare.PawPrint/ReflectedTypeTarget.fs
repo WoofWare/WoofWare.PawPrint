@@ -339,6 +339,10 @@ module ReflectedTypeTarget =
             let state, definition =
                 resolveDefinitionIdentity loggerFactory baseClassTypes assembly state genericDef
 
+            // CoreCLR loads a type's parents before it can use the type, and whoever is handed this one
+            // may ask whether it is a value type.
+            let state = IlMachineTypeResolution.loadBaseChain loggerFactory state definition
+
             let state, argumentTargets =
                 ((state, []), args)
                 ||> Seq.fold (fun (state, acc) arg ->
