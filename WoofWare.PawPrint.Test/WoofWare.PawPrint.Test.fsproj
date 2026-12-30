@@ -341,12 +341,12 @@
     <Compile Include="TestGenericConstraintSatisfaction.fs" />
     <Compile Include="TestConstraintSatisfaction.fs" />
     <Compile Include="TestOpenDeclaringConstraintSatisfaction.fs" />
+    <Compile Include="HostTypeTarget.fs" />
     <Compile Include="TestCompositeTypeVariableCasts.fs" />
     <Compile Include="TestMakeTypeRefusal.fs" />
     <Compile Include="TestTypeVisibility.fs" />
     <Compile Include="TestIsVisibleSameImage.fs" />
     <Compile Include="TestExportedTypeSelection.fs" />
-    <Compile Include="HostTypeTarget.fs" />
     <Compile Include="TestInterfaceVerification.fs" />
     <Compile Include="InterfaceCorpusGenerator.fs" />
     <Compile Include="TestCrc32.fs" />
