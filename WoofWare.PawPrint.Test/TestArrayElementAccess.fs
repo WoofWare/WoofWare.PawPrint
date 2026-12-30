@@ -90,8 +90,8 @@ module TestArrayElementAccess =
 
     [<Test>]
     let ``a store changes the bytes at its own stride and leaves every element its declared type`` () : unit =
-        let length = 4
-        let mutable stores = 0
+        // Long enough that the widest access fits an array of the narrowest element.
+        let length = 8
 
         for element in primitives do
             let zero, arr, state = arrayOf element length
@@ -105,7 +105,10 @@ module TestArrayElementAccess =
                 // No byte is 0x7f or 0xff, so no float these spell is a NaN; the sign bit is set.
                 let payload = Array.init size (fun i -> byte<int> (0x81 + 17 * i))
 
-                for index in 0 .. min length (dataLength / size) - 1 do
+                let accessible = min length (dataLength / size)
+                accessible |> shouldBeGreaterThan 0
+
+                for index in 0 .. accessible - 1 do
                     let after =
                         ArrayElementAccess.store
                             baseClassTypes
@@ -126,11 +129,6 @@ module TestArrayElementAccess =
                     ArrayElementAccess.load baseClassTypes "ldelem" accessedZero arr index after
                     |> CliType.ToBytes
                     |> shouldEqual payload
-
-                    stores <- stores + 1
-
-        // Every pair of types is reached at index 0 at least.
-        stores |> shouldBeGreaterThan (primitives.Length * primitives.Length)
 
     [<Test>]
     let ``a handle in a native int array keeps its identity at either 8-byte integer type`` () : unit =
@@ -221,6 +219,38 @@ module TestArrayElementAccess =
                 ArrayElementAccess.load baseClassTypes "ldelem" int64Zero objects 1 state
                 |> ignore<CliType>
             )
+
+    /// The JIT extends an int32 to a native int where it is stored through an address, returned or
+    /// passed, but not where it is stored to an array element.
+    [<Test>]
+    let ``an int32 stored as a native int element is refused`` () : unit =
+        let int32Handle = handleOf baseClassTypes.Int32
+
+        for element, accessed in
+            [
+                handleOf baseClassTypes.Int64, handleOf baseClassTypes.IntPtr
+                handleOf baseClassTypes.IntPtr, handleOf baseClassTypes.IntPtr
+                ConcreteTypeHandle.Pointer int32Handle, ConcreteTypeHandle.Pointer int32Handle
+            ] do
+            let _, arr, state = arrayOf element 2
+
+            let accessedZero, state =
+                IlMachineState.cliTypeZeroOfHandle state baseClassTypes accessed
+
+            for value in [ -1 ; 0 ] do
+                refusedWith
+                    "the upper 32 bits have no defined value"
+                    (fun () ->
+                        ArrayElementAccess.store
+                            baseClassTypes
+                            "stelem"
+                            accessedZero
+                            arr
+                            0
+                            (EvalStackValue.Int32 (Int32Source.Verbatim value))
+                            state
+                        |> ignore<IlMachineState>
+                    )
 
     /// The data of a multi-dimensional array starts with its bounds, so `ldelem`, which takes any
     /// array to be a vector, would read those.

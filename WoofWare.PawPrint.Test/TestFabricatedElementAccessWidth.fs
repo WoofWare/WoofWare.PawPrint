@@ -129,6 +129,7 @@ module TestFabricatedElementAccessWidth =
     let private driver (body : string) : string =
         $$"""
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -143,7 +144,16 @@ public struct Three { public byte A, B, C; }
 
 public static class Driver
 {
-    const int Length = 6;
+    // Long enough that the widest access fits an array of the narrowest element.
+    const int Length = 20;
+
+    // The elements accessed: enough of the first for the two strides to fall out of step, and the last.
+    static int[] Indices<E>(int size)
+    {
+        int last = Math.Min(Length, Length * Unsafe.SizeOf<E>() / size) - 1;
+        if (last < 0) throw new Exception("no element of this size fits");
+        return new[] { 0, Math.Min(1, last), Math.Min(2, last), Math.Min(3, last), last };
+    }
 
     // Never 0x7f or 0xff, so that no float32 or double these bytes spell is a NaN, whose payload a
     // conversion between the two widths may change. The top bit is set in some, so that a load that
@@ -184,7 +194,7 @@ public static class Driver
     static int Token<E, T>(int code) where E : struct where T : struct
     {
         int size = Unsafe.SizeOf<T>();
-        for (int i = 0; i < Length && Inside<E>(i, size); i++)
+        foreach (int i in Indices<E>(size))
         {
             var a = Filled<E>();
             var before = Pattern(Length * Unsafe.SizeOf<E>(), 11);
@@ -203,7 +213,9 @@ public static class Driver
 
     static int Short<E>() where E : struct
     {
-        for (int i = 0; i < Length; i++)
+        var indices = new HashSet<int>();
+        foreach (int size in new[] { 1, 2, 4, 8 }) indices.UnionWith(Indices<E>(size));
+        foreach (int i in indices)
         {
             var b = Pattern(Length * Unsafe.SizeOf<E>(), 11);
             var v = Pattern(8, 131);
