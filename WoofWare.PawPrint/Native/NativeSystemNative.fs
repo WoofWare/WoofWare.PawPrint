@@ -12849,6 +12849,18 @@ module NativeSystemNative =
                     ))
         | _ -> NativeCall.refuseDeclaration ctx "int (PollEvent*, uint, int, uint*), which may return an enum over int"
 
+    /// The errno that an `ioctl(2)` only a terminal answers, `tcgetattr(3)`'s among them, fails with on `fd`.
+    ///
+    /// Measured (macOS 27.3; Linux 6.18.5): TIOCGWINSZ and `tcgetattr` fail alike on a closed descriptor and
+    /// on every kind of object the kernel models.
+    let private terminalErrno (ctx : NativeCallContext) (operation : string) (fd : int) : UnixError =
+        let kernel = ctx.State.Kernel
+
+        match UnixDescriptor.terminalAttributes (kernel.Caller ctx.Thread) fd kernel.System with
+        | TerminalAttributesAnswer.NotATerminal error -> error
+        | TerminalAttributesAnswer.Attributes _ ->
+            failwith $"%s{operation}: the kernel says fd %d{fd} is a terminal, and PawPrint models none."
+
     let private isATty (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -12867,13 +12879,10 @@ module NativeSystemNative =
             // The BCL's `[LibraryImport]` wrapper for IsATty does not read the
             // errno back, but a guest that calls the entry point directly may
             // observe it through `Marshal.GetLastSystemError`.
-            let fd = fdArgument "SystemNative_IsATty" instruction.Arguments.[0]
+            let operation = "SystemNative_IsATty"
 
             let error =
-                match UnixDescriptor.terminalAttributes (state.Kernel.Caller ctx.Thread) fd state.Kernel.System with
-                | TerminalAttributesAnswer.NotATerminal error -> error
-                | TerminalAttributesAnswer.Attributes _ ->
-                    failwith $"SystemNative_IsATty: the kernel says fd %d{fd} is a terminal, and PawPrint models none."
+                terminalErrno ctx operation (fdArgument operation instruction.Arguments.[0])
 
             // In the simulated flavour's own numbering: Darwin's EOPNOTSUPP for a
             // Unix-domain socket is a number Linux gives another error.
@@ -12881,6 +12890,128 @@ module NativeSystemNative =
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    // The shim's console code (pal_console.c) keeps its state in globals that a terminal alone can change from
+    // their first values: `g_hasTty` is false, `g_terminalConfigured` is false and `g_signalForBreak` is true.
+    // `ConfigureTerminal` therefore always sets errno to ENOTTY and does nothing.
+
+    let private getWindowSize (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_GetWindowSize(intptr_t fd, WinSize* windowSize)`: `ioctl(TIOCGWINSZ)`, whose
+        // failure zeroes the four `uint16_t`s of the struct.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "SystemNative_GetWindowSize"
+
+            let windowSize =
+                bufferPointerArgument operation "windowSize" instruction.Arguments.[1]
+                |> requireUnscreenedStorage operation "windowSize"
+
+            let error =
+                terminalErrno ctx operation (fdArgument operation instruction.Arguments.[0])
+
+            withErrnoOnly ctx error state
+            |> writeBytesThrough ctx operation windowSize (ImmutableArray.CreateRange (Array.zeroCreate<byte> 8))
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, WinSize*)"
+
+    let private getControlCharacters (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `void SystemNative_GetControlCharacters(int32_t* controlCharacterNames, uint8_t*
+        // controlCharacterValues, int32_t controlCharacterLength, uint8_t* posixDisableValue)`: every value is
+        // `_POSIX_VDISABLE`, and `tcgetattr` of standard input, made if there are any, says no better.
+        | [ ConcretePointer _
+            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte) ],
+          MethodReturnType.Void ->
+            let operation = "SystemNative_GetControlCharacters"
+            let length = NativeCall.int32Argument operation instruction.Arguments.[2]
+
+            if length < 0 then
+                failwith
+                    $"%s{operation}: controlCharacterLength is %d{length}, which the C reads as a size_t of nearly 2^64, and would write past its array. CoreLib passes an array's length, so this is a hand-rolled P/Invoke."
+
+            let disabled =
+                match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+                | SimulatedUnixFlavour.Linux -> 0uy
+                | SimulatedUnixFlavour.Darwin -> 0xFFuy
+
+            let store (name : string) (index : int) (count : int) (state : IlMachineState) : IlMachineState =
+                if count = 0 then
+                    state
+                else
+
+                let destination =
+                    bufferPointerArgument operation name instruction.Arguments.[index]
+                    |> requireUnscreenedStorage operation name
+
+                // Before the bytes are made, since a guest can ask for more than the host could hold.
+                requireBufferRoom ctx operation BufferTransfer.Into destination count state
+
+                if count > Array.MaxLength then
+                    failwith $"%s{operation}: PawPrint cannot store %d{count} bytes at `%s{name}` in one piece."
+
+                writeBytesThrough
+                    ctx
+                    operation
+                    destination
+                    (ImmutableArray.CreateRange (Array.create count disabled))
+                    state
+
+            let state =
+                state
+                |> store "posixDisableValue" 3 1
+                |> store "controlCharacterValues" 1 length
+
+            if length = 0 then
+                state
+            else
+                withErrnoOnly ctx (terminalErrno ctx operation 0) state
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (int*, byte*, int, byte*)"
+
+    let private getSignalForBreak (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `int32_t SystemNative_GetSignalForBreak(void)`: `g_signalForBreak`.
+            pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private setSignalForBreak (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `int32_t SystemNative_SetSignalForBreak(int32_t signalForBreak)`: 0, since `ConfigureTerminal`
+            // failed, whatever is asked for.
+            withErrnoOnly ctx UnixError.ENOTTY state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "int (int)"
+
+    let private uninitializeTerminal (ctx : NativeCallContext) : NativeHandlerResult =
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Void ->
+            // `void SystemNative_UninitializeTerminal(void)`: puts back what `ConfigureTerminal` changed.
+            NativeHandlerResult.completed ctx.State
+        | _ -> NativeCall.refuseDeclaration ctx "void ()"
 
     /// What a write's `fate` leaves the guest with: the call's result and its
     /// effect; the thread asleep, or making the call again after a signal, with
@@ -14506,6 +14637,11 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Poll"), poll
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Select"), select
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_IsATty"), isATty
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetWindowSize"), getWindowSize
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetControlCharacters"), getControlCharacters
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSignalForBreak"), getSignalForBreak
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetSignalForBreak"), setSignalForBreak
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_UninitializeTerminal"), uninitializeTerminal
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Write"), write
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Log"), log "SystemNative_Log" 1
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LogError"), log "SystemNative_LogError" 2

@@ -1,16 +1,17 @@
 namespace WoofWare.PawPrint.Test
 
+open System
 open System.IO
 open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 open WoofWare.PosixKernel
 
-/// What `SystemNative_Log`, `SystemNative_LogError` and the `SystemNative_SNPrintF` functions refuse. What
-/// they answer is in `sourcesImpure`'s `ConsoleOutputShim.cs`.
+/// What the shim's logging, formatting and terminal functions refuse. What they answer is in `sourcesImpure`'s
+/// `ConsoleOutputShim.cs` and `ConsoleTerminalShim.cs`.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
-module TestConsoleOutputRefusals =
+module TestConsoleRefusals =
 
     let private source (call : string) : string =
         $$"""
@@ -23,6 +24,7 @@ public unsafe class Program
     [DllImport("libSystem.Native")] static extern void SystemNative_LogError(byte* buffer, int length);
     [DllImport("libSystem.Native")] static extern int SystemNative_SNPrintF_1I(byte* str, int size, byte* format, int argument);
     [DllImport("libSystem.Native")] static extern int SystemNative_SNPrintF_1S(byte* str, int size, byte* format, byte* argument);
+    [DllImport("libSystem.Native")] static extern void SystemNative_GetControlCharacters(int* names, byte* values, int length, byte* disabled);
     [DllImport("libSystem.Native")] static extern int SystemNative_Close(IntPtr fd);
     [DllImport("libSystem.Native")] static extern IntPtr SystemNative_Dup(IntPtr fd);
     [DllImport("libSystem.Native")] static extern int SystemNative_Pipe(int* fds, int flags);
@@ -64,7 +66,7 @@ public unsafe class Program
 """
 
     let private refusalOf (platform : SimulatedUnixPlatform) (call : string) : string =
-        let name = "ConsoleOutputRefusal.cs"
+        let name = "ConsoleRefusal.cs"
         let image = Roslyn.compile [ source call ]
 
         let _messages, loggerFactory =
@@ -123,3 +125,10 @@ public unsafe class Program
     [<TestCase("SystemNative_SNPrintF_1I(buffer, 8, buffer, 1)", "overlap the 1 read from `format`")>]
     let ``a format or a pointer that C leaves undefined is refused`` (call : string, expected : string) : unit =
         refusalOf SimulatedUnixPlatform.linuxX64 call |> shouldContainText expected
+
+    [<TestCase(-1, "controlCharacterLength is -1")>]
+    [<TestCase(9, "would write 9 bytes")>]
+    [<TestCase(Int32.MaxValue, "would write 2147483647 bytes")>]
+    let ``more control characters than their array holds are refused`` (length : int, expected : string) : unit =
+        refusalOf SimulatedUnixPlatform.linuxX64 $"SystemNative_GetControlCharacters(null, buffer, %d{length}, buffer)"
+        |> shouldContainText expected
