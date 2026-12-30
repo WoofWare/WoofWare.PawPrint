@@ -134,11 +134,7 @@ module InstanceFieldPlacement =
     /// `Size`. Bucketing is not cosmetic — a declared-order walk cannot fit `{byte; object; byte}`
     /// into the 16 bytes CoreCLR gives it, because it has no way to make the two bytes adjacent,
     /// and the resulting size is visible to `sizeof` and to array element stride.
-    let private placeAuto
-        (startOffset : int)
-        (fields : FieldToPlace<'field> list)
-        : PlacedField<'field> list * int
-        =
+    let private placeAuto (startOffset : int) (fields : FieldToPlace<'field> list) : PlacedField<'field> list * int =
         let classified =
             fields
             |> List.map (fun field -> field, autoSizeClass field.Shape)
@@ -309,6 +305,7 @@ module InstanceFieldPlacement =
         // than recomputed from the placements because a level that declares no fields of its own
         // must report its parent's size, and `max (offset + size)` over an empty list is 0.
         placed |> List.ofArray, nextValueClass
+
     /// The size and alignment CoreCLR gives an `[InlineArray(N)]` type, from the layout its one
     /// element received.
     ///
@@ -365,6 +362,7 @@ module InstanceFieldPlacement =
                 min total NATIVE_INT_SIZE
 
         total, alignment
+
     /// Whether CoreCLR's auto-layout algorithm governs a type, given the layout kind PawPrint
     /// applies to it (`TypeLayoutKind.applied`), whether its own fields are placed at their
     /// FieldLayout rows, and two facts about its chain.
@@ -407,6 +405,7 @@ module InstanceFieldPlacement =
         // above; it keeps the promotion rule.
         | TypeLayoutKind.Sequential -> containsReferences || parentIsNonSequential
         | TypeLayoutKind.Explicit -> containsReferences
+
     /// The size and alignment CoreCLR's auto layout gives a value class, from the tail of
     /// `MethodTableBuilder::HandleAutoLayout` (methodtablebuilder.cpp:8500-8605).
     ///
@@ -444,12 +443,7 @@ module InstanceFieldPlacement =
     /// object O; byte Z; }` really is 17 bytes, and `M` really is 8 rather than 16. That is not a
     /// curiosity -- it is the number a derived type starts its own fields at, so rounding it would
     /// move every inherited field in the chain.
-    let private autoLayoutSize
-        (isValueType : bool)
-        (unrounded : int)
-        (fields : PlacedField<'field> list)
-        : int * int
-        =
+    let private autoLayoutSize (isValueType : bool) (unrounded : int) (fields : PlacedField<'field> list) : int * int =
         let largestAlignmentRequirement =
             (1, fields)
             ||> List.fold (fun acc field ->
@@ -489,6 +483,7 @@ module InstanceFieldPlacement =
                 candidate
 
         roundUpToAlignment minAlign unrounded, minAlign
+
     /// Place one level of a base chain, starting at the parent's instance size, and report what
     /// the *next* level down needs to know.
     ///
@@ -588,8 +583,7 @@ module InstanceFieldPlacement =
         // rule, not the coincidence.
         let containsReferences =
             parentReferences
-            || (fields
-                |> List.exists (fun field -> field.Shape.ContainsReferences))
+            || (fields |> List.exists (fun field -> field.Shape.ContainsReferences))
 
         let governedByAuto =
             autoLayoutGoverns layoutKind explicitFields.IsSome containsReferences parentIsNonSequential
@@ -716,8 +710,7 @@ module InstanceFieldPlacement =
 
         let size, alignment, isZeroSized =
             if governedByAuto then
-                let size, alignment =
-                    autoLayoutSize level.Facts.IsValueType unrounded placed
+                let size, alignment = autoLayoutSize level.Facts.IsValueType unrounded placed
 
                 size, alignment, false
             else
@@ -776,3 +769,31 @@ module InstanceFieldPlacement =
             }
 
         Ok (placed, next)
+
+    /// The size of an instance of the type whose own level is `instance`, the outermost of its base
+    /// chain, and the alignment it demands of whatever contains it. `describe` names the type if this
+    /// stops the run.
+    let instanceSize (describe : unit -> string) (facts : DeclaredTypeFacts) (instance : ParentLayout) : SizeofResult =
+        match facts.NominalAlignment with
+        | None ->
+            {
+                Size = instance.InstanceSize
+                Alignment = instance.AlignmentRequirement
+            }
+        | Some alignment ->
+            // A stamped alignment replaces the derived one but leaves the size alone: CoreCLR applies
+            // it after sizing and never revisits the size (`CheckForSystemTypes`).
+            //
+            // Every type CoreCLR stamps happens to be a whole number of its stamp wide, so "round the
+            // size to the stamp" and "leave the size alone" agree on all of them and no test could
+            // distinguish the two. Rather than leave that a silent coin-flip, require the coincidence:
+            // where it holds the choice does not matter, and a stamped type that broke it would need
+            // this code to make a decision it has no evidence for.
+            if instance.InstanceSize % alignment <> 0 then
+                failwith
+                    $"InstanceFieldPlacement.instanceSize: %s{describe ()} carries a nominal alignment of %d{alignment} but its fields derive a size of %d{instance.InstanceSize}, which is not a multiple of it"
+
+            {
+                Size = instance.InstanceSize
+                Alignment = alignment
+            }

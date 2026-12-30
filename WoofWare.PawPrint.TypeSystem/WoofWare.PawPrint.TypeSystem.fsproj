@@ -27,6 +27,7 @@
         <Compile Include="DeclaredTypeFacts.fs" />
         <Compile Include="ExplicitFieldOffsets.fs" />
         <Compile Include="InstanceFieldPlacement.fs" />
+        <Compile Include="TypeLayout.fs" />
         <Compile Include="Concretisation.fs" />
         <Compile Include="ContinuationSlots.fs" />
         <Compile Include="ConcreteTypeVisibility.fs" />
