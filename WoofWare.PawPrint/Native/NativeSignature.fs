@@ -1,7 +1,9 @@
 namespace WoofWare.PawPrint
 
+open System.Collections.Generic
 open System.Collections.Immutable
 open System.Reflection.Metadata
+open Microsoft.Extensions.Logging
 
 [<RequireQualifiedAccess>]
 module NativeSignature =
@@ -118,42 +120,100 @@ module NativeSignature =
         if cCorSig <> 0 then
             failwith $"%s{operation}: a handle-backed signature was given cCorSig %d{cCorSig}, expected 0"
 
-    /// Concretize a field's declared type under <paramref name="typeGenerics"/> and hand back the
-    /// `RuntimeType` for it. Shared by the handle-backed and raw-blob field paths so that the type a
-    /// reflected field reports cannot depend on which constructor built its `Signature`.
+    /// Stop the run if `target`, the type a signature spells, is or contains an open type CoreCLR's
+    /// class loader refuses, for which reading the signature is a `TypeLoadException`: an instantiation
+    /// with an argument no instantiation admits (`List&lt;T*&gt;`), one whose arguments break its
+    /// definition's constraints, or a byref or pointer to a byref. No compiler emits one, except by
+    /// compiling against a different version of the assembly that declares the type.
+    ///
+    /// The closed types within `target` are not checked here.
+    let internal refuseUnloadable
+        (loggerFactory : ILoggerFactory)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (state : IlMachineState)
+        (target : RuntimeTypeHandleTarget)
+        : IlMachineState
+        =
+        // One target can stand in several positions, at every level, so each is examined once.
+        let visited = HashSet<RuntimeTypeHandleTarget> HashIdentity.Reference
+
+        let checkInstantiation
+            (state : IlMachineState)
+            (definition : ResolvedTypeIdentity)
+            (arguments : RuntimeTypeHandleTarget list)
+            : IlMachineState
+            =
+            match NativeRuntimeTypeHelpers.malformedInstantiationArgument baseClassTypes state arguments with
+            | Some (index, malformed) ->
+                failwith
+                    $"TODO: %s{operation}: a signature instantiates %O{definition} with a %O{malformed} as argument %i{index}, where CoreCLR throws TypeLoadException; that exception is not raised in the guest"
+            | None ->
+
+            let typeInfo =
+                (state.TypeSystem._LoadedAssemblies.ByDefinitionName definition.AssemblyFullName).TypeDefs.[definition
+                    .TypeDefinition.Get]
+
+            match NativeRuntimeTypeHelpers.validateConstraints loggerFactory baseClassTypes state typeInfo arguments with
+            | state, None -> state
+            | _, Some violation ->
+                failwith
+                    $"TODO: %s{operation}: a signature instantiates %s{typeInfo.Namespace}.%s{typeInfo.Name} with an argument that violates the constraints of its type parameter '%s{violation.Parameter.Name}', where CoreCLR throws TypeLoadException; that exception is not raised in the guest"
+
+        let rec go (state : IlMachineState) (target : RuntimeTypeHandleTarget) : IlMachineState =
+            if not (visited.Add target) then
+                state
+            else
+
+            let state =
+                match target with
+                | RuntimeTypeHandleTarget.OpenConstructed (definition, arguments) ->
+                    checkInstantiation state definition arguments
+                | RuntimeTypeHandleTarget.Composite ((CompositeShape.Byref | CompositeShape.Pointer) as shape, element) when
+                    RuntimeTypeHandleTarget.isByref element
+                    ->
+                    failwith
+                        $"TODO: %s{operation}: a signature spells a %O{shape} to a byref, where CoreCLR throws TypeLoadException; that exception is not raised in the guest"
+                | _ -> state
+
+            List.fold go state target.Parts
+
+        go state target
+
+    /// The `RuntimeType` reflection hands back for `fieldInfo`'s type, as a field of `declaringType`.
     let private runtimeTypeOfFieldSignature
         (ctx : NativeCallContext)
+        (operation : string)
         (assembly : DumpedAssembly)
         (fieldInfo : FieldInfo<GenericParamFromMetadata, TypeDefn>)
-        (typeGenerics : ConcreteTypeHandle ImmutableArray)
+        (declaringType : RuntimeTypeHandleTarget)
         (state : IlMachineState)
         : ManagedHeapAddress * IlMachineState
         =
         let state, fieldType =
-            IlMachineState.concretizeType
+            ReflectedFieldType.ofField
                 ctx.LoggerFactory
                 ctx.BaseClassTypes
+                operation
                 state
-                assembly.DefinitionFullName
-                typeGenerics
-                ImmutableArray.Empty
-                fieldInfo.Signature
+                assembly
+                fieldInfo
+                declaringType
 
-        IlMachineState.getOrAllocateType
-            ctx.LoggerFactory
-            ctx.BaseClassTypes
-            (RuntimeTypeHandleTarget.Closed fieldType)
-            state
+        let state =
+            refuseUnloadable ctx.LoggerFactory ctx.BaseClassTypes operation state fieldType
 
-    /// The generic-argument vector a `Signature` resolves its blob against when no method handle is
+        IlMachineState.getOrAllocateType ctx.LoggerFactory ctx.BaseClassTypes fieldType state
+
+    /// The type in whose context a `Signature` resolves its blob when no method handle is
     /// involved: CoreCLR builds the `SigTypeContext` from `_declaringType`
     /// (`SigTypeContext::InitTypeContext(declType)`, runtimehandles.cpp), *not* from the definition
     /// that owns the blob — so a literal on `Foo&lt;int&gt;` sees `int` for `VAR 0`.
-    let private declaringTypeGenericsOfSignature
+    let private declaringTypeOfSignature
         (operation : string)
         (state : IlMachineState)
         (signatureObj : AllocatedNonArrayObject)
-        : ConcreteTypeHandle ImmutableArray
+        : RuntimeTypeHandleTarget
         =
         let declaringTypeFieldId =
             IlMachineState.requiredOwnInstanceFieldId state signatureObj.ConcreteType "_declaringType"
@@ -174,74 +234,30 @@ module NativeSignature =
         let handleFieldId =
             IlMachineState.requiredOwnInstanceFieldId state declaringTypeObj.ConcreteType "m_handle"
 
-        let declaringTarget =
-            match
-                AllocatedNonArrayObject.DereferenceFieldById handleFieldId declaringTypeObj
-                |> CliType.unwrapPrimitiveLike
-            with
-            | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.TypeHandlePtr target)) -> target
-            | other -> failwith $"%s{operation}: expected TypeHandlePtr in RuntimeType.m_handle, got %O{other}"
-
-        match declaringTarget with
-        | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
-            RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-        | RuntimeTypeHandleTarget.Closed handle ->
-            match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
-            | Some ct -> ct.Generics
-            | None ->
-                failwith
-                    $"%s{operation}: declaring type handle %O{handle} was not concretized, so the signature cannot be resolved"
-        // An open generic definition has no instantiation to substitute. Pass empty generics and let
-        // `concretizeType` fault with its own diagnostic if the signature actually needs them.
-        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ -> ImmutableArray.Empty
-        | RuntimeTypeHandleTarget.OpenConstructed (definition, _) ->
-            // An open constructed type does have an instantiation, but its arguments are targets
-            // rather than `ConcreteTypeHandle`s, which is what this slice needs to substitute.
-            failwith
-                $"TODO: %s{operation}: declaring type is the open constructed type %O{definition.TypeDefinition.Get}; substituting its arguments needs them as concrete handles, which an open instantiation has not got"
-        | RuntimeTypeHandleTarget.GenericParameter _
-        | RuntimeTypeHandleTarget.MethodGenericParameter _ ->
-            failwith
-                $"%s{operation}: declaring type %O{declaringTarget} is a generic parameter; the field-backed slice expects a real declaring type"
-        | RuntimeTypeHandleTarget.Composite _
-        | RuntimeTypeHandleTarget.FunctionPointer _ ->
-            failwith
-                $"%s{operation}: declaring type %O{declaringTarget} is a shape over a generic variable; the field-backed slice expects a real declaring type"
+        match
+            AllocatedNonArrayObject.DereferenceFieldById handleFieldId declaringTypeObj
+            |> CliType.unwrapPrimitiveLike
+        with
+        | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.TypeHandlePtr target)) -> target
+        | other -> failwith $"%s{operation}: expected TypeHandlePtr in RuntimeType.m_handle, got %O{other}"
 
     let private runtimeTypeForField
         (ctx : NativeCallContext)
         (operation : string)
+        (signatureAddr : ManagedHeapAddress)
         (fieldHandle : FieldHandle)
         (state : IlMachineState)
         : ManagedHeapAddress * IlMachineState
         =
         let assembly, fieldInfo = FieldRvaData.fieldForHandle operation fieldHandle state
 
-        // FieldHandle's declaring type is canonicalised per CoreCLR's per-canonical
-        // FieldDesc model: `Closed` for non-generic declaring types,
-        // `OpenGenericTypeDefinition` for generic ones. For closed declaring types
-        // we have a real generic-argument vector to substitute into the field
-        // signature; for the open form we don't, and a field whose signature
-        // depends on a type generic parameter cannot be concretised to a single
-        // `Closed` runtime type. The signature concretisation path therefore only
-        // succeeds when either the declaring type is `Closed` or the field's type
-        // does not reference its declaring type's generics. We pass empty
-        // generics in the open case and let `concretizeType` fault with its own
-        // diagnostic if the field signature actually needs them.
-        let typeGenerics =
-            match fieldHandle.GetDeclaringTypeHandle () with
-            | RuntimeTypeHandleTarget.Closed declaringTypeHandle ->
-                match AllConcreteTypes.lookup declaringTypeHandle state.TypeSystem.ConcreteTypes with
-                | Some declaringType -> declaringType.Generics
-                | None ->
-                    failwith
-                        $"%s{operation}: declaring type handle %O{declaringTypeHandle} was not concretized, so field signature cannot be resolved"
-            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ -> ImmutableArray.Empty
-            | other ->
-                failwith
-                    $"%s{operation}: field declaring type %O{other} cannot host a field; expected Closed or OpenGenericTypeDefinition"
+        // Not the handle's own declaring type, which may be a canonical form that does not say what
+        // the field's `!i` denotes.
+        let declaringType =
+            ManagedHeap.get signatureAddr state.ManagedHeap
+            |> declaringTypeOfSignature operation state
 
-        runtimeTypeOfFieldSignature ctx assembly fieldInfo typeGenerics state
+        runtimeTypeOfFieldSignature ctx operation assembly fieldInfo declaringType state
 
     /// Populate the Signature object's `_returnTypeORfieldType`, `_sig` and `_csig`
     /// for the field-backed path. The constructor caller supplies `_declaringType`
@@ -266,7 +282,8 @@ module NativeSignature =
         (state : IlMachineState)
         : IlMachineState
         =
-        let fieldTypeAddr, state = runtimeTypeForField ctx operation fieldHandle state
+        let fieldTypeAddr, state =
+            runtimeTypeForField ctx operation signatureAddr fieldHandle state
 
         let state =
             setSignatureField state signatureAddr returnTypeFieldName (CliType.ObjectRef (Some fieldTypeAddr))
@@ -364,19 +381,19 @@ module NativeSignature =
             failwith
                 $"%s{operation}: Signature.%s{returnTypeFieldName} was already %O{already}; CoreCLR's pre-filled path serves DynamicMethod, which PawPrint does not support"
 
-        let typeGenerics = declaringTypeGenericsOfSignature operation state signatureObj
+        let declaringType = declaringTypeOfSignature operation state signatureObj
 
         // The blob is not re-parsed. `pCorSig` carries its own provenance — it is the pointer
         // `MetadataImport.GetSigOfFieldDef` handed back, a PE byte range naming the FieldDef — so the
-        // field's type comes from the `FieldInfo.Signature` PawPrint already parsed, concretized under
-        // the generics of `_declaringType`. That is the same source the interpreter binds field access
+        // field's type comes from the `FieldInfo.Signature` PawPrint already parsed, read in the
+        // context of `_declaringType`. That is the same source the interpreter binds field access
         // against, so a reflected field type cannot disagree with the one the machine uses; a second,
         // byte-level decoder could. CoreCLR reaches the same answer by a different route:
         // `MetaSig::NextArgNormalized` computes a *normalised* element type but the FIELD arm discards
         // it, taking the type from `GetLastTypeHandleThrowing()` on the raw signature position, so
         // (for instance) an enum-typed field reports the enum, not its underlying type.
         let fieldTypeAddr, state =
-            runtimeTypeOfFieldSignature ctx assembly fieldInfo typeGenerics state
+            runtimeTypeOfFieldSignature ctx operation assembly fieldInfo declaringType state
 
         let state =
             setSignatureField state signatureAddr returnTypeFieldName (CliType.ObjectRef (Some fieldTypeAddr))
@@ -727,9 +744,27 @@ module NativeSignature =
 
         // `SigTypeContext::InitTypeContext(declType, &typeContext)` (runtimehandles.cpp:1647): the
         // declaring type's class instantiation, and no method instantiation at all.
-        let typeGenerics = declaringTypeGenericsOfSignature operation state signatureObj
-
         let mdReader = assembly.PeReader.GetMetadataReader ()
+
+        let environment =
+            let context =
+                declaringTypeOfSignature operation state signatureObj
+                |> DeclaringTypeContext.ofTarget operation state
+
+            // The type's arguments are what the signature's `!i` will be read as, so the definition they
+            // instantiate has to be the one that declares this Property row.
+            let definition = DeclaringTypeContext.definition context
+
+            let declaresProperty =
+                definition.AssemblyFullName = assembly.DefinitionFullName
+                && (mdReader.GetTypeDefinition definition.TypeDefinition.Get).GetProperties ()
+                   |> Seq.contains propertyHandle
+
+            if not declaresProperty then
+                failwith
+                    $"%s{operation}: Signature._declaringType is an instantiation of %O{definition}, which does not declare the property %O{propertyHandle} of %s{assembly.DefinitionFullName}"
+
+            DeclaringTypeContext.environment assembly.TypeDefs.[definition.TypeDefinition.Get].Generics.Length context
 
         let decoded =
             PropertySignatureDecoding.decode
@@ -737,27 +772,26 @@ module NativeSignature =
                 mdReader
                 (mdReader.GetPropertyDefinition propertyHandle).Signature
 
-        let concretize (state : IlMachineState) (defn : TypeDefn) : IlMachineState * ConcreteTypeHandle =
-            IlMachineState.concretizeType
+        // Custom modifiers need no stripping here: the walk drops them, because runtime type identity
+        // follows the unmodified type. So a `ref readonly int` property reports `Int32&`, as
+        // `MetaSig`'s type handles do.
+        let resolve (state : IlMachineState) (defn : TypeDefn) : IlMachineState * RuntimeTypeHandleTarget =
+            ReflectedTypeTarget.reflectedTypeTarget
                 ctx.LoggerFactory
                 ctx.BaseClassTypes
+                operation
+                $"the signature of property %O{propertyHandle}"
+                assembly
+                environment
                 state
-                assembly.DefinitionFullName
-                typeGenerics
-                ImmutableArray.Empty
-                // Custom modifiers need no stripping here: concretization drops them, because
-                // runtime type identity follows the unmodified type. So a `ref readonly int`
-                // property reports `Int32&`, as `MetaSig`'s type handles do.
                 defn
+            |> fun (state, target) ->
+                refuseUnloadable ctx.LoggerFactory ctx.BaseClassTypes operation state target, target
 
-        let state, propertyTypeHandle = concretize state decoded.ReturnType
+        let state, propertyType = resolve state decoded.ReturnType
 
         let propertyTypeAddr, state =
-            IlMachineState.getOrAllocateType
-                ctx.LoggerFactory
-                ctx.BaseClassTypes
-                (RuntimeTypeHandleTarget.Closed propertyTypeHandle)
-                state
+            IlMachineState.getOrAllocateType ctx.LoggerFactory ctx.BaseClassTypes propertyType state
 
         let state =
             setSignatureField state signatureAddr "_returnTypeORfieldType" (CliType.ObjectRef (Some propertyTypeAddr))
@@ -797,14 +831,10 @@ module NativeSignature =
         let state =
             ((state, 0), decoded.ParameterTypes)
             ||> Seq.fold (fun (state, index) parameterType ->
-                let state, handle = concretize state parameterType
+                let state, target = resolve state parameterType
 
                 let addr, state =
-                    IlMachineState.getOrAllocateType
-                        ctx.LoggerFactory
-                        ctx.BaseClassTypes
-                        (RuntimeTypeHandleTarget.Closed handle)
-                        state
+                    IlMachineState.getOrAllocateType ctx.LoggerFactory ctx.BaseClassTypes target state
 
                 IlMachineState.setArrayValue arrayAddr (CliType.ObjectRef (Some addr)) index state, index + 1
             )
@@ -1156,6 +1186,18 @@ module NativeSignature =
             // variable it names. A definition or an open construction supplies variables instead,
             // which ConcreteTypeHandle cannot name; but only a modifier spelled as a TypeSpec can
             // name one, so the rest resolve without them.
+            let typeArgumentsOf (describeOwner : string) (declaringType : DeclaringTypeContext) : ModifierArguments =
+                match declaringType with
+                | DeclaringTypeContext.Instantiation (_, typeGenerics) -> ModifierArguments.Supplied typeGenerics
+                | DeclaringTypeContext.Definition definition ->
+                    ModifierArguments.Open
+                        $"%s{describeOwner}'s declaring type is the open generic definition %O{definition}, which supplies its own variables"
+                | DeclaringTypeContext.OpenConstruction (definition, arguments) ->
+                    // The arguments are counted rather than named: they can share structure, and
+                    // naming them would visit each shared part once per occurrence.
+                    ModifierArguments.Open
+                        $"%s{describeOwner}'s declaring type is an open construction of %O{definition} over %d{arguments.Length} argument(s), and an open argument is not a runtime type"
+
             let typeArguments, methodArguments =
                 match MethodHandleResolution.methodHandleIdOfRuntimeMethodHandleInternal operation pMethod with
                 | Some _ ->
@@ -1176,21 +1218,11 @@ module NativeSignature =
                             ModifierArguments.Open
                                 $"the method is the generic method definition %s{methodInfo.Name}, whose typical instantiation supplies the method's own variables"
 
-                    let typeArguments =
-                        match context.DeclaringType with
-                        | DeclaringTypeContext.Instantiation typeGenerics -> ModifierArguments.Supplied typeGenerics
-                        | DeclaringTypeContext.Definition definition ->
-                            ModifierArguments.Open
-                                $"method %s{methodInfo.Name}'s declaring type is the open generic definition %O{definition}, which supplies its own variables"
-                        | DeclaringTypeContext.OpenConstruction (definition, arguments) ->
-                            let described = arguments |> Seq.map string |> String.concat ", "
-
-                            ModifierArguments.Open
-                                $"method %s{methodInfo.Name}'s declaring type is an open construction of %O{definition} over [%s{described}], and an open argument is not a runtime type"
-
-                    typeArguments, methodArguments
+                    typeArgumentsOf $"method %s{methodInfo.Name}" context.DeclaringType, methodArguments
                 | None ->
-                    ModifierArguments.Supplied (declaringTypeGenericsOfSignature operation state signatureObj),
+                    declaringTypeOfSignature operation state signatureObj
+                    |> DeclaringTypeContext.ofTarget operation state
+                    |> typeArgumentsOf "the signature",
                     ModifierArguments.Supplied ImmutableArray.Empty
 
             let assembly, blobHandle = resolveSignatureBlobHandle operation state sigCliValue

@@ -1,6 +1,7 @@
 namespace WoofWare.PawPrint
 
 open System
+open System.Collections.Generic
 open System.Collections.Immutable
 open System.Reflection
 open System.Reflection.Metadata
@@ -311,6 +312,122 @@ module IlMachineRuntimeMetadata =
                 |> Seq.exists (isSharedTypeArgument baseClassTypes state describe)
             else
                 true
+
+    /// CoreCLR's canonical form of the instantiation `definition` over `arguments`
+    /// (`ClassLoader::CanonicalizeGenericArg`, generics.cpp): each argument that is a reference type is
+    /// replaced by `System.__Canon`, and each that is a value type by its own canonical form. A type
+    /// variable is left alone, so `Base&lt;U&gt;` is its own canonical form and `Base&lt;U[]&gt;`'s is
+    /// `Base&lt;__Canon&gt;`.
+    ///
+    /// A byref, pointer or function pointer is an argument of no instantiation, and is refused.
+    let canonicalInstantiation
+        (loggerFactory : ILoggerFactory)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (state : IlMachineState)
+        (definition : ResolvedTypeIdentity)
+        (arguments : RuntimeTypeHandleTarget list)
+        : IlMachineState * RuntimeTypeHandleTarget
+        =
+        let state, canon =
+            let canon =
+                baseClassTypes.Corelib.TypeDefs.Values
+                |> Seq.tryFind (fun typeInfo -> typeInfo.Namespace = "System" && typeInfo.Name = "__Canon")
+                |> Option.defaultWith (fun () -> failwith $"%s{operation}: CoreLib declares no System.__Canon")
+
+            ReflectedTypeTarget.instantiateTargets loggerFactory baseClassTypes operation state canon.Identity []
+
+        let isValueType (state : IlMachineState) (identity : ResolvedTypeIdentity) : IlMachineState * bool =
+            let state = IlMachineTypeResolution.loadBaseChain loggerFactory state identity
+            let assemblies = state.TypeSystem._LoadedAssemblies
+
+            let typeInfo =
+                (assemblies.ByDefinitionName identity.AssemblyFullName).TypeDefs.[identity.TypeDefinition.Get]
+
+            state, LoadedTypeInfo.isValueType baseClassTypes assemblies typeInfo
+
+        // One argument can stand in several positions, at every level, so each is converted once.
+        let converted = Dictionary<RuntimeTypeHandleTarget, RuntimeTypeHandleTarget> ()
+
+        let rec instantiate
+            (state : IlMachineState)
+            (definition : ResolvedTypeIdentity)
+            (arguments : RuntimeTypeHandleTarget list)
+            : IlMachineState * RuntimeTypeHandleTarget
+            =
+            let state, arguments =
+                ((state, []), arguments)
+                ||> List.fold (fun (state, acc) argument ->
+                    let state, canonical = convert state argument
+                    state, canonical :: acc
+                )
+
+            ReflectedTypeTarget.instantiateTargets
+                loggerFactory
+                baseClassTypes
+                operation
+                state
+                definition
+                (List.rev arguments)
+
+        and convert
+            (state : IlMachineState)
+            (argument : RuntimeTypeHandleTarget)
+            : IlMachineState * RuntimeTypeHandleTarget
+            =
+            match converted.TryGetValue argument with
+            | true, canonical -> state, canonical
+            | false, _ ->
+
+            let state, canonical =
+                match argument with
+                | RuntimeTypeHandleTarget.GenericParameter _
+                | RuntimeTypeHandleTarget.MethodGenericParameter _ -> state, argument
+                | RuntimeTypeHandleTarget.Composite ((CompositeShape.OneDimArrayZero | CompositeShape.Array _), _)
+                | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.OneDimArrayZero _)
+                | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Array _) -> state, canon
+                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity ->
+                    let state, isValueType = isValueType state identity
+                    state, (if isValueType then argument else canon)
+                | RuntimeTypeHandleTarget.OpenConstructed (identity, inner) ->
+                    let state, isValueType = isValueType state identity
+
+                    if isValueType then
+                        instantiate state identity inner
+                    else
+                        state, canon
+                | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as handle) ->
+                    match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
+                    | None -> failwith $"%s{operation}: the type argument %O{handle} is not registered"
+                    | Some concrete ->
+
+                    let state, isValueType = isValueType state concrete.Identity
+
+                    if not isValueType then
+                        state, canon
+                    elif concrete.Generics.IsEmpty then
+                        state, argument
+                    else
+                        concrete.Generics
+                        |> Seq.map RuntimeTypeHandleTarget.Closed
+                        |> List.ofSeq
+                        |> instantiate state concrete.Identity
+                | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Continuation layout) ->
+                    ContinuationType.unasked operation layout
+                | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Byref _)
+                | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Pointer _)
+                | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.FunctionPointer _)
+                | RuntimeTypeHandleTarget.Composite ((CompositeShape.Byref | CompositeShape.Pointer), _)
+                | RuntimeTypeHandleTarget.FunctionPointer _ ->
+                    failwith
+                        $"TODO: %s{operation}: an instantiation of %O{definition} has a byref, pointer or function pointer argument, which is not a valid type argument; PawPrint does not model how CoreCLR refuses it"
+                | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
+                    RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
+
+            converted.[argument] <- canonical
+            state, canonical
+
+        instantiate state definition arguments
 
     /// Given a `RuntimeTypeHandleTarget`, resolve and return its parent's
     /// `RuntimeTypeHandleTarget`. Returns `None` only at `System.Object`.

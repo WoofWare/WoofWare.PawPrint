@@ -2,7 +2,7 @@ namespace WoofWare.PawPrint
 
 open System.Collections.Immutable
 
-/// What ECMA-335 `!i` denotes in a reflected method's signature: CoreCLR takes it from
+/// What ECMA-335 `!i` denotes in the signature of a reflected method, field or property: CoreCLR takes it from
 /// `declType.GetClassOrArrayInstantiation()` (`Signature_Init`, runtimehandles.cpp:1622, and
 /// `SignatureNative::GetTypeContext`, runtimehandles.h:388), which for the typical
 /// instantiation is the declaring definition's own type variables rather than an instantiation
@@ -13,13 +13,130 @@ open System.Collections.Immutable
 /// closed types and variables.
 [<RequireQualifiedAccess>]
 type DeclaringTypeContext =
-    /// The declaring type is an instantiation, so each `!i` denotes a runtime type.
-    | Instantiation of typeGenerics : ImmutableArray<ConcreteTypeHandle>
+    /// The declaring type is an instantiation of `definition`, or `definition` itself where that
+    /// declares no type parameters, so each `!i` denotes a runtime type.
+    | Instantiation of definition : ResolvedTypeIdentity * typeGenerics : ImmutableArray<ConcreteTypeHandle>
     /// The declaring type is the generic definition itself.
     | Definition of definition : ResolvedTypeIdentity
     /// The declaring type is an open construction of `definition`, such as `Base&lt;T&gt;` over a
     /// deriving definition's `T`: each `!i` denotes the construction's `i`th argument.
     | OpenConstruction of definition : ResolvedTypeIdentity * arguments : ImmutableArray<RuntimeTypeHandleTarget>
+
+[<RequireQualifiedAccess>]
+module DeclaringTypeContext =
+    /// The context a member declared by `declaringType` is read in. A type which can declare no
+    /// member with a metadata row of its own (a type variable, or a shape over another type) stops
+    /// the run.
+    let ofTarget
+        (operation : string)
+        (state : IlMachineState)
+        (declaringType : RuntimeTypeHandleTarget)
+        : DeclaringTypeContext
+        =
+        match declaringType with
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition definition -> DeclaringTypeContext.Definition definition
+        | RuntimeTypeHandleTarget.OpenConstructed (definition, arguments) ->
+            DeclaringTypeContext.OpenConstruction (definition, ImmutableArray.CreateRange arguments)
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as declaringTypeHandle) ->
+            match AllConcreteTypes.lookup declaringTypeHandle state.TypeSystem.ConcreteTypes with
+            | Some declaringType -> DeclaringTypeContext.Instantiation (declaringType.Identity, declaringType.Generics)
+            | None ->
+                failwith
+                    $"%s{operation}: declaring type handle %O{declaringTypeHandle} was not concretized, so the member's signature cannot be resolved"
+        | RuntimeTypeHandleTarget.Closed declaringTypeHandle ->
+            // CoreCLR reaches this via `declType.GetClassOrArrayInstantiation()`, which for an
+            // array type yields its element type as a one-element instantiation, so the
+            // runtime-generated array methods (Get/Set/Address/.ctor) resolve their signatures
+            // against it. Those are `MethodHandle.FromArray` here, which
+            // `NativeSignature.fillArrayMethodSignature`
+            // answers; a member with a metadata row is never declared by a structural type.
+            failwith
+                $"TODO: %s{operation} on a member whose declaring type is the structural type %O{declaringTypeHandle}; CoreCLR resolves such a signature against GetClassOrArrayInstantiation, which PawPrint does not model"
+        | RuntimeTypeHandleTarget.GenericParameter _
+        | RuntimeTypeHandleTarget.MethodGenericParameter _
+        | RuntimeTypeHandleTarget.DynamicMethodsClass _
+        | RuntimeTypeHandleTarget.Composite _
+        | RuntimeTypeHandleTarget.FunctionPointer _ ->
+            // `MethodHandleRegistry` and `FieldHandleRegistry` admit only `Closed`,
+            // `OpenGenericTypeDefinition` and `OpenConstructed` when minting, so any other shape
+            // here means a handle was built outside those chokepoints.
+            failwith
+                $"%s{operation}: declaring type %O{declaringType} cannot declare a member with a metadata row; the handle registries refuse to mint a handle for one"
+
+    /// The definition whose instantiation, or which itself, is the declaring type.
+    let definition (context : DeclaringTypeContext) : ResolvedTypeIdentity =
+        match context with
+        | DeclaringTypeContext.Instantiation (definition, _)
+        | DeclaringTypeContext.Definition definition
+        | DeclaringTypeContext.OpenConstruction (definition, _) -> definition
+
+    /// Stop the run unless `context` is one of the type `declaringRow`, which declares the member
+    /// `describeMember` names and has `declaredGenerics` type parameters: the context's arguments are
+    /// what the signature's `!i` will be read as, so the definition they instantiate has to be the one
+    /// that declares the member.
+    let requireDeclares
+        (operation : string)
+        (describeMember : string)
+        (declaringRow : ResolvedTypeIdentity option)
+        (declaredGenerics : int)
+        (context : DeclaringTypeContext)
+        : unit
+        =
+        let definition = definition context
+
+        match declaringRow with
+        | Some declaringRow when declaringRow = definition -> ()
+        | Some declaringRow ->
+            failwith
+                $"%s{operation}: %s{describeMember} is declared on %O{declaringRow}, but its handle names %O{definition} as the declaring definition"
+        | None ->
+            failwith
+                $"%s{operation}: %s{describeMember} has no declaring type, so it cannot be declared by the definition %O{definition} its handle names"
+
+        let supplied =
+            match context with
+            | DeclaringTypeContext.Instantiation (_, typeGenerics) -> typeGenerics.Length
+            | DeclaringTypeContext.OpenConstruction (_, arguments) -> arguments.Length
+            | DeclaringTypeContext.Definition _ -> declaredGenerics
+
+        if supplied <> declaredGenerics then
+            failwith
+                $"%s{operation}: %s{describeMember}'s declaring type has %d{declaredGenerics} generic parameters, but its handle names an instantiation of %O{definition} with %d{supplied} arguments"
+
+    /// The binding of each `!i` in the signature of a member of `context`, whose declaring type has
+    /// `declaredGenerics` type parameters.
+    let typeVariables
+        (declaredGenerics : int)
+        (context : DeclaringTypeContext)
+        : ReflectedTypeTarget.ReflectionVariableBinding
+        =
+        match context with
+        | DeclaringTypeContext.Instantiation (_, typeGenerics) ->
+            ReflectedTypeTarget.ReflectionVariableBinding.Bound typeGenerics
+        | DeclaringTypeContext.Definition definition ->
+            // Each `!i` denotes the definition's own `i`th variable, which is the very target
+            // `RuntimeTypeHandle.GetInstantiation` hands the guest for
+            // `typeof(G<>).GetGenericArguments()`, so the two are the same `Type` object.
+            Seq.init declaredGenerics (fun index -> RuntimeTypeHandleTarget.GenericParameter (definition, index))
+            |> ImmutableArray.CreateRange
+            |> ReflectedTypeTarget.ReflectionVariableBinding.Open
+        | DeclaringTypeContext.OpenConstruction (_, arguments) ->
+            // Each `!i` denotes the construction's own `i`th argument, the target
+            // `RuntimeTypeHandle.GetInstantiation` hands the guest for its `GetGenericArguments()`.
+            ReflectedTypeTarget.ReflectionVariableBinding.Open arguments
+
+    /// The environment `ReflectedTypeTarget.reflectedTypeTarget` reads the types of a member of
+    /// `context` in, where the member has no method variables in scope (a field or a property) and
+    /// its declaring type has `declaredGenerics` type parameters.
+    let environment
+        (declaredGenerics : int)
+        (context : DeclaringTypeContext)
+        : ReflectedTypeTarget.ReflectionTypeEnvironment
+        =
+        {
+            TypeVariables = typeVariables declaredGenerics context
+            MethodVariables = ReflectedTypeTarget.ReflectionVariableBinding.Open ImmutableArray.Empty
+        }
 
 /// What ECMA-335 `!!i` denotes in a reflected method's signature, which is the same
 /// question as `DeclaringTypeContext` asks of `!i` and is answered independently of it: a
@@ -76,53 +193,16 @@ module ReflectedMethodContext =
             state.LoadedAssembly assemblyFullName
             |> Option.defaultWith (fun () -> failwith $"%s{operation}: assembly %s{assemblyFullName} is not loaded")
 
-        // The arguments a definition-level context supplies are what the signature's `!i` will be
-        // read as, so the definition they instantiate has to be the one that declares this
-        // MethodDef row.
-        let requireDeclaredBy (definition : ResolvedTypeIdentity) : unit =
-            match methodInfo.TryDeclaringType with
-            | Some declaringType when declaringType.Identity = definition -> ()
-            | Some declaringType ->
-                failwith
-                    $"%s{operation}: method %s{methodInfo.Name} is declared on %O{declaringType.Identity}, but its handle names %O{definition} as the declaring definition"
-            | None ->
-                failwith
-                    $"%s{operation}: method %s{methodInfo.Name} has no declaring type, so it cannot be declared by the definition %O{definition} its handle names"
-
         let declaringTypeContext =
-            match identity.GetDeclaringType () with
-            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition definition ->
-                requireDeclaredBy definition
-                DeclaringTypeContext.Definition definition
-            | RuntimeTypeHandleTarget.OpenConstructed (definition, arguments) ->
-                requireDeclaredBy definition
+            DeclaringTypeContext.ofTarget operation state (identity.GetDeclaringType ())
 
-                if List.length arguments <> methodInfo.DeclaringTypeGenerics.Length then
-                    failwith
-                        $"%s{operation}: method %s{methodInfo.Name}'s declaring type has %d{methodInfo.DeclaringTypeGenerics.Length} generic parameters, but its handle names the open construction %O{identity.GetDeclaringType ()} with %d{List.length arguments} arguments"
-
-                DeclaringTypeContext.OpenConstruction (definition, ImmutableArray.CreateRange arguments)
-            | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as declaringTypeHandle) ->
-                match AllConcreteTypes.lookup declaringTypeHandle state.TypeSystem.ConcreteTypes with
-                | Some declaringType -> DeclaringTypeContext.Instantiation declaringType.Generics
-                | None ->
-                    failwith
-                        $"%s{operation}: declaring type handle %O{declaringTypeHandle} was not concretized, so the method signature cannot be resolved"
-            | RuntimeTypeHandleTarget.Closed declaringTypeHandle ->
-                // CoreCLR reaches this via `declType.GetClassOrArrayInstantiation()`, which for an
-                // array type yields its element type as a one-element instantiation, so the
-                // runtime-generated array methods (Get/Set/Address/.ctor) resolve their signatures
-                // against it. Those are `MethodHandle.FromArray` here, which
-                // `NativeSignature.fillArrayMethodSignature`
-                // answers; a metadata identity is never declared by a structural type.
-                failwith
-                    $"TODO: %s{operation} on a method whose declaring type is the structural type %O{declaringTypeHandle}; CoreCLR resolves such a signature against GetClassOrArrayInstantiation, which PawPrint does not model"
-            | other ->
-                // `MethodHandleRegistry` admits only `Closed`, `OpenGenericTypeDefinition` and
-                // `OpenConstructed` when minting, so any other shape here means a handle was built
-                // outside that chokepoint.
-                failwith
-                    $"%s{operation}: declaring type %O{other} cannot declare a metadata-backed method; MethodHandleRegistry refuses to mint such a handle, so this identity did not come from it"
+        DeclaringTypeContext.requireDeclares
+            operation
+            $"method %s{methodInfo.Name}"
+            (methodInfo.TryDeclaringType
+             |> Option.map (fun declaringType -> declaringType.Identity))
+            methodInfo.DeclaringTypeGenerics.Length
+            declaringTypeContext
 
         let methodGenerics = identity.GetMethodGenerics () |> ImmutableArray.CreateRange
 
@@ -162,22 +242,7 @@ module ReflectedMethodContext =
         : ReflectedTypeTarget.ReflectionTypeEnvironment
         =
         let typeVariables =
-            match context.DeclaringType with
-            | DeclaringTypeContext.Instantiation typeGenerics ->
-                ReflectedTypeTarget.ReflectionVariableBinding.Bound typeGenerics
-            | DeclaringTypeContext.Definition definition ->
-                // Each `!i` denotes the definition's own `i`th variable, which is the very target
-                // `RuntimeTypeHandle.GetInstantiation` hands the guest for
-                // `typeof(G<>).GetGenericArguments()`, so the two are the same `Type` object.
-                Seq.init
-                    context.Method.DeclaringTypeGenerics.Length
-                    (fun index -> RuntimeTypeHandleTarget.GenericParameter (definition, index))
-                |> ImmutableArray.CreateRange
-                |> ReflectedTypeTarget.ReflectionVariableBinding.Open
-            | DeclaringTypeContext.OpenConstruction (_, arguments) ->
-                // Each `!i` denotes the construction's own `i`th argument, the target
-                // `RuntimeTypeHandle.GetInstantiation` hands the guest for its `GetGenericArguments()`.
-                ReflectedTypeTarget.ReflectionVariableBinding.Open arguments
+            DeclaringTypeContext.typeVariables context.Method.DeclaringTypeGenerics.Length context.DeclaringType
 
         let methodVariables =
             match context.MethodGenerics with
