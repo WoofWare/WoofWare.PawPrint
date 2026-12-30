@@ -55,8 +55,8 @@ module internal FieldRvaData =
         // instantiation. CoreCLR's `GetRVAFieldInfo` asks for no such thing — it only tests
         // `FieldDesc::IsRVA` — and nothing forbids an RVA static on a generic type: the type
         // loader rejects only RVA-plus-thread-static and RVA-plus-GC-references
-        // (methodtablebuilder.cpp:4129 and :4500). So an `OpenGenericTypeDefinition` declaring
-        // type has to be sized, not rejected.
+        // (methodtablebuilder.cpp:4129 and :4500). So an open declaring type, the generic
+        // definition or an open construction of it, has to be sized, not rejected.
         //
         // It can be. `peByteRangeForFieldRva` models `FieldDesc::LoadSize`, which reads the width
         // off the field's element type and needs the type loaded only for a value type — so for
@@ -71,9 +71,10 @@ module internal FieldRvaData =
                 | None ->
                     failwith
                         $"%s{operation}: declaring type handle %O{declaringTypeHandle} was not concretized, so RVA field size cannot be computed"
-            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ -> ImmutableArray.Empty
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+            | RuntimeTypeHandleTarget.OpenConstructed _ -> ImmutableArray.Empty
             | other ->
                 failwith
-                    $"%s{operation}: RVA field's declaring type is %O{other}; expected a concrete type or an open generic type definition. A field cannot be declared on a generic parameter."
+                    $"%s{operation}: RVA field's declaring type is %O{other}; expected a concrete type, an open generic type definition or an open construction of one. A field cannot be declared on a generic parameter."
 
         IlMachineState.peByteRangeForFieldRva loggerFactory baseClassTypes assembly fieldInfo typeGenerics state

@@ -398,6 +398,71 @@ public sealed class MethodSignatureHost
 
         value, state
 
+    /// Build the closed `GenericFieldHost<DistinctiveFieldType>` handle plus a `RuntimeType` for it,
+    /// which is what a real `MdFieldInfo` would carry in `Signature._declaringType`.
+    let private closedHostDeclaringType
+        (fixture : SignatureFixture)
+        (state : IlMachineState)
+        : ManagedHeapAddress * ConcreteTypeHandle * IlMachineState
+        =
+        let distinctiveDefn =
+            TypeDefn.FromDefinition (fixture.DistinctiveType.Identity, SignatureTypeKind.Class)
+
+        let state, distinctiveHandle =
+            IlMachineState.concretizeType
+                fixture.LoggerFactory
+                fixture.BaseClassTypes
+                state
+                fixture.Assembly.DefinitionFullName
+                ImmutableArray.Empty
+                ImmutableArray.Empty
+                distinctiveDefn
+
+        let closedHostDefn =
+            TypeDefn.GenericInstantiation (
+                TypeDefn.FromDefinition (fixture.HostType.Identity, SignatureTypeKind.Class),
+                ImmutableArray.Create distinctiveDefn
+            )
+
+        let state, closedHostHandle =
+            IlMachineState.concretizeType
+                fixture.LoggerFactory
+                fixture.BaseClassTypes
+                state
+                fixture.Assembly.DefinitionFullName
+                ImmutableArray.Empty
+                ImmutableArray.Empty
+                closedHostDefn
+
+        let declaringTypeAddr, state =
+            IlMachineState.getOrAllocateType
+                fixture.LoggerFactory
+                fixture.BaseClassTypes
+                (RuntimeTypeHandleTarget.Closed closedHostHandle)
+                state
+
+        declaringTypeAddr, distinctiveHandle, state
+
+    /// Set `Signature._declaringType`, as every managed `Signature` constructor does before it calls
+    /// `Signature_Init`.
+    let private presetDeclaringType
+        (signatureAddr : ManagedHeapAddress)
+        (declaringType : CliType)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        let signatureObj = ManagedHeap.get signatureAddr state.ManagedHeap
+
+        let declaringTypeFieldId =
+            IlMachineState.requiredOwnInstanceFieldId state signatureObj.ConcreteType "_declaringType"
+
+        let signatureObj =
+            AllocatedNonArrayObject.SetFieldById declaringTypeFieldId declaringType signatureObj
+
+        { state with
+            ManagedHeap = ManagedHeap.set signatureAddr signatureObj state.ManagedHeap
+        }
+
     let private invokeSignatureInit
         (fixture : SignatureFixture)
         (pCorSig : CliType)
@@ -419,6 +484,11 @@ public sealed class MethodSignatureHost
 
         let signatureAddr, state =
             allocateZeroInitializedObject fixture fixture.BaseClassTypes.Corelib signatureType signatureTypeHandle state
+
+        let declaringTypeAddr, _, state = closedHostDeclaringType fixture state
+
+        let state =
+            presetDeclaringType signatureAddr (CliType.ObjectRef (Some declaringTypeAddr)) state
 
         // Build an ObjectHandleOnStack pointing at a one-element object array slot containing
         // the Signature reference. The QCall reads through the byref to find the Signature.
@@ -932,51 +1002,6 @@ public sealed class MethodSignatureHost
         runtimeTypeTargetOfField state signatureAddr "_returnTypeORfieldType"
         |> shouldEqual (expectedTarget fixture state (TypeDefn.PrimitiveType PrimitiveType.Int32))
 
-    /// Build the closed `GenericFieldHost<DistinctiveFieldType>` handle plus a `RuntimeType` for it,
-    /// which is what a real `MdFieldInfo` would carry in `Signature._declaringType`.
-    let private closedHostDeclaringType
-        (fixture : SignatureFixture)
-        (state : IlMachineState)
-        : ManagedHeapAddress * ConcreteTypeHandle * IlMachineState
-        =
-        let distinctiveDefn =
-            TypeDefn.FromDefinition (fixture.DistinctiveType.Identity, SignatureTypeKind.Class)
-
-        let state, distinctiveHandle =
-            IlMachineState.concretizeType
-                fixture.LoggerFactory
-                fixture.BaseClassTypes
-                state
-                fixture.Assembly.DefinitionFullName
-                ImmutableArray.Empty
-                ImmutableArray.Empty
-                distinctiveDefn
-
-        let closedHostDefn =
-            TypeDefn.GenericInstantiation (
-                TypeDefn.FromDefinition (fixture.HostType.Identity, SignatureTypeKind.Class),
-                ImmutableArray.Create distinctiveDefn
-            )
-
-        let state, closedHostHandle =
-            IlMachineState.concretizeType
-                fixture.LoggerFactory
-                fixture.BaseClassTypes
-                state
-                fixture.Assembly.DefinitionFullName
-                ImmutableArray.Empty
-                ImmutableArray.Empty
-                closedHostDefn
-
-        let declaringTypeAddr, state =
-            IlMachineState.getOrAllocateType
-                fixture.LoggerFactory
-                fixture.BaseClassTypes
-                (RuntimeTypeHandleTarget.Closed closedHostHandle)
-                state
-
-        declaringTypeAddr, distinctiveHandle, state
-
     /// The PE byte range over `GenericFieldHost&lt;T&gt;.Payload`'s COR signature blob, and a pointer
     /// over it in the shape `MetadataImport.GetSigOfFieldDef` hands back.
     let private payloadSignatureBlobPointer
@@ -1010,18 +1035,7 @@ public sealed class MethodSignatureHost
         let signatureAddr, state =
             allocateZeroInitializedObject fixture fixture.BaseClassTypes.Corelib signatureType signatureTypeHandle state
 
-        let state =
-            let signatureObj = ManagedHeap.get signatureAddr state.ManagedHeap
-
-            let declaringTypeFieldId =
-                IlMachineState.requiredOwnInstanceFieldId state signatureObj.ConcreteType "_declaringType"
-
-            let signatureObj =
-                AllocatedNonArrayObject.SetFieldById declaringTypeFieldId declaringType signatureObj
-
-            { state with
-                ManagedHeap = ManagedHeap.set signatureAddr signatureObj state.ManagedHeap
-            }
+        let state = presetDeclaringType signatureAddr declaringType state
 
         let signatureRefSlot, state =
             allocateObjectRefSlot fixture (CliType.ObjectRef (Some signatureAddr)) state
