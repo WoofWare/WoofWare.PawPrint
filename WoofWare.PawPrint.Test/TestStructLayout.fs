@@ -12,7 +12,7 @@ open WoofWare.PawPrint
 /// (methodtablebuilder.cpp:8266) for the value-type case — no parent instance fields, no
 /// 32-bit-only offset bias, no inline arrays.
 ///
-/// Written from the C++ rather than from `CliValueType.ComputeAutoLayoutFields`, and structured
+/// Written from the C++ rather than from `InstanceFieldPlacement`, and structured
 /// differently: list folds over explicit size classes rather than mutable bucket-index arrays,
 /// so a slip in the placement arithmetic is unlikely to be made identically in both.
 module private AutoLayoutOracle =
