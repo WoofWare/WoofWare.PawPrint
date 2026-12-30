@@ -63,10 +63,7 @@ module TestTypeLayout =
                 ty
 
         BindingResult.value handle,
-        { context with
-            ConcreteTypes = concretization.ConcreteTypes
-            LoadedAssemblies = concretization.LoadedAssemblies
-        }
+        TypeLayoutContext.withTypes concretization.ConcreteTypes concretization.LoadedAssemblies context
 
     let private concretize
         (assembly : DumpedAssembly)
@@ -801,8 +798,8 @@ public struct Holds { public TooLarge First; public Absent Second; }
         | Error (TypeBindingFailure.AssemblyUnavailable _), _, _ -> ()
         | other, _, _ -> failwith $"expected the missing assembly to be reported, got %O{other}"
 
-    /// `A` holds a `B` and then something whose assembly is missing, and `B` holds an `A`. Laying out `A`
-    /// finds the cycle before it finds that.
+    /// `A` holds a `B` and then something whose assembly is missing, and `B` holds a `B` and an `A`. So
+    /// laying out `A` comes to two cycles before it comes to that.
     [<Test>]
     let ``a cycle found on the way to a missing assembly is not remembered`` () : unit =
         let bytes =
@@ -841,7 +838,13 @@ public struct Holds { public TooLarge First; public Absent Second; }
             let a = define "A"
             let b = define "B"
 
-            for holder, name, held in [ a, "First", b :> Type ; a, "Second", absent :> Type ; b, "Held", a :> Type ] do
+            for holder, name, held in
+                [
+                    a, "First", b :> Type
+                    a, "Second", absent :> Type
+                    b, "First", b :> Type
+                    b, "Second", a :> Type
+                ] do
                 holder.DefineField (name, held, FieldAttributes.Public) |> ignore<FieldBuilder>
 
             a.CreateType () |> ignore<Type>
@@ -862,3 +865,94 @@ public struct Holds { public TooLarge First; public Absent Second; }
 
         context |> unbound a |> unbound b |> ignore<TypeLayoutContext>
         context |> unbound b |> unbound a |> ignore<TypeLayoutContext>
+
+    /// Struct `S0` holds two `S1`s, which each hold two `S2`s, and so on, until the last holds an `S0`.
+    /// Following every occurrence would be 2^40 steps.
+    [<Test ; MaxTime 60000>]
+    let ``a cycle of many shared types is refused in good time`` () : unit =
+        let length = 40
+
+        let bytes =
+            let builder =
+                PersistedAssemblyBuilder (AssemblyName "SharedCycle", typeof<obj>.Assembly)
+
+            let modul = builder.DefineDynamicModule "SharedCycle"
+
+            let types =
+                Array.init
+                    length
+                    (fun i ->
+                        modul.DefineType (
+                            $"S%d{i}",
+                            TypeAttributes.Public
+                            ||| TypeAttributes.SequentialLayout
+                            ||| TypeAttributes.Sealed,
+                            typeof<ValueType>
+                        )
+                    )
+
+            for i in 0 .. length - 1 do
+                for name in [ "First" ; "Second" ] do
+                    types.[i].DefineField (name, types.[(i + 1) % length], FieldAttributes.Public)
+                    |> ignore<FieldBuilder>
+
+            for ty in types do
+                ty.CreateType () |> ignore<Type>
+
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray ()
+
+        let image = readImage bytes
+
+        let handles, context =
+            (contextOver image, [ 0 .. length - 1 ])
+            ||> List.mapFold (fun context i -> concretize image (valueType (named image "" $"S%d{i}") []) context)
+
+        (context, handles)
+        ||> List.fold (fun context handle ->
+            match TypeLayout.ofHandle hostLoader bct context handle with
+            | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.ContainsItself _)), context -> context
+            | other, _ -> failwith $"expected %O{handle} to be refused for containing itself, got %O{other}"
+        )
+        |> ignore<TypeLayoutContext>
+
+    [<Test>]
+    let ``an enum without exactly one instance field has no layout`` () : unit =
+        let bytes =
+            let builder =
+                PersistedAssemblyBuilder (AssemblyName "OddEnums", typeof<obj>.Assembly)
+
+            let modul = builder.DefineDynamicModule "OddEnums"
+
+            for name, fields in [ "NoFields", [] ; "TwoFields", [ "value__" ; "other" ] ] do
+                let ty =
+                    modul.DefineType (
+                        name,
+                        TypeAttributes.Public ||| TypeAttributes.AutoLayout ||| TypeAttributes.Sealed,
+                        typeof<Enum>
+                    )
+
+                for field in fields do
+                    ty.DefineField (field, typeof<int>, FieldAttributes.Public)
+                    |> ignore<FieldBuilder>
+
+                ty.CreateType () |> ignore<Type>
+
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray ()
+
+        let host = Assembly.Load bytes
+        let image = readImage bytes
+
+        for name in [ "NoFields" ; "TwoFields" ] do
+            Assert.Throws<TypeLoadException> (fun () -> host.GetType (name, true) |> ignore<Type>)
+            |> ignore<TypeLoadException>
+
+            let handle, context =
+                concretize image (valueType (named image "" name) []) (contextOver image)
+
+            match TypeLayout.ofHandle hostLoader bct context handle with
+            | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.MalformedEnum _)), _ -> ()
+            | other, _ -> failwith $"expected %s{name} to be refused, got %O{other}"

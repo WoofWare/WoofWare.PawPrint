@@ -194,6 +194,8 @@ type TypeLayoutRefusal =
     | EnumOfAnotherSize of declared : ConcreteTypeHandle
     /// A type may not be the inline array it declares itself to be.
     | InlineArray of declared : ConcreteTypeHandle * repeat : int * refusal : InlineArrayRefusal
+    /// An enum does not have the one instance field, `value__`, that ECMA-335 II.14.3 requires of it.
+    | MalformedEnum of declared : ConcreteTypeHandle
     /// A value type holds an instance of itself, directly or through the value types of its fields.
     | ContainsItself of declared : ConcreteTypeHandle
 
@@ -204,25 +206,55 @@ type TypeLayoutFailure =
     /// Every type bound, and the type or one it holds by value has no layout.
     | Refused of TypeLayoutRefusal
 
+/// What laying a type out reads about it: everything there is to know before any arithmetic.
+[<RequireQualifiedAccess>]
+type private LayoutInput =
+    | Cell of StorageCell
+    /// A value type, with each of its declared instance fields and the field's type.
+    | ValueType of
+        TypeInfo<GenericParamFromMetadata, TypeDefn> *
+        (FieldInfo<GenericParamFromMetadata, TypeDefn> * ConcreteTypeHandle) list
+
 /// What laying types out has loaded, registered and worked out so far. The handles in a layout are
 /// meaningful only with the `ConcreteTypes` returned beside it, so a caller that keeps the one must
 /// keep the other.
 type TypeLayoutContext =
-    {
-        ConcreteTypes : AllConcreteTypes
-        LoadedAssemblies : LoadedAssemblies
-        /// The answer for each nominal type reached so far. Every occurrence of a type shares its one
-        /// layout, so laying out `P<P<P<int>>>`, where `P<T>` holds two `T`s, visits each type once.
-        Known : Map<ConcreteTypeHandle, Result<TypeLayout, TypeLayoutRefusal>>
-    }
+    private
+        {
+            _ConcreteTypes : AllConcreteTypes
+            _LoadedAssemblies : LoadedAssemblies
+            /// The input for each nominal type reached so far. If a value type is here, so is the type of
+            /// each of its fields.
+            _Inputs : Map<ConcreteTypeHandle, LayoutInput>
+            /// The answer for each nominal type laid out so far. Every occurrence of a type shares its one
+            /// layout, so laying out `P<P<P<int>>>`, where `P<T>` holds two `T`s, visits each type once.
+            _Known : Map<ConcreteTypeHandle, Result<TypeLayout, TypeLayoutRefusal>>
+        }
+
+    member this.ConcreteTypes : AllConcreteTypes = this._ConcreteTypes
+    member this.LoadedAssemblies : LoadedAssemblies = this._LoadedAssemblies
 
 [<RequireQualifiedAccess>]
 module TypeLayoutContext =
     let make (concreteTypes : AllConcreteTypes) (loadedAssemblies : LoadedAssemblies) : TypeLayoutContext =
         {
-            ConcreteTypes = concreteTypes
-            LoadedAssemblies = loadedAssemblies
-            Known = Map.empty
+            _ConcreteTypes = concreteTypes
+            _LoadedAssemblies = loadedAssemblies
+            _Inputs = Map.empty
+            _Known = Map.empty
+        }
+
+    /// `context`, after its types have been registered in `concreteTypes` and its assemblies loaded in
+    /// `loadedAssemblies`, each of which must have grown from the context's own.
+    let withTypes
+        (concreteTypes : AllConcreteTypes)
+        (loadedAssemblies : LoadedAssemblies)
+        (context : TypeLayoutContext)
+        : TypeLayoutContext
+        =
+        { context with
+            _ConcreteTypes = concreteTypes
+            _LoadedAssemblies = loadedAssemblies
         }
 
     /// The definition's name and the handle, for a message. The generic arguments are left to the handle:
@@ -249,6 +281,8 @@ module TypeLayoutRefusal =
             $"refusing to lay out %s{name declared}: the layout bits of its TypeAttributes are 0x18, which .NET 10 refuses to load with TypeLoadException (COR_E_TYPELOAD), and .NET 11 reads as extended layout; PawPrint models neither"
         | TypeLayoutRefusal.EnumOfAnotherSize declared ->
             $"refusing to lay out %s{name declared}: it is an enum whose metadata makes it a different size from its underlying integer, which PawPrint does not model"
+        | TypeLayoutRefusal.MalformedEnum declared ->
+            $"refusing to lay out %s{name declared}: it is an enum, but its instance fields are not the single `value__` that ECMA-335 II.14.3 requires; CoreCLR refuses to load the type with TypeLoadException, which PawPrint does not model"
         | TypeLayoutRefusal.InlineArray (declared, repeat, refusal) ->
             InlineArrayRule.describe (name declared) repeat refusal
         | TypeLayoutRefusal.ContainsItself declared ->
@@ -323,92 +357,62 @@ module TypeLayout =
             | [ field ] -> field.Layout.Shape.StorageClass = FieldStorageClass.Primitive false
             | _ -> false
 
-    /// `inProgress` holds the value types whose fields are being laid out, outermost included.
-    let rec private layOut
-        (loadAssembly : IAssemblyLoad)
-        (baseTypes : BaseClassTypes<DumpedAssembly>)
-        (inProgress : Set<ConcreteTypeHandle>)
-        (context : TypeLayoutContext)
-        (handle : ConcreteTypeHandle)
-        : Result<TypeLayout, TypeLayoutFailure> * TypeLayoutContext
-        =
+    /// The cell a location of a structural type is, or `None` for a nominal type.
+    let private tryStructural (handle : ConcreteTypeHandle) : StorageCell option =
         match handle with
         | ConcreteTypeHandle.Byref _
-        | ConcreteTypeHandle.Pointer _ -> Ok (TypeLayout.Cell StorageCell.Pointer), context
-        | ConcreteTypeHandle.FunctionPointer _ -> Ok (TypeLayout.Cell StorageCell.NativeInteger), context
+        | ConcreteTypeHandle.Pointer _ -> Some StorageCell.Pointer
+        | ConcreteTypeHandle.FunctionPointer _ -> Some StorageCell.NativeInteger
         // What an array holds is not looked at: `struct S<T> { S<S<T>>[] Items; }` is legal, and
         // following the element type would name a new instantiation at every step, for ever.
         | ConcreteTypeHandle.OneDimArrayZero _
         | ConcreteTypeHandle.Array _
-        | ConcreteTypeHandle.Continuation _ -> Ok (TypeLayout.Cell StorageCell.ObjectReference), context
-        | ConcreteTypeHandle.Concrete _ ->
+        | ConcreteTypeHandle.Continuation _ -> Some StorageCell.ObjectReference
+        | ConcreteTypeHandle.Concrete _ -> None
 
-        match Map.tryFind handle context.Known with
-        | Some known -> Result.mapError TypeLayoutFailure.Refused known, context
-        | None ->
-
-        if Set.contains handle inProgress then
-            Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.ContainsItself handle)), context
+    /// Bind the type of every field that a value of type `handle` holds, at any depth, and add the input
+    /// for each. All that can go wrong here is that something does not bind.
+    ///
+    /// On a failure the context's inputs are incomplete, and the caller must discard them.
+    let rec private bind
+        (loadAssembly : IAssemblyLoad)
+        (baseTypes : BaseClassTypes<DumpedAssembly>)
+        (context : TypeLayoutContext)
+        (handle : ConcreteTypeHandle)
+        : TypeBindingFailure option * TypeLayoutContext
+        =
+        if (tryStructural handle).IsSome || Map.containsKey handle context._Inputs then
+            None, context
         else
+
+        let withInput (input : LayoutInput) (context : TypeLayoutContext) : TypeLayoutContext =
+            { context with
+                _Inputs = Map.add handle input context._Inputs
+            }
 
         let concreteType =
             match AllConcreteTypes.lookup handle context.ConcreteTypes with
             | Some concreteType -> concreteType
             | None -> failwith $"BUG: asked to lay out %O{handle}, which is not a registered concrete type"
 
-        let result, context =
-            match tryPrimitive baseTypes concreteType with
-            | Some cell -> Ok (TypeLayout.Cell cell), context
-            | None -> layOutNominal loadAssembly baseTypes inProgress context handle concreteType
+        match tryPrimitive baseTypes concreteType with
+        | Some cell -> None, withInput (LayoutInput.Cell cell) context
+        | None ->
 
-        match result with
-        | Ok layout ->
-            Ok layout,
-            { context with
-                Known = Map.add handle (Ok layout) context.Known
-            }
-        | Error (TypeLayoutFailure.Refused refusal) ->
-            match refusal with
-            // Reached from inside a type that has yet to bind all its fields, so this is not the last word
-            // on the type between them, which holds the other one too.
-            | TypeLayoutRefusal.ContainsItself declared when declared <> handle -> result, context
-            | _ ->
-
-            result,
-            { context with
-                Known = Map.add handle (Error refusal) context.Known
-            }
-        | Error (TypeLayoutFailure.Unbound _) -> result, context
-
-    and private layOutNominal
-        (loadAssembly : IAssemblyLoad)
-        (baseTypes : BaseClassTypes<DumpedAssembly>)
-        (inProgress : Set<ConcreteTypeHandle>)
-        (context : TypeLayoutContext)
-        (handle : ConcreteTypeHandle)
-        (concreteType : ConcreteType<ConcreteTypeHandle>)
-        : Result<TypeLayout, TypeLayoutFailure> * TypeLayoutContext
-        =
         // Whether a type is a value type is a question about its base chain, and a field's type may be
         // the first thing in the run to name the assembly its base is in.
-        match
+        let assemblies, failure =
             BaseChainLoading.tryEnsureTypeDefinitionBaseAssembliesLoaded
                 loadAssembly
                 context.LoadedAssemblies
                 (context.LoadedAssemblies.ByDefinitionName concreteType.AssemblyFullName)
                 concreteType.Definition.Get
-        with
-        | assemblies, Some failure ->
-            Error (TypeLayoutFailure.Unbound (TypeBindingFailure.ofBaseChain failure)),
-            { context with
-                LoadedAssemblies = assemblies
-            }
-        | assemblies, None ->
 
-        let context =
-            { context with
-                LoadedAssemblies = assemblies
-            }
+        let context = TypeLayoutContext.withTypes context.ConcreteTypes assemblies context
+
+        match failure with
+        | Some failure -> Some (TypeBindingFailure.ofBaseChain failure), context
+        | None ->
 
         let typeDef =
             (assemblies.ByDefinitionName concreteType.AssemblyFullName).TypeDefs.[concreteType.Definition.Get]
@@ -416,41 +420,31 @@ module TypeLayout =
         // Neither the fields nor the generic arguments of a reference type are looked at, for the
         // reason an array's element is not: `struct S<T> { Box<S<S<T>>> Field; }`.
         if not (LoadedTypeInfo.isValueType baseTypes assemblies typeDef) then
-            Ok (TypeLayout.Cell StorageCell.ObjectReference), context
+            None, withInput (LayoutInput.Cell StorageCell.ObjectReference) context
         else
 
-        // Every field is bound before any refusal is given, whatever the refusal is for, since a type that
-        // does not bind is the graver failure.
-        let extendedLayout =
-            if typeDef.TypeAttributes &&& TypeAttributes.LayoutMask = TypeAttributes.LayoutMask then
-                Some (TypeLayoutRefusal.ExtendedLayout handle)
-            else
-                None
+        // Added before the fields are followed, and without them, so that a type which contains itself is
+        // followed once.
+        let context = withInput (LayoutInput.ValueType (typeDef, [])) context
 
-        let rec layOutFields
+        let rec bindFields
             (context : TypeLayoutContext)
-            (refused : TypeLayoutRefusal option)
-            (acc : (FieldInfo<GenericParamFromMetadata, TypeDefn> * ConcreteTypeHandle * TypeLayout) list)
+            (acc : (FieldInfo<GenericParamFromMetadata, TypeDefn> * ConcreteTypeHandle) list)
             (fields : FieldInfo<GenericParamFromMetadata, TypeDefn> list)
+            : TypeBindingFailure option * TypeLayoutContext
             =
             match fields with
-            | [] ->
-                match refused with
-                | Some refusal -> Error (TypeLayoutFailure.Refused refusal), context
-                | None -> Ok (List.rev acc), context
+            | [] -> None, withInput (LayoutInput.ValueType (typeDef, List.rev acc)) context
             | field :: rest ->
-
-            let concretization : TypeConcretization.ConcretizationContext<DumpedAssembly> =
-                {
-                    ConcreteTypes = context.ConcreteTypes
-                    LoadedAssemblies = context.LoadedAssemblies
-                    BaseTypes = baseTypes
-                }
 
             // A field's signature cannot mention a method's type parameters.
             let fieldType, concretization =
                 TypeConcretization.concretizeType
-                    concretization
+                    {
+                        ConcreteTypes = context.ConcreteTypes
+                        LoadedAssemblies = context.LoadedAssemblies
+                        BaseTypes = baseTypes
+                    }
                     loadAssembly
                     concreteType.AssemblyFullName
                     concreteType.Generics
@@ -458,55 +452,133 @@ module TypeLayout =
                     field.Signature
 
             let context =
-                { context with
-                    ConcreteTypes = concretization.ConcreteTypes
-                    LoadedAssemblies = concretization.LoadedAssemblies
-                }
+                TypeLayoutContext.withTypes concretization.ConcreteTypes concretization.LoadedAssemblies context
 
             match fieldType with
-            | Error failure -> Error (TypeLayoutFailure.Unbound failure), context
+            | Error failure -> Some failure, context
             | Ok fieldType ->
+
+            match bind loadAssembly baseTypes context fieldType with
+            | Some failure, context -> Some failure, context
+            | None, context -> bindFields context ((field, fieldType) :: acc) rest
+
+        typeDef.Fields
+        |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
+        |> bindFields context []
+
+    /// Lay out `handle`, whose input `context` has. `inProgress` holds the value types whose fields are
+    /// being laid out.
+    let rec private layOut
+        (baseTypes : BaseClassTypes<DumpedAssembly>)
+        (inProgress : Set<ConcreteTypeHandle>)
+        (context : TypeLayoutContext)
+        (handle : ConcreteTypeHandle)
+        : Result<TypeLayout, TypeLayoutRefusal> * TypeLayoutContext
+        =
+        match tryStructural handle with
+        | Some cell -> Ok (TypeLayout.Cell cell), context
+        | None ->
+
+        match Map.tryFind handle context._Known with
+        | Some known -> known, context
+        | None ->
+
+        if Set.contains handle inProgress then
+            Error (TypeLayoutRefusal.ContainsItself handle), context
+        else
+
+        let result, context =
+            match Map.find handle context._Inputs with
+            | LayoutInput.Cell cell -> Ok (TypeLayout.Cell cell), context
+            | LayoutInput.ValueType (typeDef, fields) ->
+                layOutValueType baseTypes (Set.add handle inProgress) context handle typeDef fields
+
+        result,
+        { context with
+            _Known = Map.add handle result context._Known
+        }
+
+    and private layOutValueType
+        (baseTypes : BaseClassTypes<DumpedAssembly>)
+        (inProgress : Set<ConcreteTypeHandle>)
+        (context : TypeLayoutContext)
+        (handle : ConcreteTypeHandle)
+        (typeDef : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        (fields : (FieldInfo<GenericParamFromMetadata, TypeDefn> * ConcreteTypeHandle) list)
+        : Result<TypeLayout, TypeLayoutRefusal> * TypeLayoutContext
+        =
+        if typeDef.TypeAttributes &&& TypeAttributes.LayoutMask = TypeAttributes.LayoutMask then
+            Error (TypeLayoutRefusal.ExtendedLayout handle), context
+        else
+
+        let concreteType =
+            AllConcreteTypes.lookup handle context.ConcreteTypes |> Option.get
+
+        let rec layOutFields
+            (context : TypeLayoutContext)
+            (acc : (FieldInfo<GenericParamFromMetadata, TypeDefn> * ConcreteTypeHandle * TypeLayout) list)
+            (fields : (FieldInfo<GenericParamFromMetadata, TypeDefn> * ConcreteTypeHandle) list)
+            =
+            match fields with
+            | [] -> Ok (List.rev acc), context
+            | (field, fieldType) :: rest ->
 
             let layout, context =
                 if isNativeInteger baseTypes concreteType then
                     // `System.IntPtr._value : native int` is the integer itself.
                     Ok (TypeLayout.Cell StorageCell.NativeInteger), context
                 else
-                    layOut loadAssembly baseTypes (Set.add handle inProgress) context fieldType
+                    layOut baseTypes inProgress context fieldType
 
             match layout with
-            | Error (TypeLayoutFailure.Unbound failure) -> Error (TypeLayoutFailure.Unbound failure), context
-            | Error (TypeLayoutFailure.Refused refusal) ->
-                layOutFields context (Some (Option.defaultValue refusal refused)) acc rest
-            | Ok layout -> layOutFields context refused ((field, fieldType, layout) :: acc) rest
+            | Error refusal -> Error refusal, context
+            | Ok layout -> layOutFields context ((field, fieldType, layout) :: acc) rest
 
-        let fields, context =
-            typeDef.Fields
-            |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
-            |> layOutFields context extendedLayout []
+        match layOutFields context [] fields with
+        | Error refusal, context -> Error refusal, context
+        | Ok fields, context ->
 
-        match fields with
-        | Error failure -> Error failure, context
-        | Ok fields ->
+        place baseTypes context handle concreteType typeDef fields, context
 
+    /// The layout of a value type, given that of each of its fields.
+    and private place
+        (baseTypes : BaseClassTypes<DumpedAssembly>)
+        (context : TypeLayoutContext)
+        (handle : ConcreteTypeHandle)
+        (concreteType : ConcreteType<ConcreteTypeHandle>)
+        (typeDef : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        (fields : (FieldInfo<GenericParamFromMetadata, TypeDefn> * ConcreteTypeHandle * TypeLayout) list)
+        : Result<TypeLayout, TypeLayoutRefusal>
+        =
         let facts = DeclaredTypeFacts.ofTypeInfo baseTypes context.LoadedAssemblies typeDef
 
-        let refusal =
-            match typeDef.InlineArrayLength with
-            | None -> None
-            | Some repeat ->
+        let hasEnumFields =
+            match fields with
+            | [ definition, _, _ ] -> definition.Name = "value__"
+            | _ -> false
+
+        if facts.IsEnum && not hasEnumFields then
+            Error (TypeLayoutRefusal.MalformedEnum handle)
+        else
+
+        let inlineArrayRefusal =
+            typeDef.InlineArrayLength
+            |> Option.bind (fun repeat ->
                 fields
                 |> List.map (fun (_, _, layout) -> layout.Shape.Size.Size)
                 |> InlineArrayRule.check facts.LayoutKind facts.Layout repeat
                 |> Option.map (fun refusal -> TypeLayoutRefusal.InlineArray (handle, repeat, refusal))
+            )
 
-        match refusal with
-        | Some refusal -> Error (TypeLayoutFailure.Refused refusal), context
+        match inlineArrayRefusal with
+        | Some refusal -> Error refusal
         | None ->
+
+        let describe () : string = TypeLayoutContext.nameOf context handle
 
         let placed =
             InstanceFieldPlacement.placeLevel
-                (fun () -> TypeLayoutContext.nameOf context handle)
+                describe
                 // A value type derives from `System.ValueType`, which places as no parent at all, or is
                 // an enum, whose parent has no instance fields.
                 None
@@ -530,7 +602,7 @@ module TypeLayout =
                 refusal
                 |> InstancePlacementRefusal.map (fun (definition, _, _) -> definition.Name)
 
-            Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.Placement (handle, refusal))), context
+            Error (TypeLayoutRefusal.Placement (handle, refusal))
         | Ok (placed, instance) ->
 
         let fields =
@@ -553,33 +625,39 @@ module TypeLayout =
             && fields
                |> List.exists (fun field -> field.Layout.Shape.Size.Size <> instance.InstanceSize)
         then
-            Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.EnumOfAnotherSize handle)), context
+            Error (TypeLayoutRefusal.EnumOfAnotherSize handle)
         else
 
-        let storageClass =
-            if isPrimitive then
-                FieldStorageClass.Primitive false
-            else
-                FieldStorageClass.ValueClass instance.ContainsReferences
+        {
+            Declared = handle
+            Facts = facts
+            Fields = fields
+            Repeat = typeDef.InlineArrayLength |> Option.defaultValue 1
+            Shape =
+                {
+                    Size = InstanceFieldPlacement.instanceSize describe facts instance
+                    StorageClass =
+                        if isPrimitive then
+                            FieldStorageClass.Primitive false
+                        else
+                            FieldStorageClass.ValueClass instance.ContainsReferences
+                }
+        }
+        |> TypeLayout.ValueType
+        |> Ok
 
-        let layout =
-            {
-                Declared = handle
-                Facts = facts
-                Fields = fields
-                Repeat = typeDef.InlineArrayLength |> Option.defaultValue 1
-                Shape =
-                    {
-                        Size =
-                            InstanceFieldPlacement.instanceSize
-                                (fun () -> TypeLayoutContext.nameOf context handle)
-                                facts
-                                instance
-                        StorageClass = storageClass
-                    }
-            }
-
-        Ok (TypeLayout.ValueType layout), context
+    /// `bind`, with a failure leaving behind what it loaded and registered, and nothing else.
+    let private bindAll
+        (loadAssembly : IAssemblyLoad)
+        (baseTypes : BaseClassTypes<DumpedAssembly>)
+        (context : TypeLayoutContext)
+        (handle : ConcreteTypeHandle)
+        : TypeBindingFailure option * TypeLayoutContext
+        =
+        match bind loadAssembly baseTypes context handle with
+        | None, context -> None, context
+        | Some failure, after ->
+            Some failure, TypeLayoutContext.withTypes after.ConcreteTypes after.LoadedAssemblies context
 
     /// The layout of a location of type `handle`, which must be registered in `context`.
     ///
@@ -593,13 +671,18 @@ module TypeLayout =
         (handle : ConcreteTypeHandle)
         : Result<TypeLayout, TypeLayoutFailure> * TypeLayoutContext
         =
-        layOut loadAssembly baseTypes Set.empty context handle
+        match bindAll loadAssembly baseTypes context handle with
+        | Some failure, context -> Error (TypeLayoutFailure.Unbound failure), context
+        | None, context ->
+
+        let layout, context = layOut baseTypes Set.empty context handle
+        Result.mapError TypeLayoutFailure.Refused layout, context
 
     /// Load every assembly, and register every type, that laying out any of `handles` needs. After
     /// this, `ofHandle` answers for each of them with a loader which may load nothing.
     ///
-    /// Stops at the first type that does not bind, and returns why. A type which binds and has no
-    /// layout is not a failure here: that is for whatever goes on to need the layout.
+    /// Stops at the first type that does not bind, and returns why. This lays nothing out, so whether a
+    /// type has a layout is left to whatever goes on to need it.
     let prepare
         (loadAssembly : IAssemblyLoad)
         (baseTypes : BaseClassTypes<DumpedAssembly>)
@@ -612,10 +695,8 @@ module TypeLayout =
             match handles with
             | [] -> Ok (), context.ConcreteTypes, context.LoadedAssemblies
             | handle :: rest ->
-                match ofHandle loadAssembly baseTypes context handle with
-                | Error (TypeLayoutFailure.Unbound failure), context ->
-                    Error failure, context.ConcreteTypes, context.LoadedAssemblies
-                | Error (TypeLayoutFailure.Refused _), context
-                | Ok _, context -> go context rest
+                match bindAll loadAssembly baseTypes context handle with
+                | Some failure, context -> Error failure, context.ConcreteTypes, context.LoadedAssemblies
+                | None, context -> go context rest
 
         go (TypeLayoutContext.make concreteTypes loadedAssemblies) handles
