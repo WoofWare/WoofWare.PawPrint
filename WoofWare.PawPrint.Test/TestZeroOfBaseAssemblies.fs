@@ -495,3 +495,47 @@ public static class C
         loadedAfter.DefinitionNames
         |> Seq.exists (fun (n : string) -> n.StartsWith ("netstandard,", StringComparison.OrdinalIgnoreCase))
         |> shouldEqual true
+
+    /// An open construction is made without loading anything, so asking whether it is a value type has
+    /// to load the definition's base chain first.
+    [<Test>]
+    let ``checking the size of an open construction loads what says it is a value type`` () : unit =
+        assertNetstandardAvailable ()
+        let corelib = readAssembly corelibPath
+        let fsharpCore = readAssembly fsharpCoreNetstandard21Path.Value
+        let baseTypes = BaseClassTypes.ofCorelib corelib
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let state =
+            let initial =
+                IlMachineState.initial
+                    loggerFactory
+                    (ImmutableArray.Create runtimeDir)
+                    (NativeRuntimeMachine.ofCoreLib corelib)
+                    corelib
+
+            let state = initial.WithLoadedAssembly fsharpCore
+
+            state.WithTypeSystem (
+                state.TypeSystem.WithConcreteTypes (
+                    Corelib.concretizeAll state.TypeSystem._LoadedAssemblies baseTypes AllConcreteTypes.Empty
+                )
+            )
+
+        let netstandardLoaded (state : IlMachineState) : bool =
+            state.TypeSystem._LoadedAssemblies.DefinitionNames
+            |> Seq.exists (fun (n : string) -> n.StartsWith ("netstandard,", StringComparison.OrdinalIgnoreCase))
+
+        netstandardLoaded state |> shouldEqual false
+
+        // `ValueOption<T>` for the `T` of `Nullable<T>`.
+        let target =
+            RuntimeTypeHandleTarget.openConstructed
+                (getValueOptionTypeDef fsharpCore).Identity
+                [ RuntimeTypeHandleTarget.GenericParameter (baseTypes.Nullable.Identity, 0) ]
+
+        let refusal, state =
+            NativeRuntimeTypeHelpers.tooLargeToLoad loggerFactory baseTypes "test" state target
+
+        refusal.IsNone |> shouldEqual true
+        netstandardLoaded state |> shouldEqual true

@@ -775,6 +775,12 @@ module NativeRuntimeTypeQCall =
                     typeHandleTarget
                     genericArguments
 
+            // Loading an instantiation lays it out.
+            match tooLargeToLoad ctx.LoggerFactory ctx.BaseClassTypes operation state instantiated with
+            | Some (exceptionType, fields), state ->
+                NativeHandlerResult.raiseExceptionWithFields exceptionType fields state
+            | None, state ->
+
             let runtimeTypeAddr, state =
                 IlMachineState.getOrAllocateType ctx.LoggerFactory ctx.BaseClassTypes instantiated state
 

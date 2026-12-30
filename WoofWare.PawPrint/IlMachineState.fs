@@ -48,6 +48,7 @@ module IlMachineState =
         IlMachineTypeResolution.runtimeTypeHandleTargetForTypeToken
 
     let cliTypeZeroOfHandle = IlMachineTypeResolution.cliTypeZeroOfHandle
+    let layoutOfHandle = IlMachineTypeResolution.layoutOfHandle
 
     let cliTypeZeroOf = IlMachineTypeResolution.cliTypeZeroOf
 

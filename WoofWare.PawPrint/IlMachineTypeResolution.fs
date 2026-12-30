@@ -622,6 +622,29 @@ module IlMachineTypeResolution =
 
             state, RuntimeTypeHandleTarget.Closed handle
 
+    /// `TypeLayout.ofHandle`, keeping what it loaded and registered: the layout of a type that has
+    /// already been concretized, or why CoreCLR refuses to lay it out. A type the layout needs that does
+    /// not bind stops the run.
+    let layoutOfHandle
+        (state : IlMachineState)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (handle : ConcreteTypeHandle)
+        : Result<WoofWare.PawPrint.TypeLayout, TypeLayoutRefusal> * IlMachineState
+        =
+        let context =
+            TypeLayoutContext.make state.TypeSystem.ConcreteTypes state.TypeSystem._LoadedAssemblies
+
+        let layout, context =
+            TypeLayout.ofHandle (loader state.LoggerFactory state) baseClassTypes context handle
+
+        let state =
+            state.WithTypeSystem (state.TypeSystem.WithContext context.LoadedAssemblies context.ConcreteTypes)
+
+        match layout with
+        | Ok layout -> Ok layout, state
+        | Error (TypeLayoutFailure.Refused refusal) -> Error refusal, state
+        | Error (TypeLayoutFailure.Unbound failure) -> failwith (TypeBindingFailure.describe failure)
+
     /// Get zero value for a type that's already been concretized.
     ///
     /// Laying the type out reads its field types, so this can bind assembly references that

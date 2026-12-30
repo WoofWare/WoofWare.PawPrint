@@ -1,5 +1,6 @@
 namespace WoofWare.PawPrint
 
+open System.Collections.Generic
 open System.Collections.Immutable
 open System.Reflection
 open Microsoft.Extensions.Logging
@@ -1111,6 +1112,17 @@ module NativeRuntimeTypeHelpers =
             failwith
                 $"TODO: %s{operation}: cannot instantiate method generic parameter #%i{position} of method %O{declaringMethod.Get} on %O{declaringType.TypeDefinition.Get}"
 
+    /// The definition of a nominal type, open or closed.
+    let private genericDefinitionOf
+        (operation : string)
+        (state : IlMachineState)
+        (target : RuntimeTypeHandleTarget)
+        : ResolvedTypeIdentity
+        =
+        match target with
+        | RuntimeTypeHandleTarget.OpenConstructed (definition, _) -> definition
+        | target -> genericDefinitionToInstantiate operation state target
+
     let private loadedTypeDefinition
         (operation : string)
         (state : IlMachineState)
@@ -1261,6 +1273,189 @@ module NativeRuntimeTypeHelpers =
                     $"%s{operation}: generic arity mismatch for %s{typeInfo.Namespace}.%s{typeInfo.Name}; definition has %i{typeInfo.Generics.Length} parameters, but call supplied %i{genericArguments.Length} arguments"
 
             RuntimeTypeHandleTarget.openConstructed definition genericArguments, state
+
+    /// `target` with every type variable in it replaced by `System.Object`: a closed type whose instances
+    /// CoreCLR gives the same layout, because it lays out a location of a variable's type as an object
+    /// reference, whatever the variable's constraints (`InitializeFieldDescs`,
+    /// methodtablebuilder.cpp). `None` if `target` holds a pointer, byref or function pointer over a
+    /// variable, which no instantiation may have for an argument.
+    let private closedForLayout
+        (loggerFactory : ILoggerFactory)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (state : IlMachineState)
+        (target : RuntimeTypeHandleTarget)
+        : ConcreteTypeHandle option * IlMachineState
+        =
+        let object =
+            AllConcreteTypes.getRequiredNonGenericHandle state.TypeSystem.ConcreteTypes baseClassTypes.Object
+
+        // A target can share its arguments, so that walking it as a tree would take time exponential in
+        // its depth. Keyed on the object: this is only to save work, and never reaches an answer.
+        let closed =
+            Dictionary<RuntimeTypeHandleTarget, ConcreteTypeHandle option> HashIdentity.Reference
+
+        let instantiate
+            (state : IlMachineState)
+            (definition : ResolvedTypeIdentity)
+            (arguments : ConcreteTypeHandle list)
+            : ConcreteTypeHandle option * IlMachineState
+            =
+            let handle, state =
+                ReflectedTypeTarget.instantiateOpenGenericTypeDefinition
+                    loggerFactory
+                    baseClassTypes
+                    operation
+                    state
+                    definition
+                    arguments
+
+            Some handle, state
+
+        let rec go
+            (state : IlMachineState)
+            (target : RuntimeTypeHandleTarget)
+            : ConcreteTypeHandle option * IlMachineState
+            =
+            match target with
+            | RuntimeTypeHandleTarget.Closed handle -> Some handle, state
+            | RuntimeTypeHandleTarget.GenericParameter _
+            | RuntimeTypeHandleTarget.MethodGenericParameter _
+            // These are classes, so a location of any of them holds a reference too.
+            | RuntimeTypeHandleTarget.DynamicMethodsClass _
+            | RuntimeTypeHandleTarget.Composite (CompositeShape.OneDimArrayZero, _)
+            | RuntimeTypeHandleTarget.Composite (CompositeShape.Array _, _) -> Some object, state
+            | RuntimeTypeHandleTarget.Composite (CompositeShape.Byref, _)
+            | RuntimeTypeHandleTarget.Composite (CompositeShape.Pointer, _)
+            | RuntimeTypeHandleTarget.FunctionPointer _ -> None, state
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition definition ->
+                let arity = (loadedTypeDefinition operation state definition).Generics.Length
+                instantiate state definition (List.replicate arity object)
+            | RuntimeTypeHandleTarget.OpenConstructed (definition, arguments) ->
+                match closed.TryGetValue target with
+                | true, handle -> handle, state
+                | false, _ ->
+                    let arguments, state = (state, arguments) ||> List.mapFold go
+
+                    let handle, state =
+                        if arguments |> List.forall Option.isSome then
+                            instantiate state definition (List.map Option.get arguments)
+                        else
+                            None, state
+
+                    closed.Add (target, handle)
+                    handle, state
+
+        go state target
+
+    /// The exception CoreCLR's class loader raises, with its fields, when it lays out the value type
+    /// `target`, open or closed, and finds it or a value type it holds too large; `None` if they load,
+    /// or if `target` is not a value type. Laying the type out loads the types of its fields.
+    ///
+    /// A type whose layout CoreCLR refuses for another reason stops the run.
+    let tooLargeToLoad
+        (loggerFactory : ILoggerFactory)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (state : IlMachineState)
+        (target : RuntimeTypeHandleTarget)
+        : (TypeInfo<GenericParamFromMetadata, TypeDefn> * RuntimeExceptionField list) option * IlMachineState
+        =
+        let isValueType, state =
+            match target with
+            | RuntimeTypeHandleTarget.OpenConstructed _
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+            | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _) ->
+                let definition = genericDefinitionOf operation state target
+
+                // Whether it is a value type is a question about its base chain, which making an open
+                // construction does not load.
+                let assemblies, failure =
+                    BaseChainLoading.tryEnsureTypeDefinitionBaseAssembliesLoaded
+                        (IlMachineState.loader loggerFactory state)
+                        state.TypeSystem._LoadedAssemblies
+                        (state.TypeSystem._LoadedAssemblies.ByDefinitionName definition.AssemblyFullName)
+                        definition.TypeDefinition.Get
+
+                let state = state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
+
+                match failure with
+                | Some failure ->
+                    failwith
+                        $"TODO: %s{operation}: %s{TypeBindingFailure.describe (TypeBindingFailure.ofBaseChain failure)}"
+                | None ->
+
+                loadedTypeDefinition operation state definition
+                |> LoadedTypeInfo.isValueType baseClassTypes state.TypeSystem._LoadedAssemblies,
+                state
+            | _ -> false, state
+
+        if not isValueType then
+            None, state
+        else
+
+        match closedForLayout loggerFactory baseClassTypes operation state target with
+        | None, state -> None, state
+        | Some handle, state ->
+
+        let layout, state = IlMachineState.layoutOfHandle state baseClassTypes handle
+
+        match layout with
+        | Ok _ -> None, state
+        | Error refusal ->
+
+        let tooLarge (declared : ConcreteTypeHandle) =
+            let declared =
+                AllConcreteTypes.lookup declared state.TypeSystem.ConcreteTypes |> Option.get
+
+            let typeName =
+                if declared.Namespace = "" then
+                    declared.Name
+                else
+                    $"%s{declared.Namespace}.%s{declared.Name}"
+
+            baseClassTypes.TypeLoadException,
+            [
+                RuntimeExceptionField.Message
+                    $"Size of field of type '%s{typeName}' from assembly '%s{declared.AssemblyFullName}' is too large."
+                RuntimeExceptionField.TypeLoadClassName typeName
+                RuntimeExceptionField.TypeLoadAssemblyName declared.AssemblyFullName
+                // `IDS_CLASSLOAD_FIELDTOOLARGE`, mscorrc/resource.h
+                RuntimeExceptionField.TypeLoadResourceId 0x1798
+            ]
+
+        match refusal with
+        | TypeLayoutRefusal.Placement (declared, InstancePlacementRefusal.InstanceTooLarge) ->
+            Some (tooLarge declared), state
+        | TypeLayoutRefusal.Placement (_, InstancePlacementRefusal.OffsetTooLarge _) ->
+            // `IfFailThrow` of the bare HRESULT, so the exception names no type.
+            Some (
+                baseClassTypes.TypeLoadException,
+                [ RuntimeExceptionField.Message "Could not find or load a type. (0x80131522)" ]
+            ),
+            state
+        | TypeLayoutRefusal.Placement (_, InstancePlacementRefusal.SizeOverflows) ->
+            // `COMPlusThrowOM`'s exception has a message of its own, which is not the one
+            // `OutOfMemoryException`'s constructor gives.
+            Some (
+                baseClassTypes.OutOfMemoryException,
+                [
+                    RuntimeExceptionField.Message "Exception of type 'System.OutOfMemoryException' was thrown."
+                ]
+            ),
+            state
+        | TypeLayoutRefusal.Placement (_,
+                                       (InstancePlacementRefusal.ExplicitOffset _ | InstancePlacementRefusal.OddAlignment _ | InstancePlacementRefusal.InvalidPacking _ | InstancePlacementRefusal.Unmodelled _))
+        | TypeLayoutRefusal.InlineArray _
+        | TypeLayoutRefusal.ExtendedLayout _
+        | TypeLayoutRefusal.UnsupportedEnum _
+        | TypeLayoutRefusal.InstanceLiteral _
+        | TypeLayoutRefusal.MalformedField _
+        | TypeLayoutRefusal.TypedReferenceField _ ->
+            let context =
+                TypeLayoutContext.make state.TypeSystem.ConcreteTypes state.TypeSystem._LoadedAssemblies
+
+            failwith $"TODO: %s{operation}: %s{TypeLayoutRefusal.describe context refusal}"
 
     /// Open-generic type-definition behind a `RuntimeTypeHandleTarget`, used by the
     /// constraint validator to look up the type definition's `Generics` (which carry
