@@ -17,12 +17,27 @@ module internal ArrayElementAccess =
             failwith
                 $"%s{operation} reached an array whose concrete type is not a single-dimension zero-based array (multi-dimensional accesses go through Array::Get and Array::Set): %O{other}"
 
+    /// `value`, or the underlying primitive when it is an enum, which is what an instruction naming
+    /// an enum accesses. An enum over `bool`, `char` or a native int is a value type here, and
+    /// stays one on the evaluation stack.
+    let private enumAsUnderlying (value : CliType) : CliType =
+        match value with
+        | CliType.ValueType vt when vt.IsEnum -> (CliValueType.EnumValueField vt).Contents
+        | _ -> value
+
+    /// Whether `value` is an object reference, as opposed to a value type holding one.
+    let private isReference (value : CliType) : bool =
+        match value with
+        | CliType.ObjectRef _ -> true
+        | _ -> false
+
     /// Whether moving a value between a cell holding `cell` and a value of `accessed`'s type, by
     /// way of the evaluation stack, moves exactly the bits a memory access would.
     ///
     /// Beyond the cells that are already of the accessed type, that is so of two integers of one
     /// or two bytes, since each conversion keeps the low bits and extends as its target says; and
     /// of a pointer cell accessed as a native int, which on the stack is what a pointer is.
+    /// Neither argument may be an enum: see `enumAsUnderlying`.
     let private stackMovesTheBits (cell : CliType) (accessed : CliType) : bool =
         let smallIntegerSize (value : CliType) : int voption =
             match value with
@@ -34,7 +49,8 @@ module internal ArrayElementAccess =
             | CliType.Numeric (CliNumericType.UInt16 _) -> ValueSome 2
             | _ -> ValueNone
 
-        IlMachineState.cellStandsInFor cell accessed
+        isReference cell = isReference accessed
+        && IlMachineState.cellStandsInFor cell accessed
         || (let cell = CliType.unwrapPrimitiveLikeDeep cell
             let accessed = CliType.unwrapPrimitiveLikeDeep accessed
 
@@ -98,6 +114,7 @@ module internal ArrayElementAccess =
         let shape = ManagedHeap.getArrayShape arr state.ManagedHeap
         elementTypeOf operation shape |> ignore<ConcreteTypeHandle>
 
+        let accessed = enumAsUnderlying accessed
         let size = CliType.sizeOf accessed
 
         let readThroughAddress () : CliType =
@@ -105,7 +122,7 @@ module internal ArrayElementAccess =
             |> IlMachineState.readManagedByrefAs baseClassTypes state accessed
 
         if size = shape.ElementStride then
-            let cell = IlMachineState.getArrayValue arr index state
+            let cell = IlMachineState.getArrayValue arr index state |> enumAsUnderlying
 
             if stackMovesTheBits cell accessed then
                 cell
@@ -119,7 +136,8 @@ module internal ArrayElementAccess =
 
     /// Store `value`, as a value of `accessed`'s type, to element `index`, which must be within the
     /// array's length. Every element keeps the type the array declares. Refuses a store that runs
-    /// past the end of the array's data, and one of an int32 as a native int or a pointer.
+    /// past the end of the array's data; one of an int32 as a native int or a pointer; and one of a
+    /// reference where the array holds values, or of a value where it holds references.
     let store
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
@@ -133,6 +151,20 @@ module internal ArrayElementAccess =
         let shape = ManagedHeap.getArrayShape arr state.ManagedHeap
         elementTypeOf operation shape |> ignore<ConcreteTypeHandle>
 
+        let accessed = enumAsUnderlying accessed
+
+        let value =
+            match value with
+            | EvalStackValue.UserDefinedValueType vt when vt.IsEnum ->
+                CliType.ValueType vt |> enumAsUnderlying |> EvalStackValue.ofCliType
+            | _ -> value
+
+        if isReference accessed <> isReference shape.ElementZero then
+            // Real .NET raises ArrayTypeMismatchException for a non-null reference stored among
+            // values, and overwrites a reference with whatever bits a value has.
+            failwith
+                $"%s{operation} stores %O{value} as %O{accessed} in array %O{arr} of %O{shape.ConcreteType}: only one of the two is an object reference"
+
         // Unlike `stind`, `ret` and a call argument, an element store is imported with no cast from
         // int32 to native int (`ARR_ST` in jit/importer.cpp), so the upper half of what it stores is
         // whatever the register held: on arm64, -1 is stored as 0x00000000ffffffff.
@@ -145,15 +177,12 @@ module internal ArrayElementAccess =
 
         let size = CliType.sizeOf accessed
 
-        if size = shape.ElementStride && stackMovesTheBits shape.ElementZero accessed then
+        if
+            size = shape.ElementStride
+            && stackMovesTheBits (enumAsUnderlying shape.ElementZero) accessed
+        then
             IlMachineState.setArrayValue arr (EvalStackValue.toCliTypeCoerced shape.ElementZero value) index state
         else
-            match accessed with
-            | CliType.ObjectRef _ ->
-                failwith
-                    $"%s{operation} stores an object reference, but array %O{arr} of %O{shape.ConcreteType} does not hold references"
-            | _ ->
-
             IlMachineState.writeManagedByrefBytesOrTypedCell
                 baseClassTypes
                 state

@@ -1418,15 +1418,20 @@ module NullaryIlOp =
 
         // ECMA-335 III.4.x runtime-assignment-compatibility gate (see
         // IlMachineStateExecution.checkArrayStoreVariance).
-        match
-            IlMachineStateExecution.checkArrayStoreVariance
-                loggerFactory
-                baseClassTypes
-                currentThread
-                arrAddr
-                value
-                state
-        with
+        let variance =
+            match accessed with
+            | CliType.ObjectRef _ ->
+                IlMachineStateExecution.checkArrayStoreVariance
+                    loggerFactory
+                    baseClassTypes
+                    currentThread
+                    arrAddr
+                    value
+                    state
+            // The JIT stores a value with no check, whatever the array holds.
+            | _ -> IlMachineStateExecution.ArrayStoreVarianceCheck.Allowed state
+
+        match variance with
         | IlMachineStateExecution.ArrayStoreVarianceCheck.Refused state ->
             IlMachineStateExecution.raiseRuntimeException
                 loggerFactory

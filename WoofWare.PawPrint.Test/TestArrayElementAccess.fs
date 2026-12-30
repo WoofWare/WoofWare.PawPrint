@@ -192,7 +192,7 @@ module TestArrayElementAccess =
 
         for value in [ EvalStackValue.NullObjectRef ; EvalStackValue.ObjectRef ints ] do
             refusedWith
-                "does not hold references"
+                "only one of the two is an object reference"
                 (fun () ->
                     ArrayElementAccess.store baseClassTypes "stelem" (CliType.ObjectRef None) ints 0 value state
                     |> ignore<IlMachineState>
