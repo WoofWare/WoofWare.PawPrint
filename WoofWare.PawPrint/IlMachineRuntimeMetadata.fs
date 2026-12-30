@@ -2013,6 +2013,95 @@ module IlMachineRuntimeMetadata =
         let isObject (state : IlMachineState) (target : RuntimeTypeHandleTarget) : bool =
             isClosedNonGeneric state baseClassTypes.Object target
 
+        // The primitive that backs an open enum, which is one nested in a generic type; `None` for any
+        // other open type. CoreCLR refuses an enum whose backing field's type is a variable, so the
+        // answer does not depend on the arguments, and the enum closed over `object` gives it.
+        let backingOfOpenEnum
+            (state : IlMachineState)
+            (target : RuntimeTypeHandleTarget)
+            : IlMachineState * PrimitiveType option
+            =
+            match target with
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
+            | RuntimeTypeHandleTarget.OpenConstructed (identity, _) ->
+                let state = IlMachineTypeResolution.loadBaseChain loggerFactory state identity
+                let typeInfo = typeInfoOfIdentity state identity
+
+                if not (LoadedTypeInfo.isEnum baseClassTypes state.TypeSystem._LoadedAssemblies typeInfo) then
+                    state, None
+                else
+
+                let object' =
+                    AllConcreteTypes.getRequiredNonGenericHandle state.TypeSystem.ConcreteTypes baseClassTypes.Object
+
+                let closed, state =
+                    ReflectedTypeTarget.instantiateOpenGenericTypeDefinition
+                        loggerFactory
+                        baseClassTypes
+                        "isRuntimeTypeHandleTargetAssignableTo"
+                        state
+                        identity
+                        (List.replicate typeInfo.Generics.Length object')
+
+                let typeSystem, backing =
+                    EnumBackingType.tryResolve
+                        loggerFactory
+                        state.DotnetRuntimeDirs
+                        baseClassTypes
+                        state.TypeSystem
+                        closed
+
+                state.WithTypeSystem typeSystem, BindingStop.bound backing
+            | RuntimeTypeHandleTarget.Closed _
+            | RuntimeTypeHandleTarget.GenericParameter _
+            | RuntimeTypeHandleTarget.MethodGenericParameter _
+            | RuntimeTypeHandleTarget.Composite _
+            | RuntimeTypeHandleTarget.FunctionPointer _
+            | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> state, None
+
+        // The primitive an array element that is a primitive or an enum is stored as; `None` for any
+        // other.
+        let storedPrimitive
+            (state : IlMachineState)
+            (target : RuntimeTypeHandleTarget)
+            : IlMachineState * PrimitiveType option
+            =
+            match target with
+            | RuntimeTypeHandleTarget.Closed (ConcretePrimitive state.TypeSystem.ConcreteTypes primitive) ->
+                state, Some primitive
+            | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as handle) ->
+                let typeSystem, backing =
+                    EnumBackingType.tryResolve
+                        loggerFactory
+                        state.DotnetRuntimeDirs
+                        baseClassTypes
+                        state.TypeSystem
+                        handle
+
+                state.WithTypeSystem typeSystem, BindingStop.bound backing
+            | _ -> backingOfOpenEnum state target
+
+        // `GetNormalizedIntegralArrayElementType` (array.cpp): signedness is ignored, and nothing else.
+        let ignoringSign (primitive : PrimitiveType) : PrimitiveType =
+            match primitive with
+            | PrimitiveType.Byte -> PrimitiveType.SByte
+            | PrimitiveType.UInt16 -> PrimitiveType.Int16
+            | PrimitiveType.UInt32 -> PrimitiveType.Int32
+            | PrimitiveType.UInt64 -> PrimitiveType.Int64
+            | PrimitiveType.UIntPtr -> PrimitiveType.IntPtr
+            | PrimitiveType.SByte
+            | PrimitiveType.Int16
+            | PrimitiveType.Int32
+            | PrimitiveType.Int64
+            | PrimitiveType.IntPtr
+            | PrimitiveType.Boolean
+            | PrimitiveType.Char
+            | PrimitiveType.Single
+            | PrimitiveType.Double
+            | PrimitiveType.String
+            | PrimitiveType.Object
+            | PrimitiveType.TypedReference -> primitive
+
         // A type variable's metadata (for its flag-style constraints) and its declared
         // constraints as targets.
         let typeVariableFacts
@@ -2179,17 +2268,10 @@ module IlMachineRuntimeMetadata =
                 isInterfaceTarget state target
                 ->
                 // `ArraySupportsBizarreInterface` (methodtable.cpp:1433): an szarray is one of its
-                // implicit generic interfaces over an element `CanCastParam` accepts. Its
-                // primitive-width rule relates two closed primitives, so it cannot fire against
-                // an open target's argument; what is left is identity and `IsBoxedAndCanCastTo`.
+                // implicit generic interfaces over an element `CanCastParam` accepts.
                 match nominalInstantiation state target with
                 | Some (identity, [ targetElement ]) when baseClassTypes.IsImplicitInterfaceOfSzArray identity ->
-                    let sourceElement = RuntimeTypeHandleTarget.Closed element
-
-                    if sourceElement = targetElement then
-                        state, true
-                    else
-                        isBoxedAndCanCastTo visited state sourceElement targetElement
+                    canCastParam visited state (RuntimeTypeHandleTarget.Closed element) targetElement
                 | _ -> state, false
             // Any other array against an open target: an array is a class, so it matches an open
             // class only through its parent chain (System.Array, System.Object), which is closed;
@@ -2201,9 +2283,9 @@ module IlMachineRuntimeMetadata =
                 methodTableCanCast visited state source target
 
         // `TypeDesc::CanCastParam` (typedesc.cpp:386), how an array's, byref's or pointer's element
-        // is compared. It is reached only from a pair at least one side of which is open, so at
-        // least one element is open; its primitive-width rule relates two primitives, which are
-        // closed, and so what is left of it is identity and `IsBoxedAndCanCastTo`.
+        // is compared: identity, then `IsBoxedAndCanCastTo` for an object reference, and otherwise
+        // whether both are the same primitive, ignoring sign. It is reached only from a pair at least one side
+        // of which is open, so at least one element is open, and an open primitive is an open enum.
         and canCastParam
             (visited : Set<RuntimeTypeHandleTarget * RuntimeTypeHandleTarget>)
             (state : IlMachineState)
@@ -2220,7 +2302,23 @@ module IlMachineRuntimeMetadata =
             if from = ``to`` then
                 state, true
             else
+
+            let state, fromBacking = backingOfOpenEnum state from
+            let state, toBacking = backingOfOpenEnum state ``to``
+
+            if fromBacking.IsNone && toBacking.IsNone then
                 isBoxedAndCanCastTo visited state from ``to``
+            else
+
+            // An open enum is no object reference, and nothing that is one casts to an enum. So the
+            // two are related only if both are stored as primitives of one width.
+            let state, fromStored = storedPrimitive state from
+            let state, toStored = storedPrimitive state ``to``
+
+            match fromStored, toStored with
+            | Some fromStored, Some toStored -> state, ignoringSign fromStored = ignoringSign toStored
+            | None, _
+            | _, None -> state, false
 
         // `MethodTable::CanCastTo` (methodtable.cpp:1385) for an array source of the given shape and
         // element, against a target that is not the same type.
@@ -2299,6 +2397,14 @@ module IlMachineRuntimeMetadata =
                 if isTypeVariable from then
                     constrainedAsObjRef state from
                 else
+                    // An open type nested in the ones compared so far need not have been loaded.
+                    let state =
+                        match from with
+                        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
+                        | RuntimeTypeHandleTarget.OpenConstructed (identity, _) ->
+                            IlMachineTypeResolution.loadBaseChain loggerFactory state identity
+                        | _ -> state
+
                     state, isObjRefTarget baseClassTypes state from
 
             if isObjRef then
