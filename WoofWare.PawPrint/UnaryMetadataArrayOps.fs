@@ -331,9 +331,14 @@ module internal UnaryMetadataArrayOps =
 
         // ECMA-335 III.4.x runtime-assignment-compatibility gate (see
         // IlMachineStateExecution.checkArrayStoreVariance).
-        match
-            IlMachineStateExecution.checkArrayStoreVariance loggerFactory baseClassTypes thread arr contents state
-        with
+        let variance =
+            match zeroOfType with
+            | CliType.ObjectRef _ ->
+                IlMachineStateExecution.checkArrayStoreVariance loggerFactory baseClassTypes thread arr contents state
+            // The JIT stores a value with no check, whatever the array holds.
+            | _ -> IlMachineStateExecution.ArrayStoreVarianceCheck.Allowed state
+
+        match variance with
         | IlMachineStateExecution.ArrayStoreVarianceCheck.Refused state ->
             IlMachineStateExecution.raiseRuntimeException
                 loggerFactory

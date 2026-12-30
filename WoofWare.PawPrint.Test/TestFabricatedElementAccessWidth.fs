@@ -34,14 +34,30 @@ module TestFabricatedElementAccessWidth =
             "R8", OpCodes.Ldelem_R8, Some OpCodes.Stelem_R8, typeof<float>
         ]
 
+    /// Enums over the primitives PawPrint leaves wrapped in the enum's `value__`, which no C# source
+    /// can declare.
+    let private wrappedEnums : (string * Type) list =
+        [
+            "NIntEnum", typeof<nativeint>
+            "NUIntEnum", typeof<unativeint>
+            "BoolEnum", typeof<bool>
+            "CharEnum", typeof<char>
+        ]
+
     /// `El`, a static class whose methods take the array as a `System.Array` and hand it to one
     /// instruction: `Load<T>(Array, int)` and `Store<T>(Array, int, T)` to `ldelem !!T` and
-    /// `stelem !!T`, and `Load<form>` and `Store<form>` to each of `shortForms`.
+    /// `stelem !!T`, and `Load<form>` and `Store<form>` to each of `shortForms`. `NotLoaded<T>(Array,
+    /// int)` complements what `ldelem !!T` pushes, as a native int, and `StoreInt32<T>(Array, int,
+    /// int)` gives `stelem !!T` an int32. Beside it are `wrappedEnums`.
     let private fabricate () : byte[] =
         let builder =
             PersistedAssemblyBuilder (AssemblyName "ElementAccess", typeof<obj>.Assembly)
 
         let modul = builder.DefineDynamicModule "ElementAccess"
+
+        for name, underlying in wrappedEnums do
+            modul.DefineEnum(name, TypeAttributes.Public, underlying).CreateType ()
+            |> ignore<Type>
 
         let el =
             modul.DefineType ("El", TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed)
@@ -72,6 +88,34 @@ module TestFabricatedElementAccessWidth =
         store.SetReturnType typeof<Void>
         store.SetParameters [| typeof<Array> ; typeof<int> ; t |]
         emitStore (store.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Stelem, t))
+
+        let notLoaded = el.DefineMethod ("NotLoaded", attributes)
+        let t = (notLoaded.DefineGenericParameters [| "T" |]).[0] :> Type
+        notLoaded.SetReturnType typeof<nativeint>
+        notLoaded.SetParameters [| typeof<Array> ; typeof<int> |]
+
+        emitLoad
+            (notLoaded.GetILGenerator ())
+            (fun il ->
+                il.Emit (OpCodes.Ldelem, t)
+                il.Emit OpCodes.Not
+            )
+
+        let storeInt32 = el.DefineMethod ("StoreInt32", attributes)
+        let t = (storeInt32.DefineGenericParameters [| "T" |]).[0] :> Type
+        storeInt32.SetReturnType typeof<Void>
+        storeInt32.SetParameters [| typeof<Array> ; typeof<int> ; typeof<int> |]
+        emitStore (storeInt32.GetILGenerator ()) (fun il -> il.Emit (OpCodes.Stelem, t))
+
+        let loadRef =
+            el.DefineMethod ("LoadRef", attributes, typeof<obj>, [| typeof<Array> ; typeof<int> |])
+
+        emitLoad (loadRef.GetILGenerator ()) (fun il -> il.Emit OpCodes.Ldelem_Ref)
+
+        let storeRef =
+            el.DefineMethod ("StoreRef", attributes, typeof<Void>, [| typeof<Array> ; typeof<int> ; typeof<obj> |])
+
+        emitStore (storeRef.GetILGenerator ()) (fun il -> il.Emit OpCodes.Stelem_Ref)
 
         for name, ldelem, stelem, stackType in shortForms do
             let load =
@@ -125,6 +169,7 @@ module TestFabricatedElementAccessWidth =
             "TwoLongs"
             "Three"
         ]
+        @ List.map fst wrappedEnums
 
     let private driver (body : string) : string =
         $$"""
@@ -327,6 +372,57 @@ public static class Driver
 """
 
         FabricatedGuest.run "ElementAccess" (fabricate ()) "OwnLengthDriver" (driver body) 0
+
+    [<Test>]
+    let ``a native int enum is accessed as the native int it is`` () : unit =
+        let body =
+            """
+        var ints = new nint[] { 0, 5 };
+        if (El.NotLoaded<NIntEnum>(ints, 1) != ~(nint)5) return 1;
+        nint handle = typeof(int).TypeHandle.Value;
+        var enums = new NIntEnum[2];
+        El.StoreI(enums, 1, handle);
+        if (El.LoadI(enums, 1) != handle) return 2;
+        if (El.LoadI(enums, 0) != 0) return 3;
+        El.Store<NIntEnum>(ints, 0, El.Load<NIntEnum>(enums, 1));
+        return ints[0] == handle ? 0 : 4;
+"""
+
+        FabricatedGuest.run "ElementAccess" (fabricate ()) "NativeIntEnumDriver" (driver body) 0
+
+    let private refusedByPawPrint (message : string) (outcome : FabricatedOutcome) : unit =
+        match outcome with
+        | FabricatedOutcome.Failed e -> e.ToString () |> shouldContainText message
+        | FabricatedOutcome.Exited code -> failwith $"PawPrint served the access, exiting %d{code}"
+
+    /// What the upper half of the element becomes depends on what the JIT left in the register.
+    [<TestCase("nint", "nint")>]
+    [<TestCase("NIntEnum", "nint")>]
+    [<TestCase("NIntEnum", "int")>]
+    let ``an int32 stored as a native int is refused`` (accessedAs : string) (arrayOf : string) : unit =
+        FabricatedGuest.runOnPawPrintBounded
+            "ElementAccess"
+            (fabricate ())
+            "Int32AsNativeIntDriver"
+            (driver $"        El.StoreInt32<%s{accessedAs}>(new %s{arrayOf}[4], 1, -1); return 0;")
+            50_000_000L
+        |> refusedByPawPrint "the upper 32 bits have no defined value"
+
+    /// A `RuntimeTypeHandle` is a struct whose one field is a reference.
+    [<Test>]
+    let ``a reference is not stored into an array of structs that hold one`` () : unit =
+        let body =
+            """
+        try { El.StoreRef(new RuntimeTypeHandle[1], 0, new object()); }
+        catch (ArrayTypeMismatchException) { return 7; }
+        return 0;
+"""
+
+        let onHost, onPawPrint =
+            FabricatedGuest.runOnBoth "ElementAccess" (fabricate ()) "ReferenceAmongStructsDriver" (driver body)
+
+        onHost |> shouldEqual (RealRuntimeResult.NormalExit 7)
+        onPawPrint |> refusedByPawPrint "only one of the two is an object reference"
 
     /// Real .NET compares the index with the array's length alone, so it reads, or overwrites,
     /// whatever the heap holds after the array. The driver is therefore run on PawPrint alone.
