@@ -527,6 +527,7 @@
     <Compile Include="TestChflagsRefusals.fs" />
     <Compile Include="TestSelectRefusals.fs" />
     <Compile Include="TestConsoleOutputRefusals.fs" />
+    <Compile Include="TestConsoleTerminalRefusals.fs" />
     <Compile Include="TestSetEUidRefusal.fs" />
     <Compile Include="TestMathFTruncateSignallingNaN.fs" />
     <Compile Include="TestFileTimesRefusals.fs" />
