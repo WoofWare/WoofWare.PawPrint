@@ -204,7 +204,7 @@ module internal ArrayElementAccess =
             ManagedHeap.getArrayShape arr state.ManagedHeap |> elementTypeOf operation
 
         if element = handle then
-            IlMachineState.getArrayValue arr index state, state
+            IlMachineState.getArrayValue arr index state |> enumAsUnderlying, state
         elif IlMachineState.isReferenceTypeHandle baseClassTypes operation state handle then
             load baseClassTypes operation (CliType.ObjectRef None) arr index state, state
         else
