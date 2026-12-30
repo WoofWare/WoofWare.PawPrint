@@ -179,15 +179,19 @@ and ValueTypeField =
         Offset : int
     }
 
-/// Why a value type has no layout. CoreCLR refuses to load a type with any of these, except where
-/// `InstancePlacementRefusal.Unmodelled` says that PawPrint cannot tell.
+/// Why a value type has no layout. CoreCLR refuses to load a type with any of these, except where the
+/// case says otherwise.
 [<RequireQualifiedAccess>]
 type TypeLayoutRefusal =
     /// The type's fields cannot be placed. The refusal names the field, where it is about one.
     | Placement of declared : ConcreteTypeHandle * refusal : InstancePlacementRefusal<string>
-    /// The type's `TypeAttributes.LayoutMask` bits are `0x18`, which denotes no layout
-    /// (`MethodTableBuilder::CreateClass`, methodtablebuilder.cpp:144).
-    | InvalidLayoutMask of declared : ConcreteTypeHandle
+    /// The type's `TypeAttributes.LayoutMask` bits are `0x18`. .NET 10 refuses to load such a type
+    /// (`MethodTableBuilder::CreateClass`, methodtablebuilder.cpp:144). .NET 11 gives it the layout its
+    /// `ExtendedLayoutAttribute` names, which PawPrint does not implement.
+    | ExtendedLayout of declared : ConcreteTypeHandle
+    /// An enum is not the size of the integer it is over, because its metadata declares a size or an
+    /// `[InlineArray]`. PawPrint does not know what CoreCLR makes of one.
+    | EnumOfAnotherSize of declared : ConcreteTypeHandle
     /// A type may not be the inline array it declares itself to be.
     | InlineArray of declared : ConcreteTypeHandle * repeat : int * refusal : InlineArrayRefusal
     /// A value type holds an instance of itself, directly or through the value types of its fields.
@@ -234,8 +238,10 @@ module TypeLayoutRefusal =
             let name = name declared
 
             $"refusing to lay out %s{name}: %s{InstancePlacementRefusal.describe name refusal}, which PawPrint does not model"
-        | TypeLayoutRefusal.InvalidLayoutMask declared ->
-            $"refusing to lay out %s{name declared}: the layout bits of its TypeAttributes denote no layout; CoreCLR refuses to load the type with TypeLoadException (COR_E_TYPELOAD), which PawPrint does not model"
+        | TypeLayoutRefusal.ExtendedLayout declared ->
+            $"refusing to lay out %s{name declared}: the layout bits of its TypeAttributes are 0x18, which .NET 10 refuses to load with TypeLoadException (COR_E_TYPELOAD), and .NET 11 reads as extended layout; PawPrint models neither"
+        | TypeLayoutRefusal.EnumOfAnotherSize declared ->
+            $"refusing to lay out %s{name declared}: it is an enum whose metadata makes it a different size from its underlying integer, which PawPrint does not model"
         | TypeLayoutRefusal.InlineArray (declared, repeat, refusal) ->
             InlineArrayRule.describe (name declared) repeat refusal
         | TypeLayoutRefusal.ContainsItself declared ->
@@ -423,7 +429,7 @@ module TypeLayout =
 
             typeDef.TypeAttributes &&& TypeAttributes.LayoutMask = TypeAttributes.LayoutMask
         then
-            Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.InvalidLayoutMask handle)), context
+            Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.ExtendedLayout handle)), context
         else
 
         let facts = DeclaredTypeFacts.ofTypeInfo baseTypes assemblies typeDef
@@ -539,8 +545,18 @@ module TypeLayout =
                 }
             )
 
+        let isPrimitive = isPlacedAsPrimitive baseTypes concreteType facts fields
+
+        if
+            isPrimitive
+            && fields
+               |> List.exists (fun field -> field.Layout.Shape.Size.Size <> instance.InstanceSize)
+        then
+            Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.EnumOfAnotherSize handle)), context
+        else
+
         let storageClass =
-            if isPlacedAsPrimitive baseTypes concreteType facts fields then
+            if isPrimitive then
                 FieldStorageClass.Primitive false
             else
                 FieldStorageClass.ValueClass instance.ContainsReferences

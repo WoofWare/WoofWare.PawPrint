@@ -482,8 +482,7 @@ module IlMachineRuntimeMetadata =
             )
 
         // An `[InlineArray(N)]` type's storage is N repeats of its one declared field; see
-        // `InlineArrayStorage.expand`. This site is reached for real by `newobj` on a struct with a
-        // constructor, which is exactly how CoreLib builds `TwoObjects` for `SR.Format`.
+        // `InlineArrayStorage.expand`.
         //
         // Unlike the other expansion sites, this one also walks *reference* types — for which the
         // attribute is inert; see `InlineArrayStorage.effectiveLength`.
@@ -543,8 +542,9 @@ module IlMachineRuntimeMetadata =
 
         state, chain |> List.collect _.OwnFields
 
-    /// Build the field-block storage for a heap instance of `concreteType`: its whole base chain,
-    /// laid out per-declaring-type. The one way to build an object's storage.
+    /// The zeroed field-block storage for a heap instance of `concreteType`: for a class its whole base
+    /// chain, laid out per-declaring-type, and for a value type what its box holds. The one way to build
+    /// an object's storage.
     let buildInstanceStorage
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -552,6 +552,12 @@ module IlMachineRuntimeMetadata =
         (concreteType : ConcreteTypeHandle)
         : IlMachineState * CliValueType
         =
+        match IlMachineTypeResolution.cliTypeZeroOfHandle state baseClassTypes concreteType with
+        // A value type inherits no instance fields, so its own layout is the whole of it.
+        | CliType.ValueType storage, state -> state, storage
+        // A class; or one of CoreLib's primitives, whose box holds the field the primitive declares.
+        | _, state ->
+
         let state, chain =
             collectInstanceFieldChain loggerFactory baseClassTypes state concreteType
 
@@ -562,10 +568,7 @@ module IlMachineRuntimeMetadata =
     /// the type initialised must arrange that themselves.
     ///
     /// For a value type this is the *boxed* representation, structurally identical to what
-    /// `Box` writes for `default(T)`: both route the type's own non-static fields through
-    /// `InlineArrayStorage.expand` and the same layout pass, and the base chain contributes
-    /// nothing for a value type -- `ValueType` and `Object` declare no instance fields, and both
-    /// are `IsTrivialParent`, so a struct's chain is one level starting at offset 0.
+    /// `Box` writes for `default(T)`.
     /// `TestBoxedAllocationParity` pins that parity.
     let allocateUninitialisedInstance
         (loggerFactory : ILoggerFactory)

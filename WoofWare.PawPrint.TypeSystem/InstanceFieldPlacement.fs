@@ -170,6 +170,13 @@ module InstanceFieldPlacement =
 
             AutoSizeClass.Primitive (log2Size, isObjectReference)
 
+    /// CoreCLR's `ALIGN_UP`, by which auto layout rounds.
+    ///
+    /// This is not `roundUpToAlignment` when `alignment` is not a power of two, which an auto-layout
+    /// `[InlineArray(N)]` can make it (see `inlineArraySize`): `alignUp 3 1` is 1.
+    let private alignUp (alignment : int) (value : int) : int =
+        (value + (alignment - 1)) &&& ~~~(alignment - 1)
+
     /// Port of CoreCLR's `MethodTableBuilder::HandleAutoLayout` (methodtablebuilder.cpp:8266), without
     /// the 32-bit-only offset bias, the sizing at its tail (`autoLayoutSize`) or the inline-array
     /// extension (`inlineArraySize`).
@@ -271,7 +278,7 @@ module InstanceFieldPlacement =
                     failwith
                         $"InstanceFieldPlacement.placeAuto: back-filling wanted a field of size class %d{i}, of which %d{slotsInClass.[i]} are recorded as unplaced, but none was found among the %d{classified.Length} fields"
 
-                cursor <- roundUpToAlignment (1 <<< i) cursor
+                cursor <- alignUp (1 <<< i) cursor
                 backFilled.[chosen] <- Some cursor
                 cursor <- cursor + (1 <<< i)
                 slotsInClass.[i] <- slotsInClass.[i] - 1
@@ -283,7 +290,7 @@ module InstanceFieldPlacement =
         for log2Size in LOG2_NATIVE_INT_SIZE .. -1 .. 0 do
             if slotsInClass.[log2Size] > 0 then
                 let slotSize = 1 <<< log2Size
-                let start = roundUpToAlignment slotSize cursor
+                let start = alignUp slotSize cursor
                 nextInClass.[log2Size] <- start
                 cursor <- start + (slotsInClass.[log2Size] * slotSize)
 
@@ -334,7 +341,7 @@ module InstanceFieldPlacement =
                         else
                             size.Alignment
 
-                    let offset = roundUpToAlignment alignment nextValueClass
+                    let offset = alignUp alignment nextValueClass
                     nextValueClass <- offset + size.Size
                     offset
 
@@ -386,7 +393,7 @@ module InstanceFieldPlacement =
     /// The fallback is not always a power of two: `[Auto, InlineArray(3)] struct { byte }` reports
     /// 3, and `{ short }` reports 6. Those really are the numbers real .NET computes — it then
     /// fails to *use* such a type, with `InvalidProgramException` from the JIT — so they are
-    /// modelled rather than rounded away, and `roundUpToAlignment` is modular arithmetic and copes.
+    /// modelled rather than rounded away.
     /// PawPrint has no JIT to refuse them, so a guest that declares one gets the layout CoreCLR
     /// computed instead of the crash CoreCLR would produce; see `docs/divergences.md`.
     let private inlineArraySize
@@ -528,7 +535,7 @@ module InstanceFieldPlacement =
 
                 candidate
 
-        roundUpToAlignment minAlign unrounded, minAlign
+        alignUp minAlign unrounded, minAlign
 
     /// Place one level of a base chain, starting at the parent's instance size, and report what
     /// the *next* level down needs to know.

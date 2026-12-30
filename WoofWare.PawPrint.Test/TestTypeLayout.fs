@@ -474,9 +474,10 @@ public struct Second<A, B> { B b; }
           _ -> declared |> shouldNotEqual handle
         | other, _ -> failwith $"expected a pair too large to load, got %O{other}"
 
-    /// `0x18` in `TypeAttributes.LayoutMask` denotes no layout. No tool writes it, so it is patched in.
+    /// `0x18` in `TypeAttributes.LayoutMask`, which .NET 10 gives no meaning, and .NET 11 one only beside
+    /// an `ExtendedLayoutAttribute`. The compiler here writes neither, so the bits are patched in.
     [<Test>]
-    let ``preparing a type with invalid layout bits is not a failure`` () : unit =
+    let ``preparing a type with extended layout is not a failure`` () : unit =
         let image =
             let patched = Array.copy sizeCorpus
 
@@ -511,5 +512,131 @@ public struct Second<A, B> { B b; }
         |> fun (outcome, _, _) -> outcome |> shouldEqual (Ok ())
 
         match TypeLayout.ofHandle hostLoader bct context handle with
-        | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.InvalidLayoutMask _)), _ -> ()
+        | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.ExtendedLayout _)), _ -> ()
         | other, _ -> failwith $"expected the layout bits to be refused, got %O{other}"
+
+    /// An auto-layout `[InlineArray(N)]` can demand an alignment that is not a power of two, and auto
+    /// layout then rounds in a way that is not rounding to a multiple.
+    [<Test>]
+    let ``auto layout rounds to an odd alignment as the host does`` () : unit =
+        let lengths = [ 2..9 ]
+
+        let bytes =
+            let buffers =
+                lengths
+                |> List.map (fun n ->
+                    $"[InlineArray(%d{n})] [StructLayout(LayoutKind.Auto)] public struct Bytes%d{n} {{ byte e; }} [InlineArray(%d{n})] [StructLayout(LayoutKind.Auto)] public struct Shorts%d{n} {{ short e; }}"
+                )
+                |> String.concat "\n"
+
+            let source =
+                $"""
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+%s{buffers}
+[StructLayout(LayoutKind.Auto)] public struct Before<T> {{ T t; byte b; }}
+[StructLayout(LayoutKind.Auto)] public struct BeforeShort<T> {{ T t; short s; byte b; }}
+[StructLayout(LayoutKind.Auto)] public struct Twice<T> {{ T t; byte b; T u; }}
+[StructLayout(LayoutKind.Auto)] public struct WithReference<T> {{ T t; byte b; object o; T u; }}
+"""
+
+            Roslyn.compileAssembly
+                "OddAlignment"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                []
+                [ source ]
+
+        let host = Assembly.Load bytes
+        let image = readImage bytes
+        let mutable context = contextOver image
+        let mutable compared = 0
+
+        for container in [ "Before`1" ; "BeforeShort`1" ; "Twice`1" ; "WithReference`1" ] do
+            for buffer in lengths |> List.collect (fun n -> [ $"Bytes%d{n}" ; $"Shorts%d{n}" ]) do
+                let hostType =
+                    host.GetType(container, true).MakeGenericType [| host.GetType (buffer, true) |]
+
+                let handle, afterwards =
+                    concretize
+                        image
+                        (valueType (named image "" container) [ valueType (named image "" buffer) [] ])
+                        context
+
+                context <- afterwards
+
+                match TypeLayout.ofHandle hostLoader bct context handle with
+                | Ok layout, _ ->
+                    // The size in the method table: compiling anything that uses some of these fails.
+                    let expected =
+                        System.Runtime.CompilerServices.RuntimeHelpers.SizeOf hostType.TypeHandle
+
+                    if layout.Shape.Size.Size <> expected then
+                        failwith
+                            $"%s{container}<%s{buffer}>: the host's is %d{expected} bytes, and the layout's %d{layout.Shape.Size.Size}"
+
+                    compared <- compared + 1
+                | Error failure, _ -> failwith $"%s{container}<%s{buffer}>: %O{failure}"
+
+        compared |> shouldEqual 64
+
+    /// An enum which is an inline array of three of its integer. C# will not put the attribute on one.
+    [<Test>]
+    let ``preparing a struct holding an enum of another size is not a failure`` () : unit =
+        let bytes =
+            let builder =
+                PersistedAssemblyBuilder (AssemblyName "WideEnum", typeof<obj>.Assembly)
+
+            let modul = builder.DefineDynamicModule "WideEnum"
+
+            let wide =
+                modul.DefineType (
+                    "Wide",
+                    TypeAttributes.Public ||| TypeAttributes.AutoLayout ||| TypeAttributes.Sealed,
+                    typeof<Enum>
+                )
+
+            CustomAttributeBuilder (
+                typeof<System.Runtime.CompilerServices.InlineArrayAttribute>.GetConstructor [| typeof<int> |],
+                [| box 3 |]
+            )
+            |> wide.SetCustomAttribute
+
+            wide.DefineField (
+                "value__",
+                typeof<byte>,
+                FieldAttributes.Public
+                ||| FieldAttributes.SpecialName
+                ||| FieldAttributes.RTSpecialName
+            )
+            |> ignore<FieldBuilder>
+
+            let holder =
+                modul.DefineType (
+                    "Holder",
+                    TypeAttributes.Public ||| TypeAttributes.AutoLayout ||| TypeAttributes.Sealed,
+                    typeof<ValueType>
+                )
+
+            holder.DefineField ("Held", wide, FieldAttributes.Public)
+            |> ignore<FieldBuilder>
+
+            wide.CreateType () |> ignore<Type>
+            holder.CreateType () |> ignore<Type>
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray ()
+
+        let image = readImage bytes
+
+        // A vacuity guard: the emitter did write what makes the enum another size.
+        (named image "" "Wide").InlineArrayLength |> shouldEqual (Some 3)
+
+        let handle, context =
+            concretize image (valueType (named image "" "Holder") []) (contextOver image)
+
+        TypeLayout.prepare hostLoader bct context.ConcreteTypes context.LoadedAssemblies [ handle ]
+        |> fun (outcome, _, _) -> outcome |> shouldEqual (Ok ())
+
+        match TypeLayout.ofHandle hostLoader bct context handle with
+        | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.EnumOfAnotherSize _)), _ -> ()
+        | other, _ -> failwith $"expected the enum to be refused, got %O{other}"
