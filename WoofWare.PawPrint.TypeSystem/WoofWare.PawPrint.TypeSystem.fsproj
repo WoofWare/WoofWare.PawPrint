@@ -26,6 +26,9 @@
         <Compile Include="EnumDefinition.fs" />
         <Compile Include="ByValueNesting.fs" />
         <Compile Include="TypeConcretisation.fs" />
+        <Compile Include="DeclaredTypeFacts.fs" />
+        <Compile Include="ExplicitFieldOffsets.fs" />
+        <Compile Include="Concretisation.fs" />
         <Compile Include="ContinuationSlots.fs" />
         <Compile Include="ConcreteTypeVisibility.fs" />
         <Compile Include="TypeOperand.fs" />
@@ -39,7 +42,6 @@
         <Compile Include="GcReferences.fs" />
         <Compile Include="FieldBlittability.fs" />
         <Compile Include="StructLayoutFacts.fs" />
-        <Compile Include="ExplicitFieldOffsets.fs" />
         <Compile Include="MemberReferenceInstantiation.fs" />
         <Compile Include="TypeAssignability.fs" />
         <Compile Include="ConstraintSatisfaction.fs" />
