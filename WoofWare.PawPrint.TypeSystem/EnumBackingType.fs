@@ -46,6 +46,52 @@ module internal EnumBackingType =
         | TypeDefn.GenericInstantiation (generic, _) -> isNominalValueType generic
         | _ -> false
 
+    /// The one instance field of an enum's definition that is not a literal, or why CoreCLR refuses to
+    /// load the enum. `describe` names the enum.
+    let private backingField
+        (state : TypeSystemState)
+        (describe : string)
+        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        : Result<FieldInfo<GenericParamFromMetadata, TypeDefn>, TypeBindingFailure>
+        =
+        if
+            (typeInfo.TypeAttributes &&& TypeAttributes.LayoutMask)
+            <> TypeAttributes.AutoLayout
+        then
+            Error (unmodelled $"the enum %s{describe} declares layout, which CoreCLR refuses to load")
+        else
+
+        let declaring = state._LoadedAssemblies.ByDefinitionName typeInfo.AssemblyFullName
+        // MethodTableBuilder checks the typical definition before any closed instantiation.
+        // An enum may inherit its enclosing type's parameters, but may not introduce its own.
+        let arityMatches =
+            typeInfo.Generics.IsEmpty
+            || (typeInfo.IsNested
+                && declaring.TypeDefs.[typeInfo.DeclaringType].Generics.Length = typeInfo.Generics.Length)
+
+        if not arityMatches then
+            Error (
+                unmodelled
+                    $"the enum %s{describe} introduces generic parameters beyond its enclosing type, which CoreCLR refuses to load"
+            )
+        else
+
+        // EnumerateFields and InitializeFieldDescs omit literals, including non-static ones.
+        match
+            typeInfo.Fields
+            |> List.filter (fun field -> not field.IsStatic && not (field.Attributes.HasFlag FieldAttributes.Literal))
+        with
+        | [ field ] -> Ok field
+        | fields ->
+            Error (
+                unmodelled
+                    $"the enum %s{describe} has %d{fields.Length} non-literal instance fields, not one, which CoreCLR refuses to load"
+            )
+
+    let private illegalBackingField (describe : string) (signature : TypeDefn) : TypeBindingFailure =
+        unmodelled
+            $"the enum %s{describe} has an illegal backing-field signature %O{signature}, which CoreCLR refuses to load"
+
     let rec private resolveEnum
         (loggerFactory : ILoggerFactory)
         (dotnetRuntimeDirs : AssemblySource)
@@ -68,42 +114,13 @@ module internal EnumBackingType =
                 unmodelled
                     $"the enum %O{concrete} is nested %d{MaxNesting} backing fields deep; PawPrint does not follow enum backing fields beyond this limit"
             )
-        elif
-            (typeInfo.TypeAttributes &&& TypeAttributes.LayoutMask)
-            <> TypeAttributes.AutoLayout
-        then
-            state, Error (unmodelled $"the enum %O{concrete} declares layout, which CoreCLR refuses to load")
         else
 
-        let declaring = state._LoadedAssemblies.ByDefinitionName concrete.AssemblyFullName
-        // MethodTableBuilder checks the typical definition before any closed instantiation.
-        // An enum may inherit its enclosing type's parameters, but may not introduce its own.
-        let arityMatches =
-            typeInfo.Generics.IsEmpty
-            || (typeInfo.IsNested
-                && declaring.TypeDefs.[typeInfo.DeclaringType].Generics.Length = typeInfo.Generics.Length)
-
-        if not arityMatches then
-            state,
-            Error (
-                unmodelled
-                    $"the enum %O{concrete} introduces generic parameters beyond its enclosing type, which CoreCLR refuses to load"
-            )
-        else
-
-        // EnumerateFields and InitializeFieldDescs omit literals, including non-static ones.
-        let fields =
-            typeInfo.Fields
-            |> List.filter (fun field -> not field.IsStatic && not (field.Attributes.HasFlag FieldAttributes.Literal))
-
-        match fields with
-        | [ field ] ->
+        match backingField state (string concrete) typeInfo with
+        | Error failure -> state, Error failure
+        | Ok field ->
             let refused (state : TypeSystemState) : TypeSystemState * Result<PrimitiveType, TypeBindingFailure> =
-                state,
-                Error (
-                    unmodelled
-                        $"the enum %O{concrete} has an illegal backing-field signature %O{field.Signature}, which CoreCLR refuses to load"
-                )
+                state, Error (illegalBackingField (string concrete) field.Signature)
 
             let rec fieldType (signature : TypeDefn) : TypeSystemState * Result<PrimitiveType, TypeBindingFailure> =
                 match signature with
@@ -148,12 +165,38 @@ module internal EnumBackingType =
                 | _ -> refused state
 
             fieldType field.Signature
-        | fields ->
-            state,
+
+    /// The primitive that backs every instantiation of the definition `identity`, if it is an enum, by the
+    /// rules `tryResolve` applies; `None` if it is not one. The answer cannot depend on the arguments,
+    /// because CoreCLR refuses an enum whose backing field has the type of a type parameter. An enum
+    /// backed by another enum is `Unmodelled`. The definition's base-chain assemblies must be loaded.
+    let tryResolveDefinition
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : TypeSystemState)
+        (identity : ResolvedTypeIdentity)
+        : Result<PrimitiveType option, TypeBindingFailure>
+        =
+        let typeInfo =
+            (state._LoadedAssemblies.ByDefinitionName identity.AssemblyFullName).TypeDefs.[identity.TypeDefinition.Get]
+
+        if not (LoadedTypeInfo.isEnum baseClassTypes state._LoadedAssemblies typeInfo) then
+            Ok None
+        else
+
+        let describe = $"%s{typeInfo.Namespace}.%s{typeInfo.Name}"
+
+        match backingField state describe typeInfo with
+        | Error failure -> Error failure
+        | Ok field ->
+
+        match TypeDefn.stripCustomModifiers field.Signature with
+        | TypeDefn.PrimitiveType primitive when isBackingPrimitive primitive -> Ok (Some primitive)
+        | signature when isNominalValueType signature ->
             Error (
                 unmodelled
-                    $"the enum %O{concrete} has %d{fields.Length} non-literal instance fields, not one, which CoreCLR refuses to load"
+                    $"TODO: the enum %s{describe} is backed by another enum, which PawPrint does not follow where the first is open"
             )
+        | signature -> Error (illegalBackingField describe signature)
 
     /// The exact primitive backing type of a concrete enum, stripping enum-typed backing fields;
     /// `None` for a handle whose immediate base is not CoreLib's System.Enum.
