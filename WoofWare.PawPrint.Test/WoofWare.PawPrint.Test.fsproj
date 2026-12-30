@@ -542,6 +542,7 @@
     <Compile Include="TestUnboundTypeVariableParameter.fs" />
     <Compile Include="TestFabricatedLdlen.fs" />
     <Compile Include="TestFabricatedElementAccessWidth.fs" />
+    <Compile Include="TestArrayElementAccess.fs" />
     <Compile Include="TestFabricatedUnsignedBranchOverPointers.fs" />
     <Compile Include="TestFabricatedNullByrefDereference.fs" />
     <Compile Include="TestFabricatedDiscardedRead.fs" />

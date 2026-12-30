@@ -136,5 +136,8 @@ If the work stops after any stage, what has landed is still useful. Stage 4 is t
 answers, and it depends on 1 to 3: `faithful-typed-stores` tried it alone and regressed six guests, at least four of
 them over values with no bytes.
 
-This would not fix the `Interlocked` refusals at raw pointers (#2496), `ldelem` and `stelem` of another width (#2313), or
-anything that needs a numeric address.
+This would not fix the `Interlocked` refusals at raw pointers (#2496), or anything that needs a numeric address.
+
+`ldelem` and `stelem` of another width (#2313) are not part of these stages either. They make their access through the
+same readers and writers as `ldobj` and `stobj` (`ArrayElementAccess`), so they gain whatever each stage lets those
+serve.
