@@ -342,12 +342,12 @@ public class Outer<T>
         Assert.That (hostAccepted, Is.GreaterThan 0)
         Assert.That (hostAccepted, Is.LessThan compared)
 
-    /// Enums nested in `Outer<T>` that no C# compiler emits, each compared as an array's element with
-    /// closed primitives, with the closed and open instantiations of the others, and with a type variable
+    /// Enums nested in `Outer<T>` that no C# compiler emits, open and closed, each compared as an array's
+    /// element with closed primitives, with the closed and open instantiations of the others, and with a type variable
     /// constrained to one of them. CoreCLR takes the one instance field that is not a literal, whatever
     /// its name and custom modifiers, and compares by its primitive.
     [<Test>]
-    let ``arrays of unusual open enums agree with the host CLR`` () : unit =
+    let ``arrays of unusual enums agree with the host CLR`` () : unit =
         let image =
             let builder =
                 Reflection.Emit.PersistedAssemblyBuilder (Reflection.AssemblyName "UnusualEnums", typeof<obj>.Assembly)
@@ -459,34 +459,33 @@ public class Outer<T>
 
         for source in elements do
             for destination in elements do
-                if source.ContainsGenericParameters || destination.ContainsGenericParameters then
-                    let expected =
-                        destination.MakeArrayType().IsAssignableFrom (source.MakeArrayType ())
+                let expected =
+                    destination.MakeArrayType().IsAssignableFrom (source.MakeArrayType ())
 
-                    let after, sourceTarget =
-                        HostTypeTarget.target loggerFactory bct images state (source.MakeArrayType ())
+                let after, sourceTarget =
+                    HostTypeTarget.target loggerFactory bct images state (source.MakeArrayType ())
 
-                    let after, destinationTarget =
-                        HostTypeTarget.target loggerFactory bct images after (destination.MakeArrayType ())
+                let after, destinationTarget =
+                    HostTypeTarget.target loggerFactory bct images after (destination.MakeArrayType ())
 
-                    let after, actual =
-                        IlMachineState.isRuntimeTypeHandleTargetAssignableTo
-                            loggerFactory
-                            bct
-                            after
-                            sourceTarget
-                            destinationTarget
+                let after, actual =
+                    IlMachineState.isRuntimeTypeHandleTargetAssignableTo
+                        loggerFactory
+                        bct
+                        after
+                        sourceTarget
+                        destinationTarget
 
-                    state <- after
-                    compared <- compared + 1
+                state <- after
+                compared <- compared + 1
 
-                    if expected then
-                        accepted <- accepted + 1
+                if expected then
+                    accepted <- accepted + 1
 
-                    if actual <> expected then
-                        disagreements <-
-                            $"%O{source}[] -> %O{destination}[]: host %b{expected}, PawPrint %b{actual}"
-                            :: disagreements
+                if actual <> expected then
+                    disagreements <-
+                        $"%O{source}[] -> %O{destination}[]: host %b{expected}, PawPrint %b{actual}"
+                        :: disagreements
 
         disagreements |> List.rev |> shouldEqual []
         Assert.That (accepted, Is.GreaterThan 30)
