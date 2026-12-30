@@ -8230,6 +8230,90 @@ module NativeSystemNative =
             settle fd declaredLength outcome
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int*, nint*), which may return an enum over int"
 
+    /// The shim's `connect(2)` of `fd` to the `declaredLength` bytes at
+    /// `addressArgument`, which has passed its screens, from `state`.
+    let private connectTo
+        (ctx : NativeCallContext)
+        (operation : string)
+        (fd : int)
+        (addressArgument : BufferPointer)
+        (declaredLength : int)
+        (state : IlMachineState)
+        : NativeHandlerResult
+        =
+        let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
+            |> NativeHandlerResult.completed
+
+        let platform = state.Kernel.UnixPlatform
+
+        let failFromSyscall (error : UnixError) (state : IlMachineState) : NativeHandlerResult =
+            let raw =
+                UnixError.toRawErrnoUnder (SimulatedUnixPlatform.rawErrnoNumbering platform) error
+
+            state.MapKernel (EmulatedKernel.withLastSystemError ctx.Thread raw)
+            |> complete (UnixErrorPal.toPal error)
+
+        // The library says which unmeasured or unmodelled input it will
+        // not answer across; PawPrint says which argument carried a buffer
+        // it cannot represent, and how a guest could be holding such a
+        // socket, which is a fact about CoreLib rather than about any
+        // kernel. A guest reaches every other refusal through the
+        // ordinary `Socket.Connect`.
+        let refusing (e : exn) : 'a =
+            let reachedBy =
+                match socketOf fd state.Kernel with
+                | Some socket when socket.Domain = SocketDomain.Unix ->
+                    "That belongs with the filesystem work (issue #956), not here."
+                | Some _
+                | None -> ""
+
+            KernelRefusal.failAdvising
+                $"%s{operation}: fd %d{fd}"
+                (KernelRefusal.advising [ BufferPointer.unmodelledHint addressArgument ; reachedBy ])
+                e
+
+        let answer (outcome : SyscallOutcome) (state : IlMachineState) : NativeHandlerResult =
+            match outcome with
+            // A successful connect leaves errno alone.
+            | SyscallOutcome.Answered (SyscallAnswer.Completed _) -> complete UnixErrorPal.palSuccess state
+            | SyscallOutcome.Answered (SyscallAnswer.Failed error) -> failFromSyscall error state
+            | SyscallOutcome.WouldBlock condition ->
+                failwith
+                    $"%s{operation}: thread %O{ctx.Thread}'s connect would sleep until %A{condition}, and PawPrint does not yet park a thread in a connect."
+            | SyscallOutcome.Interrupted ->
+                failwith
+                    $"%s{operation}: thread %O{ctx.Thread}'s connect was interrupted by a signal, which only a finishing call answers, and a first connect is not one (this is a bug in the kernel library)."
+
+        // The call stops before the kernel copies the caller's sockaddr,
+        // so the pointer is resolved only then: a call whose copy takes no
+        // bytes never touches it, so a pointer PawPrint cannot dereference
+        // is only a problem when bytes actually move.
+        let outcome, unix =
+            try
+                match
+                    UnixConnection.connect
+                        (state.Kernel.Caller ctx.Thread)
+                        fd
+                        (BufferPointer.toUserBuffer addressArgument)
+                        (uint32 declaredLength)
+                        state.Kernel.System
+                with
+                | CallProgress.Answered answered -> answered
+                | CallProgress.NeedsCopyIn paused ->
+                    let range = PausedConnect.copyRange paused
+
+                    UnixConnection.connectWithAddress
+                        (copiedSockaddr ctx operation addressArgument range.ByteCount state)
+                        paused
+            with :? UnmodelledException as e ->
+                refusing e
+
+        // The system comes back on the failing arms too: several of
+        // connect's failures latch a phase change first.
+        answer outcome (state.MapKernel (EmulatedKernel.withUnix unix))
+
     let private connect (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -8269,75 +8353,209 @@ module NativeSystemNative =
                 complete (UnixErrorPal.toPal UnixError.EFAULT) state
             else
 
+            connectTo
+                ctx
+                operation
+                (fdArgument operation instruction.Arguments.[0])
+                addressArgument
+                declaredLength
+                state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int), which may return an enum over int"
+
+    let private connectx (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_Connectx(intptr_t socket, uint8_t* socketAddress, int32_t
+        // socketAddressLen, uint8_t* data, int32_t dataLen, int32_t tfo, int* sent)`
+        // (pal_networking.c). A null `socketAddress` or `sent`, or a negative
+        // `socketAddressLen`, is EFAULT. Then on Darwin:
+        //
+        //     size_t length = 0;
+        //     while ((err = connectx(fd, &eps, SAE_ASSOCID_ANY, tfo != 0 ? CONNECT_DATA_IDEMPOTENT : 0, dataLen > 0 ? &iovec : NULL, dataLen > 0 ? 1 : 0, &length, NULL)) < 0 && errno == EINTR);
+        //     *sent = (int)length;
+        //
+        // and on Linux:
+        //
+        //     if (getsockopt(fd, IPPROTO_TCP, TCP_FASTOPEN, &enabled, &len) == 0 && enabled != 0)
+        //         setsockopt(fd, IPPROTO_TCP, TCP_FASTOPEN_CONNECT, &enabled, len);
+        //     sent = 0;
+        //     return SystemNative_Connect(socket, socketAddress, socketAddressLen);
+        //
+        // which clears its own copy of the pointer, and leaves the caller's `*sent`
+        // alone. CoreLib calls it for a ConnectAsync that has data to send.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _ ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            let operation = "SystemNative_Connectx"
+
+            let addressArgument =
+                bufferPointerArgument operation "socketAddress" instruction.Arguments.[1]
+
+            let declaredLength = NativeCall.int32Argument operation instruction.Arguments.[2]
+            let sentArgument = bufferPointerArgument operation "sent" instruction.Arguments.[6]
+
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
+                state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            match addressArgument, sentArgument with
+            | BufferPointer.RawAddress 0UL, _
+            | _, BufferPointer.RawAddress 0UL -> complete (UnixErrorPal.toPal UnixError.EFAULT) state
+            | _ when declaredLength < 0 -> complete (UnixErrorPal.toPal UnixError.EFAULT) state
+            | _ ->
+
             let fd = fdArgument operation instruction.Arguments.[0]
             let platform = state.Kernel.UnixPlatform
+            let caller = state.Kernel.Caller ctx.Thread
 
-            let failFromSyscall (error : UnixError) (state : IlMachineState) : NativeHandlerResult =
-                let raw =
-                    UnixError.toRawErrnoUnder (SimulatedUnixPlatform.rawErrnoNumbering platform) error
-
-                state.MapKernel (EmulatedKernel.withLastSystemError ctx.Thread raw)
-                |> complete (UnixErrorPal.toPal error)
-
-            // The library says which unmeasured or unmodelled input it will
-            // not answer across; PawPrint says which argument carried a buffer
-            // it cannot represent, and how a guest could be holding such a
-            // socket, which is a fact about CoreLib rather than about any
-            // kernel. A guest reaches every other refusal through the
-            // ordinary `Socket.Connect`.
-            let refusing (e : exn) : 'a =
-                let reachedBy =
-                    match socketOf fd state.Kernel with
-                    | Some socket when socket.Domain = SocketDomain.Unix ->
-                        "That belongs with the filesystem work (issue #956), not here."
-                    | Some _
-                    | None -> ""
-
-                KernelRefusal.failAdvising
-                    $"%s{operation}: fd %d{fd}"
-                    (KernelRefusal.advising [ BufferPointer.unmodelledHint addressArgument ; reachedBy ])
-                    e
-
-            let answer (outcome : SyscallOutcome) (state : IlMachineState) : NativeHandlerResult =
-                match outcome with
-                // A successful connect leaves errno alone.
-                | SyscallOutcome.Answered (SyscallAnswer.Completed _) -> complete UnixErrorPal.palSuccess state
-                | SyscallOutcome.Answered (SyscallAnswer.Failed error) -> failFromSyscall error state
-                | SyscallOutcome.WouldBlock condition ->
-                    failwith
-                        $"%s{operation}: thread %O{ctx.Thread}'s connect would sleep until %A{condition}, and PawPrint does not yet park a thread in a connect."
-                | SyscallOutcome.Interrupted ->
-                    failwith
-                        $"%s{operation}: thread %O{ctx.Thread}'s connect was interrupted by a signal, which only a finishing call answers, and a first connect is not one (this is a bug in the kernel library)."
-
-            // The call stops before the kernel copies the caller's sockaddr,
-            // so the pointer is resolved only then: a call whose copy takes no
-            // bytes never touches it, so a pointer PawPrint cannot dereference
-            // is only a problem when bytes actually move.
-            let outcome, unix =
+            let kernelCall (call : unit -> 'a) : 'a =
                 try
+                    call ()
+                with :? UnmodelledException as e ->
+                    KernelRefusal.failAdvising
+                        $"%s{operation}: fd %d{fd}"
+                        "CoreLib reaches this with the data given to a Socket.ConnectAsync; connecting first and then sending needs none of it."
+                        e
+
+            match SimulatedUnixPlatform.fastOpenOption platform with
+            | Some fastOpen ->
+                let answer, system =
+                    kernelCall (fun () ->
+                        match
+                            UnixSocket.getsockopt
+                                caller
+                                fd
+                                (SimulatedUnixPlatform.tcpOptionLevel platform)
+                                fastOpen
+                                (UserBuffer.Mapped KernelAddress.ByValue)
+                                (UserBuffer.Mapped KernelAddress.ByValue)
+                                state.Kernel.System
+                        with
+                        | CallProgress.Answered answered -> answered
+                        | CallProgress.NeedsCopyIn paused -> UnixSocket.getsockoptWithLength 4u paused
+                    )
+
+                let state =
+                    match answer with
+                    // Its errno stays, if the connect succeeds.
+                    | GetSockOptAnswer.Failed (error, _) -> withErrno ctx error system state
+                    | GetSockOptAnswer.Reported (GetSockOptStores.LengthThenValue value)
+                    | GetSockOptAnswer.Reported (GetSockOptStores.ValueThenLength value) ->
+                        if value |> Seq.exists (fun b -> b <> 0uy) then
+                            failwith
+                                $"%s{operation}: fd %d{fd} has TCP_FASTOPEN on, and the shim would turn TCP_FASTOPEN_CONNECT on, which the kernel does not model."
+
+                        withAnswered system state
+
+                connectTo ctx operation fd addressArgument declaredLength state
+            | None ->
+
+            let dataLength = NativeCall.int32Argument operation instruction.Arguments.[4]
+
+            let vectors =
+                if dataLength <= 0 then
+                    ImmutableArray.Empty
+                else
+                    ImmutableArray.Create
+                        {
+                            VectorBase =
+                                bufferPointerArgument operation "data" instruction.Arguments.[3]
+                                |> BufferPointer.toUserBuffer
+                            VectorLength = uint64 dataLength
+                        }
+
+            // `CONNECT_DATA_IDEMPOTENT`, for a caller that wants TCP Fast Open.
+            let flags =
+                if NativeCall.int32Argument operation instruction.Arguments.[5] <> 0 then
+                    0x2u
+                else
+                    0u
+
+            let answer, system =
+                kernelCall (fun () ->
                     match
-                        UnixConnection.connect
-                            (state.Kernel.Caller ctx.Thread)
+                        UnixConnectx.connectx
+                            caller
                             fd
                             (BufferPointer.toUserBuffer addressArgument)
                             (uint32 declaredLength)
+                            flags
+                            (if vectors.IsEmpty then
+                                 UserBuffer.Unmapped 0UL
+                             else
+                                 UserBuffer.Mapped KernelAddress.ByValue)
+                            (uint32 vectors.Length)
+                            (UserBuffer.Mapped KernelAddress.ByValue)
                             state.Kernel.System
                     with
                     | CallProgress.Answered answered -> answered
                     | CallProgress.NeedsCopyIn paused ->
-                        let range = PausedConnect.copyRange paused
 
-                        UnixConnection.connectWithAddress
-                            (copiedSockaddr ctx operation addressArgument range.ByteCount state)
-                            paused
-                with :? UnmodelledException as e ->
-                    refusing e
+                    let address =
+                        copiedSockaddr
+                            ctx
+                            operation
+                            addressArgument
+                            (PausedConnectxArguments.addressRange paused).ByteCount
+                            state
 
-            // The system comes back on the failing arms too: several of
-            // connect's failures latch a phase change first.
-            answer outcome (state.MapKernel (EmulatedKernel.withUnix unix))
-        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int), which may return an enum over int"
+                    match UnixConnectx.connectxWithArguments address vectors paused with
+                    | CallProgress.Answered answered -> answered
+                    | CallProgress.NeedsCopyIn paused ->
+
+                    let bytes =
+                        PausedConnectxData.copyRanges paused
+                        |> Seq.map (fun (buffer, range) ->
+                            match buffer with
+                            | _ when range.ByteCount = 0 -> ImmutableArray.Empty
+                            | UserBuffer.Mapped (KernelAddress.Guest storage) ->
+                                let storage = ManagedPointerSource.Byref storage
+
+                                readBytesThrough
+                                    ctx
+                                    operation
+                                    (bufferFieldAt ctx operation storage range.FirstByte state)
+                                    range.ByteCount
+                                    state
+                            | other ->
+                                failwith
+                                    $"%s{operation}: fd %d{fd}: the kernel would copy %d{range.ByteCount} bytes from %O{other}, which names no storage, though it refuses such a buffer first (this is a bug in the kernel library)."
+                        )
+                        |> ImmutableArray.CreateRange
+
+                    UnixConnectx.connectxWithBytes bytes paused
+                )
+
+            let sent =
+                let bytes = Array.zeroCreate<byte> 4
+
+                // The shim's own `length` starts at 0.
+                let length = answer.BytesTaken |> Option.map int |> Option.defaultValue 0
+                BinaryPrimitives.WriteInt32LittleEndian (Span<byte> bytes, length)
+                ImmutableArray.CreateRange bytes
+
+            let storeSent (state : IlMachineState) : IlMachineState =
+                writeBytesThrough ctx operation (requireStorage operation "sent" sentArgument) sent state
+
+            match answer.Outcome with
+            | SyscallAnswer.Completed _ -> withAnswered system state |> storeSent |> complete UnixErrorPal.palSuccess
+            | SyscallAnswer.Failed error ->
+                withErrno ctx error system state
+                |> storeSent
+                |> complete (UnixErrorPal.toPal error)
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (nint, byte*, int, byte*, int, int, int*), which may return an enum over int"
 
     let private getSockName (operation : string) (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -13988,6 +14206,7 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Listen"), listen
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Accept"), accept
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Connect"), connect
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Connectx"), connectx
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSockName"),
             getSockName "SystemNative_GetSockName"
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetPeerName"),
