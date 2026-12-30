@@ -45,7 +45,7 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
    `SetRawSockOpt`, `GetBootTimeTicks`, `SetEUid`. Done, but that root's `SetEUid` to another user
    is refused on Darwin, where the kernel holds no process whose real, effective and saved IDs differ.
 6. **Output and formatting.** `Log`, `LogError`, `SNPrintF_1I`, `SNPrintF_1S`. The last two take a `printf` format,
-   which the BCL gives only the conversions terminfo strings use. Implement those and refuse the rest.
+   which the BCL gives only the conversions terminfo strings use. Implement those and refuse the rest. Done.
 7. **The console with no terminal.** `GetWindowSize`, `GetControlCharacters`, `StdinReady`, `ReadStdin`,
    `GetSignalForBreak`, `SetSignalForBreak`, `InitializeConsoleBeforeRead`, `UninitializeConsoleAfterRead`,
    `UninitializeTerminal`, `SetKeypadXmit`, `SetTerminalInvalidationHandler`, `ConfigureTerminalForChildProcess`. The

@@ -12889,14 +12889,14 @@ module NativeSystemNative =
     /// delivered out of the machine, to a pipe PawPrint drains.
     ///
     /// `returned` is what the shim function returns for a count the write
-    /// answers, and `failed` what it does with a failure, given the state with
-    /// errno stored.
+    /// answers, or `None` if it returns nothing, and `failed` what it does with a
+    /// failure, given the state with errno stored.
     let private settleWrite
         (ctx : NativeCallContext)
         (operation : string)
         (fd : int)
         (locals : NativeLocals option)
-        (returned : int64 -> EvalStackValue)
+        (returned : int64 -> EvalStackValue option)
         (failed : UnixError -> IlMachineState -> NativeHandlerResult)
         (state : IlMachineState)
         (
@@ -12959,9 +12959,12 @@ module NativeSystemNative =
             | WriteAnswer.Completed written ->
                 let effect, state = withAnswered system state |> delivering
 
-                state
-                |> IlMachineState.pushToEvalStack' (returned written) ctx.Thread
-                |> NativeHandlerResult.completedWith effect
+                let state =
+                    match returned written with
+                    | Some value -> IlMachineState.pushToEvalStack' value ctx.Thread state
+                    | None -> state
+
+                NativeHandlerResult.completedWith effect state
 
         match fate with
         // A signal ended the sleep with nothing written. `Common_Write`
@@ -13001,21 +13004,24 @@ module NativeSystemNative =
                 failwith
                     $"%s{operation}: fd %d{fd}: a write ended the process with an exit status (%O{EndedProcess.termination ended}), which only an exit can"
 
-    /// `Common_Write` (pal_io_common.h), of the descriptor, buffer and size that are `ctx`'s first
-    /// three arguments: a `write(2)` made again whenever a signal interrupts it. What the shim
-    /// function does with a failure is `failed`'s to say, given the state with errno stored.
-    let private commonWrite
+    /// A `write(2)` to `fd` of the `bufferSize` bytes, not negative, at `buffer`, made again whenever a
+    /// signal interrupts it. `screen` sees each outcome before anything comes of it, and can refuse it.
+    /// `returned` and `failed` are as `settleWrite` takes them.
+    let private writeBuffer
         (ctx : NativeCallContext)
         (operation : string)
+        (fd : int)
+        (buffer : BufferPointer)
+        (bufferSize : int)
+        (returned : int64 -> EvalStackValue option)
+        (screen : WriteOutcome<ThreadId> -> unit)
         (failed : UnixError -> IlMachineState -> NativeHandlerResult)
         : NativeHandlerResult
         =
         let state = ctx.State
-        let instruction = ctx.Instruction
 
         // The C path:
-        //   * negative `bufferSize`            -> errno = ERANGE, return -1
-        //   * otherwise call real `write(2)`   -> may return short, may EINTR (retried)
+        //   * call real `write(2)`   -> may return short, may EINTR (retried)
         // A blocking write into a pipe, or to a connected stream socket,
         // with no room for the rest of it sleeps, and the kernel finishes
         // it on a later re-entry; a signal can end that sleep with EINTR,
@@ -13025,9 +13031,7 @@ module NativeSystemNative =
         // connection that was reset, answers EPIPE and raises SIGPIPE, which PawPrint's
         // startup ignores, as CoreCLR's does, so the guest sees the EPIPE
         // alone unless it has given the signal a disposition of its own.
-        let fd = fdArgument operation instruction.Arguments.[0]
-        let bufferSize = NativeCall.int32Argument operation instruction.Arguments.[2]
-
+        //
         // The library says why no answer exists; PawPrint says which managed
         // caller could have reached it, as it can tell from what `fd` names.
         let refusing (buffer : BufferPointer) (e : exn) : 'a =
@@ -13060,17 +13064,18 @@ module NativeSystemNative =
                     ])
                 e
 
-        let finish =
-            settleWrite
-                ctx
-                operation
-                fd
-                None
-                (fun written ->
-                    EvalStackValue.Int32 (Int32Source.Verbatim (shimTransferCount operation bufferSize written))
-                )
-                failed
-                state
+        let finish
+            (
+                fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>,
+                delivered : Delivery option
+            )
+            : NativeHandlerResult
+            =
+            match fate with
+            | ProcessFate.Continues (outcome, _) -> screen outcome
+            | _ -> ()
+
+            settleWrite ctx operation fd None returned failed state (fate, delivered)
 
         // The bytes of the caller's buffer from `offset` on, `count` of them,
         // which the kernel has said it will read. Classification is total;
@@ -13092,8 +13097,6 @@ module NativeSystemNative =
         match UnixThreadState.parkedIn (EmulatedKernel.taskOf ctx.Thread state.Kernel.Tasks) with
         | Some (ParkedSyscall.PipeWrite _)
         | Some (ParkedSyscall.ConnectionWrite _) ->
-            let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
-
             let progress =
                 try
                     UnixReadWrite.finishWrite (state.Kernel.Caller ctx.Thread) state.Kernel.System
@@ -13123,25 +13126,10 @@ module NativeSystemNative =
                 $"%s{operation}: thread %O{ctx.Thread} entered a write while its task is parked in %A{other}. A task blocks in one syscall at a time, so that call's completion failed to clear its record (this is an interpreter bug)."
         | None ->
 
-        if bufferSize < 0 then
-            // `Common_Write`'s own guard, which refuses before any
-            // dereference of `buffer`. ERANGE, where `Common_Read`
-            // answers EINVAL for the same mistake: the asymmetry is
-            // upstream's rather than a typo here (pal_io_common.h:41-45
-            // against :59-63). CoreLib's own callers never pass a
-            // negative size, so this is a guest-misuse path; surfaced
-            // through errno rather than a crash so the guest's own error
-            // reporting runs.
-            withErrnoOnly ctx UnixError.ERANGE state |> failed UnixError.ERANGE
-        else
-
-        // Decoding the buffer pointer is deferred until the kernel says
-        // it would be read: `Common_Write` performs no dereference for a
-        // zero size, so `SystemNative_Write((IntPtr)1, (byte*)123, 0)`
-        // must succeed here as it does on the real CLR. Classification
-        // itself is total, so it is the *extraction* below that waits.
-        let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
-
+        // The buffer is looked into only once the kernel says it would be
+        // read: `Common_Write` performs no dereference for a zero size, so
+        // `SystemNative_Write((IntPtr)1, (byte*)123, 0)` must succeed here as
+        // it does on the real CLR.
         let progress =
             try
                 UnixReadWrite.write
@@ -13173,6 +13161,225 @@ module NativeSystemNative =
                 refusing buffer e
 
         finish written
+
+    /// `Common_Write` (pal_io_common.h), of the descriptor, buffer and size that are `ctx`'s first
+    /// three arguments: a `write(2)` made again whenever a signal interrupts it. What the shim
+    /// function does with a failure is `failed`'s to say, given the state with errno stored.
+    let private commonWrite
+        (ctx : NativeCallContext)
+        (operation : string)
+        (failed : UnixError -> IlMachineState -> NativeHandlerResult)
+        : NativeHandlerResult
+        =
+        let arguments = ctx.Instruction.Arguments
+        let bufferSize = NativeCall.int32Argument operation arguments.[2]
+
+        if bufferSize < 0 then
+            // `Common_Write`'s own guard, which refuses before any
+            // dereference of `buffer`. ERANGE, where `Common_Read`
+            // answers EINVAL for the same mistake: the asymmetry is
+            // upstream's rather than a typo here (pal_io_common.h:41-45
+            // against :59-63). CoreLib's own callers never pass a
+            // negative size, so this is a guest-misuse path; surfaced
+            // through errno rather than a crash so the guest's own error
+            // reporting runs.
+            withErrnoOnly ctx UnixError.ERANGE ctx.State |> failed UnixError.ERANGE
+        else
+            writeBuffer
+                ctx
+                operation
+                (fdArgument operation arguments.[0])
+                (bufferPointerArgument operation "buffer" arguments.[1])
+                bufferSize
+                (fun written ->
+                    Some (EvalStackValue.Int32 (Int32Source.Verbatim (shimTransferCount operation bufferSize written)))
+                )
+                ignore
+                failed
+
+    /// `SystemNative_Log` and `SystemNative_LogError` (pal_log.c), which write to `stdout` and `stderr`, here
+    /// `fd`, through the C library, and report nothing:
+    ///
+    ///     fwrite(buffer, 1, (size_t)length, stdout);
+    ///     fflush(stdout);
+    let private log (operation : string) (fd : int) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Void ->
+            let length = NativeCall.int32Argument operation instruction.Arguments.[1]
+
+            if length < 0 then
+                failwith
+                    $"%s{operation}: the length is %d{length}, which the C reads as a size_t of nearly 2^64, and would read past its buffer. CoreLib passes an array's length, so this is a hand-rolled P/Invoke."
+            elif length = 0 then
+                NativeHandlerResult.completed state
+            else
+
+            // `fwrite` copies a short buffer itself, so a bad one is a fault here and not an EFAULT.
+            let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[0]
+            requireUnscreenedStorage operation "buffer" buffer |> ignore
+
+            let flavour = SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform
+
+            // Measured with .NET's own calls in C (macOS 27.3; glibc 2.41; musl 1.2.5). On Linux a write that
+            // fails leaves its errno, and what it did not write is dropped. Darwin's C library keeps that in
+            // the stream, and writes it with the next call; and the first time it writes to a character
+            // device it leaves ENOTTY in errno. (The kernel opens no such device under Darwin yet.)
+            match flavour, UnixSystem.descriptorTarget state.Kernel.ProcessId fd state.Kernel.System with
+            | _, Some (OpenFileTarget.Socket _) ->
+                failwith
+                    $"%s{operation}: fd %d{fd} is a socket. The C library writes a long buffer in pieces, which a datagram socket sends one by one, and PawPrint does not model the pieces."
+            | SimulatedUnixFlavour.Darwin, Some (OpenFileTarget.CharacterDevice _) ->
+                failwith
+                    $"%s{operation}: fd %d{fd} is a character device. Darwin's C library asks whether it is a terminal the first time it writes there, which leaves an errno, and PawPrint keeps no record of the first time."
+            | _ ->
+
+            writeBuffer
+                ctx
+                operation
+                fd
+                buffer
+                length
+                (fun written ->
+                    if written <> int64 length then
+                        failwith
+                            $"%s{operation}: fd %d{fd} took %d{written} bytes of %d{length}. The C library writes the rest again, and what it does when that fails is not modelled."
+
+                    None
+                )
+                (fun outcome ->
+                    match outcome with
+                    | WriteOutcome.WouldBlock _
+                    | WriteOutcome.Interrupted ->
+                        failwith
+                            $"%s{operation}: fd %d{fd} has no room for all %d{length} bytes, so the call would sleep holding the C library's lock on the stream, for which every other call on it waits. PawPrint does not model the lock."
+                    | WriteOutcome.Returns _
+                    | WriteOutcome.ReturnsRaising _ -> ()
+                )
+                (fun error state ->
+                    match flavour with
+                    | SimulatedUnixFlavour.Linux -> NativeHandlerResult.completed state
+                    | SimulatedUnixFlavour.Darwin ->
+                        failwith
+                            $"%s{operation}: fd %d{fd}: the write failed with %O{error}. Darwin's C library keeps the bytes and writes them with the next call, which PawPrint does not model."
+                )
+        | _ -> NativeCall.refuseDeclaration ctx "void (byte*, int)"
+
+    /// `SystemNative_SNPrintF_1I` and `SystemNative_SNPrintF_1S` (pal_string.c): `vsnprintf` of one argument,
+    /// or -1 for a negative size. CoreLib calls them for a terminfo string's formats.
+    let private snPrintF
+        (operation : string)
+        (argument : PrintOperand -> PrintArgument)
+        (ctx : NativeCallContext)
+        : NativeHandlerResult
+        =
+        let state = ctx.State
+        let arguments = ctx.Instruction.Arguments
+        let size = NativeCall.int32Argument operation arguments.[1]
+
+        let complete (value : int) (state : IlMachineState) : NativeHandlerResult =
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim value)) ctx.Thread
+            |> NativeHandlerResult.completed
+
+        if size < 0 then
+            complete -1 state
+        else
+
+        let format =
+            bufferPointerArgument operation "format" arguments.[2]
+            |> requireUnscreenedStorage operation "format"
+            |> NativeCall.readNullTerminatedBytes operation ctx.BaseClassTypes state
+            |> ImmutableArray.CreateRange
+
+        let text =
+            PrintFormat.parse format
+            |> Result.bind (fun parsed ->
+                PrintFormat.render
+                    (SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform)
+                    parsed
+                    (argument (PrintFormat.operand parsed))
+            )
+
+        match text with
+        | Error reason ->
+            failwith
+                $"%s{operation}: PawPrint does not format \"%s{System.Text.Encoding.UTF8.GetString (format.AsSpan ())}\": %s{reason}."
+        | Ok text ->
+            let stored = PrintFormat.stored size text
+
+            if stored.IsEmpty then
+                state
+            else
+                writeBytesThrough
+                    ctx
+                    operation
+                    (bufferPointerArgument operation "string" arguments.[0]
+                     |> requireUnscreenedStorage operation "string")
+                    stored
+                    state
+            |> complete text.Length
+
+    let private snPrintFInteger (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+        let operation = "SystemNative_SNPrintF_1I"
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            snPrintF
+                operation
+                (fun _ ->
+                    NativeCall.int32Argument operation ctx.Instruction.Arguments.[3]
+                    |> PrintArgument.Integer
+                )
+                ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, byte*, int)"
+
+    let private snPrintFString (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+        let operation = "SystemNative_SNPrintF_1S"
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte) ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            snPrintF
+                operation
+                (fun operand ->
+                    // Read as far as the conversion reads it, since with a precision it needs no terminator.
+                    match operand with
+                    | PrintOperand.Nothing
+                    | PrintOperand.Integer -> ImmutableArray.Empty
+                    | PrintOperand.Text limit ->
+                        let storage =
+                            bufferPointerArgument operation "str" ctx.Instruction.Arguments.[3]
+                            |> requireUnscreenedStorage operation "str"
+
+                        match limit with
+                        | Some 0 -> ImmutableArray.Empty
+                        | Some limit ->
+                            NativeCall.readNullTerminatedBytesWithin operation ctx.BaseClassTypes state storage limit
+                            |> ImmutableArray.CreateRange
+                        | None ->
+                            NativeCall.readNullTerminatedBytes operation ctx.BaseClassTypes state storage
+                            |> ImmutableArray.CreateRange
+                    |> PrintArgument.Text
+                )
+                ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, byte*, byte*)"
 
     let private write (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -13515,7 +13722,7 @@ module NativeSystemNative =
                 operation
                 fd
                 (vectoredLocals allowed None)
-                (fun written -> EvalStackValue.Int64 (Int64Source.Verbatim written))
+                (fun written -> Some (EvalStackValue.Int64 (Int64Source.Verbatim written)))
                 failed
                 state
 
@@ -14246,6 +14453,10 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Select"), select
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_IsATty"), isATty
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Write"), write
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Log"), log "SystemNative_Log" 1
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LogError"), log "SystemNative_LogError" 2
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SNPrintF_1I"), snPrintFInteger
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SNPrintF_1S"), snPrintFString
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReadFromNonblocking"), readFromNonblocking
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_WriteToNonblocking"), writeToNonblocking
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReadV"), readV
