@@ -77,10 +77,7 @@ module internal EnumBackingType =
         else
 
         // EnumerateFields and InitializeFieldDescs omit literals, including non-static ones.
-        match
-            typeInfo.Fields
-            |> List.filter (fun field -> not field.IsStatic && not (field.Attributes.HasFlag FieldAttributes.Literal))
-        with
+        match typeInfo.Fields |> List.filter (fun field -> field.HasInstanceStorage) with
         | [ field ] -> Ok field
         | fields ->
             Error (

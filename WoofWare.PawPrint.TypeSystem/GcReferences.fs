@@ -109,10 +109,10 @@ module GcReferences =
             // assembly is the resolution scope for the signature's tokens. There is no method
             // generic context: a field signature cannot mention one.
             // A field whose type does not bind is the walk's failure.
-            let stateAfterFieldResolution, nonStaticFields =
+            let stateAfterFieldResolution, storedFields =
                 (state, [], td.Fields)
                 |||> StateResult.fold (fun currentState acc field ->
-                    if field.IsStatic then
+                    if not field.HasInstanceStorage then
                         currentState, Ok acc
                     else
                         match
@@ -130,13 +130,13 @@ module GcReferences =
                         | newState, Error failure -> newState, Error failure
                 )
 
-            match nonStaticFields with
+            match storedFields with
             | Error failure -> stateAfterFieldResolution, Error failure
-            | Ok nonStaticFields ->
+            | Ok storedFields ->
 
             // Recurse through the fields, correctly propagating state.
             let finalState, walked =
-                (stateAfterFieldResolution, (seenSoFarWithInProgress, false), nonStaticFields)
+                (stateAfterFieldResolution, (seenSoFarWithInProgress, false), storedFields)
                 |||> StateResult.fold (fun currentState (currentSeenSoFar, currentResult) field ->
                     if currentResult then
                         currentState, Ok (currentSeenSoFar, true) // Short-circuit

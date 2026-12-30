@@ -2917,7 +2917,7 @@ module Concretization =
                                     | stopped -> stopped
 
                         outerTypeDef.Fields
-                        |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
+                        |> List.filter (fun field -> field.HasInstanceStorage)
                         |> primeFields assemblies concreteTypes
 
     /// Concretize a method's declaring type at `typeArgs`, and check the method's instantiation

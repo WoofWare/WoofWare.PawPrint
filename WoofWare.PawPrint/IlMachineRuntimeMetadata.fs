@@ -453,8 +453,7 @@ module IlMachineRuntimeMetadata =
         // Get this type's own instance fields
         let state, ownFields =
             let instanceFields =
-                typeInfo.Fields
-                |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
+                typeInfo.Fields |> List.filter (fun field -> field.HasInstanceStorage)
 
             ((state, []), instanceFields)
             ||> List.fold (fun (state, fields) field ->
