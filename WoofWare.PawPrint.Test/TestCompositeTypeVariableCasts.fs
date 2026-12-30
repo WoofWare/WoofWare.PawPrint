@@ -36,6 +36,16 @@ public class N<T> { }
 public class C<T> where T : class { }
 public class B<T> where T : Base { }
 public class V<T> where T : struct { }
+
+// An enum nested in a generic type is generic itself, and `CanCastParam` relates it by width to a
+// closed integer and to other enums, open or closed.
+public enum ClosedKind { A }
+public class Outer<T>
+{
+    public enum IntKind { A }
+    public enum UIntKind : uint { A }
+    public enum ByteKind : byte { A }
+}
 """
 
     let private image : byte[] =
@@ -182,6 +192,28 @@ public class V<T> where T : struct { }
         let base' = closedGuest "Base"
         let derived = closedGuest "Derived"
 
+        // `Outer<>.IntKind`, and `Outer<T>.IntKind` over the variable of another definition.
+        let openEnum (name : string) : Member list =
+            let definition = guestType name
+            let host = hostType $"Outer`1+%s{name}"
+
+            let over (owner : TypeInfo<GenericParamFromMetadata, TypeDefn>) (argument : Type) : Member =
+                {
+                    Name = $"Outer<%s{owner.Name}.T>.%s{name}"
+                    Defn =
+                        TypeDefn.GenericInstantiation (
+                            definitionDefn definition,
+                            ImmutableArray.Create (TypeDefn.GenericTypeParameter 0)
+                        )
+                    Owner = Some owner
+                    Host = host.MakeGenericType argument
+                }
+
+            [
+                over definition (host.GetGenericArguments().[0])
+                over (guestType "N`1") ((hostType "N`1").GetGenericArguments().[0])
+            ]
+
         let closedMembers =
             [
                 object'
@@ -207,6 +239,11 @@ public class V<T> where T : struct { }
                 mdArray 2 object'
                 pointer int'
                 byref int'
+                closedGuest "ClosedKind"
+                szArray (closedGuest "ClosedKind")
+                szArray (closed "uint" (TypeDefn.PrimitiveType PrimitiveType.UInt32) typeof<uint32>)
+                szArray (closed "byte" (TypeDefn.PrimitiveType PrimitiveType.Byte) typeof<byte>)
+                iList (closed "uint" (TypeDefn.PrimitiveType PrimitiveType.UInt32) typeof<uint32>)
                 byref object'
             ]
 
@@ -223,6 +260,15 @@ public class V<T> where T : struct { }
                     yield byref t
                     yield iList t
                     yield iEnumerable (szArray t)
+                for name in [ "IntKind" ; "UIntKind" ; "ByteKind" ] do
+                    for kind in openEnum name do
+                        yield kind
+                        yield szArray kind
+                        yield mdArray 2 kind
+                        yield pointer kind
+                        yield byref kind
+                        yield iList kind
+                        yield iEnumerable kind
             ]
 
         closedMembers @ openMembers
