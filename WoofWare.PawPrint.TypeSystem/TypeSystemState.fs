@@ -922,11 +922,9 @@ module TypeSystemState =
                 | None -> state, Ok false
 
     /// For an enum `ConcreteTypeHandle`, return the `ConcreteTypeHandle` of its underlying integer
-    /// type by concretising the signature of its sole instance field (`value__`, the CLR-reserved
-    /// name for the integer slot of an enum; ECMA-335 §II.14.3). Returns `None` if `handle` is not
-    /// an enum, has no TypeDef row, or — defensively — has a malformed Fields list. The caller is
-    /// expected to have first verified enum-ness via `isEnumValueType`; this helper does the
-    /// metadata read.
+    /// type by concretising the signature of its sole stored field (ECMA-335 §II.14.3), whatever
+    /// that field is called. Returns `None` if `handle` is not an enum, has no TypeDef row, or does
+    /// not have exactly one stored field.
     let enumUnderlyingHandle
         (loggerFactory : ILoggerFactory)
         (dotnetRuntimeDirs : AssemblySource)
@@ -937,12 +935,13 @@ module TypeSystemState =
         =
         match tryGetConcreteTypeInfo state handle with
         | None -> None
+        | Some (_, typeInfo) when not (LoadedTypeInfo.isEnum baseClassTypes state._LoadedAssemblies typeInfo) -> None
         | Some (ct, typeInfo) ->
             let instanceFields =
                 typeInfo.Fields |> List.filter (fun field -> field.HasInstanceStorage)
 
             match instanceFields with
-            | [ valueField ] when valueField.Name = "value__" ->
+            | [ valueField ] ->
                 let assy = state._LoadedAssemblies.ByDefinitionName ct.Identity.AssemblyFullName
 
                 let state, underlying =

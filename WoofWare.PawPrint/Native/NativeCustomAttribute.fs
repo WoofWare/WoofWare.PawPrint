@@ -129,7 +129,7 @@ module NativeCustomAttribute =
             IlMachineRuntimeMetadata.enumUnderlyingHandle ctx.LoggerFactory ctx.BaseClassTypes state handle
             |> Option.defaultWith (fun () ->
                 failwith
-                    $"%s{operation}: ctor parameter of type %s{describe state} is an enum, but its underlying type could not be read; an enum's sole instance field must be `value__`"
+                    $"%s{operation}: ctor parameter of type %s{describe state} is an enum, but its underlying type could not be read; an enum must have exactly one instance field"
             )
 
         match underlyingHandle with
@@ -143,7 +143,7 @@ module NativeCustomAttribute =
                     $"%s{operation}: ctor parameter of type %s{describe state} is an enum whose underlying type %O{underlying} is not a legal enum underlying type"
         | other ->
             failwith
-                $"%s{operation}: ctor parameter of type %s{describe state} is an enum whose `value__` did not concretize to a primitive, got %O{other}"
+                $"%s{operation}: ctor parameter of type %s{describe state} is an enum whose instance field did not concretize to a primitive, got %O{other}"
 
     /// <summary>
     /// Resolve one constructor parameter type to the plan by which its argument is decoded and
@@ -214,7 +214,7 @@ module NativeCustomAttribute =
                 IlMachineRuntimeMetadata.enumUnderlyingHandle ctx.LoggerFactory ctx.BaseClassTypes state handle
                 |> Option.defaultWith (fun () ->
                     failwith
-                        $"%s{operation}: resolved type %O{handle} is an enum, but its underlying type could not be read; an enum's sole instance field must be `value__`"
+                        $"%s{operation}: resolved type %O{handle} is an enum, but its underlying type could not be read; an enum must have exactly one instance field"
                 )
 
             match underlyingHandle with
@@ -230,7 +230,7 @@ module NativeCustomAttribute =
                         $"%s{operation}: resolved type %O{handle} is an enum whose underlying type %O{underlying} is not a legal enum underlying type"
             | other ->
                 failwith
-                    $"%s{operation}: resolved type %O{handle} is an enum whose `value__` did not concretize to a primitive, got %O{other}"
+                    $"%s{operation}: resolved type %O{handle} is an enum whose instance field did not concretize to a primitive, got %O{other}"
         | RuntimeTypeHandleTarget.DynamicMethodsClass _
         | RuntimeTypeHandleTarget.OpenConstructed _
         | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _

@@ -337,15 +337,27 @@ module NativeRuntimeTypeHelpers =
                 let typeInfo = assembly.TypeDefs.[concreteType.Definition.Get]
                 nominalCorElementType baseClassTypes state typeInfo
 
-    let enumUnderlyingPrimitive (operation : string) (typeInfo : TypeInfo<_, TypeDefn>) : PrimitiveType option =
+    /// The primitive type of the sole field `typeInfo` stores, whatever that field is called, if
+    /// `typeInfo` is an enum; `None` if it is not one, or does not store exactly one field.
+    let enumUnderlyingPrimitive
+        (operation : string)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        : PrimitiveType option
+        =
+        if not (LoadedTypeInfo.isEnum baseClassTypes state.TypeSystem._LoadedAssemblies typeInfo) then
+            None
+        else
+
         let instanceFields =
             typeInfo.Fields |> List.filter (fun field -> field.HasInstanceStorage)
 
         match instanceFields with
-        | [ field ] when field.Name = "value__" ->
+        | [ field ] ->
             match field.Signature with
             | TypeDefn.PrimitiveType primitive -> Some primitive
-            | other -> failwith $"%s{operation}: enum value__ field had non-primitive signature %O{other}"
+            | other -> failwith $"%s{operation}: enum's instance field had non-primitive signature %O{other}"
         | _ -> None
 
     let primitiveMethodTableCorElementType
@@ -373,7 +385,7 @@ module NativeRuntimeTypeHelpers =
 
             let typeInfo = assembly.TypeDefs.[concreteType.Definition.Get]
 
-            match enumUnderlyingPrimitive operation typeInfo with
+            match enumUnderlyingPrimitive operation baseClassTypes state typeInfo with
             // CoreCLR debug-builds assert IsPrimitive for GetPrimitiveCorElementType, which excludes
             // enums. Release builds still fall through to the underlying primitive element type; match
             // that observable behaviour because managed enum code can reach this helper.

@@ -1851,12 +1851,12 @@ and CliValueType =
     /// in hand rather than about metadata. The nominal half — is the declared type an enum at all —
     /// cannot be answered from the fields and arrives as `DeclaredTypeFacts.IsEnum`.
     ///
-    /// The `value__`/offset-0/single-field conditions are retained as a guard rather than as the
+    /// The offset-0/single-field conditions are retained as a guard rather than as the
     /// test: for a genuine enum ECMA-335 II.14.3 guarantees them, so failing them means the caller
     /// misidentified the type, and answering "not flattenable" is the safe direction.
     static member private EnumUnderlyingIsFlattenable (fields : CliConcreteField list) : bool =
         match fields with
-        | [ f ] when f.Name = "value__" && f.Offset = 0 ->
+        | [ f ] when f.Offset = 0 ->
             match f.Contents with
             | CliType.Numeric numeric ->
                 match numeric with
@@ -3406,13 +3406,14 @@ and CliValueType =
             | Some level -> level
             | None -> failwith $"CliValueType.OfFieldChain: empty base chain for %O{declared}"
 
-        // ECMA-335 II.14.3: an enum has exactly one instance field, named `value__`, at offset 0.
+        // ECMA-335 II.14.3: an enum has exactly one instance field, so it is at offset 0. Compilers call
+        // it `value__`, but CoreCLR does not look at the name.
         // Any loadable enum satisfies this, so a violation means `facts` describes some other type
         // than the one whose fields these are -- a caller error, and one worth catching here rather
         // than several opcodes later when the misclassified value is flattened or refused.
         if facts.IsEnum then
             match fields with
-            | [ single ] when single.Name = "value__" && single.Offset = 0 -> ()
+            | [ single ] when single.Offset = 0 -> ()
             | _ ->
                 let described =
                     fields
@@ -3420,7 +3421,7 @@ and CliValueType =
                     |> String.concat ", "
 
                 failwith
-                    $"CliValueType.OfFields: %O{declared} is described as an enum, but its %d{fields.Length} instance field(s) are [%s{described}] rather than the single `value__` at offset 0 that ECMA-335 II.14.3 requires of one"
+                    $"CliValueType.OfFields: %O{declared} is described as an enum, but its %d{fields.Length} instance field(s) are [%s{described}] rather than the single one at offset 0 that ECMA-335 II.14.3 requires of one"
 
         // A stamped alignment replaces the derived one but leaves the size alone: CoreCLR applies
         // it after sizing and never revisits the size (`CheckForSystemTypes`).
@@ -4047,7 +4048,7 @@ and CliValueType =
         | ConcreteTypeHandle.Continuation _
         | ConcreteTypeHandle.FunctionPointer _ -> false
 
-    /// The primitive type of the enum `handle`'s single instance field, `value__` (ECMA-335
+    /// The primitive type of the enum `handle`'s single instance field (ECMA-335
     /// II.14.3), read from its signature past any custom modifiers. The caller has established that
     /// `handle` is an enum.
     static member private EnumUnderlyingPrimitive
@@ -4071,10 +4072,10 @@ and CliValueType =
                         $"CliValueType.EnumUnderlyingPrimitive: the enum %O{handle}'s instance field has signature %O{other}, not a primitive type"
             | fields ->
                 failwith
-                    $"CliValueType.EnumUnderlyingPrimitive: the enum %O{handle} has %d{fields.Length} instance fields rather than the single `value__` that ECMA-335 II.14.3 requires"
+                    $"CliValueType.EnumUnderlyingPrimitive: the enum %O{handle} has %d{fields.Length} instance fields rather than the one that ECMA-335 II.14.3 requires"
 
     /// If `contents` is a value of a CLR enum type, the declared type and contents of its single
-    /// `value__` field, i.e. of the enum's underlying primitive; `None` for anything else.
+    /// instance field, i.e. of the enum's underlying primitive; `None` for anything else.
     static member TryEnumUnderlying
         (concreteTypes : AllConcreteTypes)
         (assemblies : LoadedAssemblies)
@@ -4090,10 +4091,10 @@ and CliValueType =
                                          } -> Some (underlying.Type, underlying.Contents)
             | CliValueTypeStorage.Fields storage ->
                 failwith
-                    $"CliValueType.TryEnumUnderlying: %O{vt._Declared} is an enum, but its value holds %d{storage.Fields.Length} fields rather than the single `value__` that ECMA-335 II.14.3 requires"
+                    $"CliValueType.TryEnumUnderlying: %O{vt._Declared} is an enum, but its value holds %d{storage.Fields.Length} fields rather than the one that ECMA-335 II.14.3 requires"
             | CliValueTypeStorage.RawBytes _ ->
                 failwith
-                    $"CliValueType.TryEnumUnderlying: %O{vt._Declared} is an enum, but its value is raw-byte storage rather than its `value__` field"
+                    $"CliValueType.TryEnumUnderlying: %O{vt._Declared} is an enum, but its value is raw-byte storage rather than its one field"
         | _ -> None
 
     /// True iff `vt`'s declared type carries `LayoutKind.Auto`. Convenience wrapper around
@@ -5026,7 +5027,7 @@ and CliValueType =
             failwith
                 $"invariant: primitive-like struct %O{cvt._Declared} must have exactly one instance field at offset 0"
 
-    /// Projects the single instance field of an enum, `value__` at offset 0 (ECMA-335 II.14.3),
+    /// Projects the single instance field of an enum, at offset 0 (ECMA-335 II.14.3),
     /// whether or not its storage is flattened. Gated on the enum classification so it cannot
     /// misfire on user-defined single-field structs.
     static member EnumValueField (cvt : CliValueType) : CliField =
@@ -5034,9 +5035,8 @@ and CliValueType =
             failwith $"CliValueType.EnumValueField: %O{cvt._Declared} is not an enum"
 
         match CliValueType.FieldStorage "CliValueType.EnumValueField" cvt with
-        | [ x ] when x.Name = "value__" && x.Offset = 0 -> CliConcreteField.ToCliField x
-        | _ ->
-            failwith $"invariant: enum %O{cvt._Declared} must have exactly one instance field, `value__`, at offset 0"
+        | [ x ] when x.Offset = 0 -> CliConcreteField.ToCliField x
+        | _ -> failwith $"invariant: enum %O{cvt._Declared} must have exactly one instance field, at offset 0"
 
     /// Produce a new value type with `target`'s shape (declared type, primitive-like classification,
     /// field layout, declared offsets) but with each field's contents replaced by the result of

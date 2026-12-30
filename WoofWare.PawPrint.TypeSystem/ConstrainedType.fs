@@ -31,7 +31,7 @@ type ConstrainedType =
     | EnumUnderlying of enum : ConcreteTypeHandle * underlying : ConcreteTypeHandle * dispatches : RetargetedCall
     /// The prefix names an enum, and whether CoreCLR retargets the call is not known: the method
     /// holds no slot PawPrint places (a method the runtime synthesises), or the enum has no single
-    /// instance field `value__` to read its underlying type from.
+    /// instance field to read its underlying type from.
     | Undecided of enum : ConcreteTypeHandle
 
 /// What CoreCLR's `MethodTable::TryResolveConstraintMethodApprox` (methodtable.cpp) resolves a

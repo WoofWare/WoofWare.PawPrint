@@ -276,7 +276,7 @@ module NativeDelegate =
                     )
                 | None ->
                     failwith
-                        $"%s{operation}: %O{closed} derives from System.Enum but has no single `value__` instance field to take an underlying type from"
+                        $"%s{operation}: %O{closed} derives from System.Enum but has no single instance field to take an underlying type from"
             | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
             | RuntimeTypeHandleTarget.OpenConstructed (identity, _) ->
                 let typeInfo =
@@ -301,7 +301,7 @@ module NativeDelegate =
                             $"%s{operation}: the open enum %O{identity}'s instance field has signature %O{other}, not a primitive type"
                 | fields ->
                     failwith
-                        $"%s{operation}: the open enum %O{identity} has %d{fields.Length} instance fields rather than the single `value__` that ECMA-335 II.14.3 requires"
+                        $"%s{operation}: the open enum %O{identity} has %d{fields.Length} instance fields rather than the one that ECMA-335 II.14.3 requires"
             | RuntimeTypeHandleTarget.GenericParameter _
             | RuntimeTypeHandleTarget.MethodGenericParameter _
             | RuntimeTypeHandleTarget.DynamicMethodsClass _
