@@ -204,6 +204,7 @@
     <Compile Include="ThreadStartCallback.fs" />
     <Compile Include="Native\UnixErrorPal.fs" />
     <Compile Include="Native\StrErrorR.fs" />
+    <Compile Include="Native\PrintFormat.fs" />
     <Compile Include="Native\SocketEventsPal.fs" />
     <Compile Include="Native\PollEventsPal.fs" />
     <Compile Include="Native\SocketArgumentsPal.fs" />

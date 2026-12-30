@@ -374,6 +374,7 @@
     <Compile Include="TestEmulatedKernelCurrentDirectory.fs" />
     <Compile Include="TestUnixErrorPal.fs" />
     <Compile Include="TestStrErrorR.fs" />
+    <Compile Include="TestPrintFormat.fs" />
     <Compile Include="TestPosixSignalPal.fs" />
     <Compile Include="TestKillSignalPal.fs" />
     <Compile Include="TestNativeLibc.fs" />
@@ -525,6 +526,7 @@
     <Compile Include="TestSinCosOverlapRefusals.fs" />
     <Compile Include="TestChflagsRefusals.fs" />
     <Compile Include="TestSelectRefusals.fs" />
+    <Compile Include="TestConsoleOutputRefusals.fs" />
     <Compile Include="TestSetEUidRefusal.fs" />
     <Compile Include="TestMathFTruncateSignallingNaN.fs" />
     <Compile Include="TestFileTimesRefusals.fs" />
