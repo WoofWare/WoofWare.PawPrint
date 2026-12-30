@@ -110,6 +110,30 @@ module internal ArrayElementAccess =
         |> ManagedPointerByteView.addByteOffsetToByteView state (int32<int64> (offset % stride))
         |> ManagedPointerSource.requireAddressed
 
+    /// The field that the `size` bytes at `index * size` into the data of `arr` exactly are, if
+    /// they lie in one element and it is a value type with such a field.
+    let private coveredField
+        (state : IlMachineState)
+        (arr : ManagedHeapAddress)
+        (shape : ArrayShape)
+        (index : int)
+        (size : int)
+        : CliType option
+        =
+        match shape.ElementZero with
+        | CliType.ValueType _ ->
+            let offset = int64<int> index * int64<int> size
+            let within = int32<int64> (offset % int64<int> shape.ElementStride)
+
+            if within + size > shape.ElementStride then
+                None
+            else
+
+            match IlMachineState.getArrayValue arr (int32<int64> (offset / int64<int> shape.ElementStride)) state with
+            | CliType.ValueType element -> CliValueType.TryCellExactlyAt within size element
+            | _ -> None
+        | _ -> None
+
     /// Load a value of `accessed`'s type from element `index`, which must be within the array's
     /// length. Refuses a load that runs past the end of the array's data.
     let load
@@ -128,8 +152,11 @@ module internal ArrayElementAccess =
         let size = CliType.sizeOf accessed
 
         let readThroughAddress () : CliType =
-            addressOf baseClassTypes operation state arr shape index size
-            |> IlMachineState.readManagedByrefAs baseClassTypes state accessed
+            let address = addressOf baseClassTypes operation state arr shape index size
+
+            match coveredField state arr shape index size with
+            | Some field when stackMovesTheBits (enumAsUnderlying field) accessed -> enumAsUnderlying field
+            | _ -> IlMachineState.readManagedByrefAs baseClassTypes state accessed address
 
         if size = shape.ElementStride then
             let cell = IlMachineState.getArrayValue arr index state |> enumAsUnderlying
@@ -146,8 +173,8 @@ module internal ArrayElementAccess =
 
     /// Store `value`, as a value of `accessed`'s type, to element `index`, which must be within the
     /// array's length. Every element keeps the type the array declares. Refuses a store that runs
-    /// past the end of the array's data; one of an int32 as an int64, a native int or a pointer; and one of a
-    /// reference where the array holds values, or of a value where it holds references.
+    /// past the end of the array's data; one of an int32 as an int64, a native int or a pointer; and
+    /// one of a reference where the array holds values, or of a value where it holds references.
     let store
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
@@ -194,11 +221,20 @@ module internal ArrayElementAccess =
         then
             IlMachineState.setArrayValue arr (ofStack shape.ElementZero value) index state
         else
-            IlMachineState.writeManagedByrefBytesOrTypedCell
-                baseClassTypes
-                state
-                (addressOf baseClassTypes operation state arr shape index size)
-                (ofStack accessed value)
+            let address = addressOf baseClassTypes operation state arr shape index size
+
+            match coveredField state arr shape index size with
+            | Some field when stackMovesTheBits (enumAsUnderlying field) accessed ->
+                IlMachineState.writeManagedByrefWithBase baseClassTypes state address (ofStack field value)
+            | _ ->
+                // A pointer that is a plain number has bytes only as the native int it is.
+                let accessed =
+                    match accessed with
+                    | CliType.RuntimePointer _ ->
+                        CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
+                    | _ -> accessed
+
+                IlMachineState.writeManagedByrefBytesOrTypedCell baseClassTypes state address (ofStack accessed value)
 
     /// Load a value of the type `handle` names from element `index`, which must be within the
     /// array's length. `handle` must not be a byref or `System.Void`.

@@ -204,6 +204,7 @@ public struct TwoLongs { public long A, B; }
 public struct Three { public byte A, B, C; }
 public unsafe struct BesidePointer { public int A, B; public int* P; }
 // The runtime lays the reference out first, so A and B are the third and fourth ints.
+public struct BesideNativeInt { public int A, B; public nint N; }
 public struct BesideReference { public int A, B; public object O; }
 
 public static class Driver
@@ -503,6 +504,53 @@ module TestFabricatedElementAccessWidth =
             (fabricate ())
             "BesidePointerDriver"
             ((driver body).Replace ("public static class Driver", "public static unsafe class Driver"))
+            0
+
+    /// Every form that stores 8 bytes, over a pointer field, a native int field and two ints, each of
+    /// which held something else before.
+    [<TestCase("address")>]
+    [<TestCase("handle")>]
+    [<TestCase("number")>]
+    let ``a pointer is stored where it is not a whole element`` (value : string) : unit =
+        let body =
+            """
+        int n = 7, old = 8;
+        nint address = (nint)(&n), handle = typeof(int).TypeHandle.Value, number = unchecked((nint)0x1234567890);
+        nint v = VALUE;
+        var stores = new Action<Array>[]
+        {
+            a => El.StorePointer(a, 1, v), a => El.StoreI(a, 1, v), a => El.StoreI8(a, 1, (long)v),
+            a => El.Store<nint>(a, 1, v), a => El.Store<nuint>(a, 1, (nuint)v), a => El.Store<long>(a, 1, (long)v),
+        };
+        for (int i = 0; i < stores.Length; i++)
+        {
+            var p = new BesidePointer[2];
+            p[0].A = 1; p[0].B = 2; p[0].P = &old;
+            stores[i](p);
+            if ((nint)p[0].P != v || p[0].A != 1 || p[0].B != 2 || p[1].P != null) return 10 + i;
+            if (El.LoadPointer(p, 1) != v || El.LoadI(p, 1) != v) return 20 + i;
+
+            var q = new BesideNativeInt[2];
+            q[0].A = 1; q[0].B = 2; q[0].N = (nint)(&old);
+            stores[i](q);
+            if (q[0].N != v || q[0].A != 1 || q[0].B != 2 || q[1].N != 0) return 30 + i;
+            if (El.LoadPointer(q, 1) != v || (nint)El.LoadI8(q, 1) != v) return 40 + i;
+
+            if ("VALUE" != "number") continue;
+            var ints = new int[] { 1, 2, 3, 4 };
+            stores[i](ints);
+            if (ints[0] != 1 || ints[1] != 2 || ints[2] != 0x34567890 || ints[3] != 0x12) return 50 + i;
+            if (El.LoadPointer(ints, 1) != v || El.LoadI(ints, 1) != v) return 60 + i;
+        }
+        return n == 7 && old == 8 ? 0 : 1;
+"""
+
+        FabricatedGuest.run
+            "ElementAccess"
+            (fabricate ())
+            "PointerWithinElementDriver"
+            ((driver (body.Replace ("VALUE", value)))
+                .Replace ("public static class Driver", "public static unsafe class Driver"))
             0
 
     let private refusedByPawPrint (message : string) (outcome : FabricatedOutcome) : unit =
