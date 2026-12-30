@@ -367,6 +367,7 @@
     <Compile Include="TestInterfaceMethodImplementation.fs" />
     <Compile Include="TestGetInterfaceMethodImplementation.fs" />
     <Compile Include="TestGetInterfacesOrder.fs" />
+    <Compile Include="TestOpenArgumentConstraintSatisfaction.fs" />
     <Compile Include="TestGcHandleRegistry.fs" />
     <Compile Include="TestEvpDigestRegistry.fs" />
     <Compile Include="TestHmacRegistry.fs" />
