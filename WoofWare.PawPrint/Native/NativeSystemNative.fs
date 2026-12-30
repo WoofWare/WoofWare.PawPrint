@@ -6352,17 +6352,19 @@ module NativeSystemNative =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
 
-    /// `Common_Read` (pal_io_common.h), of the descriptor, buffer and size that are `ctx`'s first
-    /// three arguments: a `read(2)` made again whenever a signal interrupts it. What the shim
-    /// function does with a failure is `failed`'s to say, given the state with errno stored.
-    let private commonRead
+    /// `Common_Read` (pal_io_common.h): a `read(2)` of `fd` into the `bufferSize` bytes at `buffer`,
+    /// made again whenever a signal interrupts it. What the shim function does with a failure is
+    /// `failed`'s to say, given the state with errno stored.
+    let private readBuffer
         (ctx : NativeCallContext)
         (operation : string)
+        (fd : int)
+        (buffer : BufferPointer)
+        (bufferSize : int)
         (failed : UnixError -> IlMachineState -> NativeHandlerResult)
         : NativeHandlerResult
         =
         let state = ctx.State
-        let instruction = ctx.Instruction
 
         // The counts, the short read at EOF, EBADF, EISDIR, EFAULT and the
         // untouched buffer when nothing transfers were measured identically on
@@ -6388,8 +6390,6 @@ module NativeSystemNative =
         // This handler follows that factoring rather than deciding readability
         // and the file operation together, so that the screen appears exactly
         // once.
-        let fd = fdArgument operation instruction.Arguments.[0]
-        let bufferSize = NativeCall.int32Argument operation instruction.Arguments.[2]
 
         // The library says what it measured; PawPrint says which argument
         // carried a buffer it cannot represent, and which managed caller
@@ -6469,8 +6469,6 @@ module NativeSystemNative =
         | Some (ParkedSyscall.ConnectionRead _)
         | Some (ParkedSyscall.InotifyRead _)
         | Some (ParkedSyscall.DatagramReceive _) ->
-            let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
-
             let outcome =
                 try
                     UnixReadWrite.finishRead (state.Kernel.Caller ctx.Thread) state.Kernel.System
@@ -6501,8 +6499,6 @@ module NativeSystemNative =
             |> failed UnixError.EINVAL
         else
 
-        let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
-
         let outcome =
             try
                 UnixReadWrite.read
@@ -6515,6 +6511,48 @@ module NativeSystemNative =
                 refusing buffer e
 
         settle buffer outcome
+
+    /// `readBuffer`, of the descriptor, buffer and size that are `ctx`'s first three arguments.
+    let private commonRead
+        (ctx : NativeCallContext)
+        (operation : string)
+        (failed : UnixError -> IlMachineState -> NativeHandlerResult)
+        : NativeHandlerResult
+        =
+        let arguments = ctx.Instruction.Arguments
+
+        readBuffer
+            ctx
+            operation
+            (fdArgument operation arguments.[0])
+            (bufferPointerArgument operation "buffer" arguments.[1])
+            (NativeCall.int32Argument operation arguments.[2])
+            failed
+
+    let private readStdin (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_ReadStdin(void* buffer, int32_t bufferSize)` (pal_console.c), whose body is
+        // `Common_Read`'s, of STDIN_FILENO.
+        | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "SystemNative_ReadStdin"
+
+            readBuffer
+                ctx
+                operation
+                0
+                (bufferPointerArgument operation "buffer" instruction.Arguments.[0])
+                (NativeCall.int32Argument operation instruction.Arguments.[1])
+                (fun _ state ->
+                    state
+                    |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+                    |> NativeHandlerResult.completed
+                )
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int)"
 
     let private read (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -12994,6 +13032,83 @@ module NativeSystemNative =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "int (int)"
 
+    let private stdinReady (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `int32_t SystemNative_StdinReady(void)`: `ConfigureTerminal`, and then whether a `poll(2)` of
+            // standard input for POLLIN, which does not wait, reports anything of it.
+            let operation = "SystemNative_StdinReady"
+            let palReadable = 0x0001s
+
+            let outcome, system =
+                try
+                    // The shim's `struct pollfd` is a local of its own, whose address no guest sees.
+                    PollEventsPal.pollConverted
+                        (state.Kernel.Caller ctx.Thread)
+                        (UserBuffer.Mapped KernelAddress.ByValue)
+                        (PollEventsPal.convert [ 0, palReadable ])
+                        0
+                        state.Kernel.System
+                with :? UnmodelledException as e ->
+                    KernelRefusal.fail operation e
+
+            match outcome with
+            | PollOutcome.Answered (_, count) ->
+                withAnswered system state
+                |> withErrnoOnly ctx UnixError.ENOTTY
+                |> IlMachineState.pushToEvalStack'
+                    (EvalStackValue.Int32 (Int32Source.Verbatim (if count > 0 then 1 else 0)))
+                    ctx.Thread
+                |> NativeHandlerResult.completed
+            | PollOutcome.Failed _
+            | PollOutcome.Interrupted
+            | PollOutcome.WouldBlock _ ->
+                failwith
+                    $"%s{operation}: a poll of one descriptor that waits for nothing answered %A{outcome} (this is a bug in the kernel library)."
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    // The shim also records that a read of the console is going on, which it consults only before configuring
+    // a terminal and before writing the string that `SystemNative_SetKeypadXmit` gives it.
+
+    let private initializeConsoleBeforeRead (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte ],
+          MethodReturnType.Void ->
+            // `void SystemNative_InitializeConsoleBeforeRead(uint8_t minChars, uint8_t decisecondsTimeout)`.
+            withErrnoOnly ctx UnixError.ENOTTY state |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (byte, byte)"
+
+    let private uninitializeConsoleAfterRead (ctx : NativeCallContext) : NativeHandlerResult =
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `void SystemNative_UninitializeConsoleAfterRead(void)`.
+        | [], MethodReturnType.Void -> NativeHandlerResult.completed ctx.State
+        | _ -> NativeCall.refuseDeclaration ctx "void ()"
+
+    let private configureTerminalForChildProcess (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ], MethodReturnType.Void ->
+            // `void SystemNative_ConfigureTerminalForChildProcess(int32_t childUsesTerminal)`: configures a
+            // terminal only if this process has done so before.
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (int)"
+
+    /// Refuses `operation`, which matters only where there is a terminal. `effect` is what it would do.
+    let private onlyForATerminal (operation : string) (effect : string) (_ : NativeCallContext) : NativeHandlerResult =
+        failwith
+            $"%s{operation}: not modelled. It %s{effect}. System.Console calls it only when a standard stream is a terminal, and PawPrint models none, so this is a hand-rolled P/Invoke."
+
     let private uninitializeTerminal (ctx : NativeCallContext) : NativeHandlerResult =
         let signature = ctx.Instruction.ExecutingMethod.Signature
 
@@ -14632,6 +14747,22 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSignalForBreak"), getSignalForBreak
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetSignalForBreak"), setSignalForBreak
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_UninitializeTerminal"), uninitializeTerminal
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_StdinReady"), stdinReady
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReadStdin"), readStdin
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_InitializeConsoleBeforeRead"),
+            initializeConsoleBeforeRead
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_UninitializeConsoleAfterRead"),
+            uninitializeConsoleAfterRead
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ConfigureTerminalForChildProcess"),
+            configureTerminalForChildProcess
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetKeypadXmit"),
+            onlyForATerminal
+                "SystemNative_SetKeypadXmit"
+                "writes a terminal's application-mode string, and writes it again after a SIGCONT and when a child process that used the terminal exits"
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetTerminalInvalidationHandler"),
+            onlyForATerminal
+                "SystemNative_SetTerminalInvalidationHandler"
+                "records a callback for the signal dispatcher to run at each SIGCHLD, SIGCONT and SIGWINCH, and catches those signals"
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Write"), write
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Log"), log "SystemNative_Log" 1
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LogError"), log "SystemNative_LogError" 2
