@@ -113,6 +113,10 @@ type InstancePlacementRefusal<'field> =
     /// The end of a field of a sequential-layout type does not fit in 32 bits: `OutOfMemoryException`
     /// (`COMPlusThrowOM` in `CalculateOffsetsForSequentialLayout`).
     | SizeOverflows
+    /// A field of a type with sequential or explicit layout demands an alignment that is not a power of
+    /// two: `InvalidProgramException` (`InitializeLayoutFieldInfoArray`, classlayoutinfo.cpp). Only an
+    /// auto-layout inline array demands one.
+    | OddAlignment of field : 'field * alignment : int
     /// PawPrint does not know what CoreCLR makes of a type this large.
     | Unmodelled of reason : string
 
@@ -127,6 +131,8 @@ module InstancePlacementRefusal =
         | InstancePlacementRefusal.InstanceTooLarge -> InstancePlacementRefusal.InstanceTooLarge
         | InstancePlacementRefusal.OffsetTooLarge field -> InstancePlacementRefusal.OffsetTooLarge (f field)
         | InstancePlacementRefusal.SizeOverflows -> InstancePlacementRefusal.SizeOverflows
+        | InstancePlacementRefusal.OddAlignment (field, alignment) ->
+            InstancePlacementRefusal.OddAlignment (f field, alignment)
         | InstancePlacementRefusal.Unmodelled reason -> InstancePlacementRefusal.Unmodelled reason
 
     /// What CoreCLR does, for a refusal message naming the type as `typeName`.
@@ -139,6 +145,8 @@ module InstancePlacementRefusal =
             $"field %s{field} of %s{typeName} would start beyond FIELD_OFFSET_LAST_REAL_OFFSET (%d{FIELD_OFFSET_LAST_REAL_OFFSET}); CoreCLR refuses to load the type with TypeLoadException (COR_E_TYPELOAD, FieldDesc::SetOffset)"
         | InstancePlacementRefusal.SizeOverflows ->
             $"the size of %s{typeName} overflows 32 bits; CoreCLR refuses to load the type with OutOfMemoryException (CalculateOffsetsForSequentialLayout, classlayoutinfo.cpp)"
+        | InstancePlacementRefusal.OddAlignment (field, alignment) ->
+            $"field %s{field} of %s{typeName} demands an alignment of %d{alignment}, which is not a power of two; CoreCLR refuses to load the type with InvalidProgramException (InitializeLayoutFieldInfoArray, classlayoutinfo.cpp)"
         | InstancePlacementRefusal.Unmodelled reason -> $"%s{typeName} has %s{reason}"
 
 /// Where CoreCLR's `MethodTableBuilder` places a type's instance fields, and the size and alignment
@@ -670,6 +678,25 @@ module InstanceFieldPlacement =
             if minimumSize > 0 then
                 failwith
                     $"InstanceFieldPlacement.placeLevel: %s{describe ()} is an inline array with a declared ClassLayout.Size of %d{minimumSize}; CoreCLR refuses to load such a type (IDS_CLASSLOAD_INLINE_ARRAY_EXPLICIT_SIZE), so the caller should already have rejected it"
+
+        // CoreCLR looks at the alignments, each capped by `Pack`, before it places anything.
+        let oddlyAligned =
+            if governedByAuto then
+                None
+            else
+                fields
+                |> List.tryPick (fun field ->
+                    let alignment = min field.Shape.Size.Alignment packingSize
+
+                    if System.Numerics.BitOperations.IsPow2 alignment then
+                        None
+                    else
+                        Some (InstancePlacementRefusal.OddAlignment (field.Field, alignment))
+                )
+
+        match oddlyAligned with
+        | Some refusal -> Error refusal
+        | None ->
 
         let placed =
             match explicitFields with

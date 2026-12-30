@@ -225,13 +225,20 @@ module TypeLayoutContext =
             Known = Map.empty
         }
 
+    /// The definition's name and the handle, for a message. The generic arguments are left to the handle:
+    /// they can share so much that spelling them out would be exponentially longer than the type.
+    let nameOf (context : TypeLayoutContext) (handle : ConcreteTypeHandle) : string =
+        match AllConcreteTypes.lookup handle context.ConcreteTypes with
+        | None -> $"type %O{handle}"
+        | Some concreteType when concreteType.Namespace = "" -> $"%s{concreteType.Name} (type %O{handle})"
+        | Some concreteType -> $"%s{concreteType.Namespace}.%s{concreteType.Name} (type %O{handle})"
+
 [<RequireQualifiedAccess>]
 module TypeLayoutRefusal =
 
     /// The refusal, described for a run that stops on it.
     let describe (context : TypeLayoutContext) (refusal : TypeLayoutRefusal) : string =
-        let name (handle : ConcreteTypeHandle) : string =
-            AllConcreteTypes.describe context.LoadedAssemblies context.ConcreteTypes handle
+        let name = TypeLayoutContext.nameOf context
 
         match refusal with
         | TypeLayoutRefusal.Placement (declared, refusal) ->
@@ -361,6 +368,12 @@ module TypeLayout =
                 Known = Map.add handle (Ok layout) context.Known
             }
         | Error (TypeLayoutFailure.Refused refusal) ->
+            match refusal with
+            // Reached from inside a type that has yet to bind all its fields, so this is not the last word
+            // on the type between them, which holds the other one too.
+            | TypeLayoutRefusal.ContainsItself declared when declared <> handle -> result, context
+            | _ ->
+
             result,
             { context with
                 Known = Map.add handle (Error refusal) context.Known
@@ -404,14 +417,15 @@ module TypeLayout =
         // reason an array's element is not: `struct S<T> { Box<S<S<T>>> Field; }`.
         if not (LoadedTypeInfo.isValueType baseTypes assemblies typeDef) then
             Ok (TypeLayout.Cell StorageCell.ObjectReference), context
-        else if
-
-            typeDef.TypeAttributes &&& TypeAttributes.LayoutMask = TypeAttributes.LayoutMask
-        then
-            Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.ExtendedLayout handle)), context
         else
 
-        let facts = DeclaredTypeFacts.ofTypeInfo baseTypes assemblies typeDef
+        // Every field is bound before any refusal is given, whatever the refusal is for, since a type that
+        // does not bind is the graver failure.
+        let extendedLayout =
+            if typeDef.TypeAttributes &&& TypeAttributes.LayoutMask = TypeAttributes.LayoutMask then
+                Some (TypeLayoutRefusal.ExtendedLayout handle)
+            else
+                None
 
         let rec layOutFields
             (context : TypeLayoutContext)
@@ -462,7 +476,6 @@ module TypeLayout =
 
             match layout with
             | Error (TypeLayoutFailure.Unbound failure) -> Error (TypeLayoutFailure.Unbound failure), context
-            // The first refusal is the answer if everything binds, so go on to see whether it does.
             | Error (TypeLayoutFailure.Refused refusal) ->
                 layOutFields context (Some (Option.defaultValue refusal refused)) acc rest
             | Ok layout -> layOutFields context refused ((field, fieldType, layout) :: acc) rest
@@ -470,11 +483,13 @@ module TypeLayout =
         let fields, context =
             typeDef.Fields
             |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
-            |> layOutFields context None []
+            |> layOutFields context extendedLayout []
 
         match fields with
         | Error failure -> Error failure, context
         | Ok fields ->
+
+        let facts = DeclaredTypeFacts.ofTypeInfo baseTypes context.LoadedAssemblies typeDef
 
         let refusal =
             match typeDef.InlineArrayLength with
@@ -491,7 +506,7 @@ module TypeLayout =
 
         let placed =
             InstanceFieldPlacement.placeLevel
-                (fun () -> AllConcreteTypes.describe context.LoadedAssemblies context.ConcreteTypes handle)
+                (fun () -> TypeLayoutContext.nameOf context handle)
                 // A value type derives from `System.ValueType`, which places as no parent at all, or is
                 // an enum, whose parent has no instance fields.
                 None
@@ -557,9 +572,7 @@ module TypeLayout =
                     {
                         Size =
                             InstanceFieldPlacement.instanceSize
-                                (fun () ->
-                                    AllConcreteTypes.describe context.LoadedAssemblies context.ConcreteTypes handle
-                                )
+                                (fun () -> TypeLayoutContext.nameOf context handle)
                                 facts
                                 instance
                         StorageClass = storageClass

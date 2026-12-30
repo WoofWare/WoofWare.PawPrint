@@ -538,6 +538,8 @@ using System.Runtime.InteropServices;
 [StructLayout(LayoutKind.Auto)] public struct BeforeShort<T> {{ T t; short s; byte b; }}
 [StructLayout(LayoutKind.Auto)] public struct Twice<T> {{ T t; byte b; T u; }}
 [StructLayout(LayoutKind.Auto)] public struct WithReference<T> {{ T t; byte b; object o; T u; }}
+public struct Sequential<T> {{ T t; byte b; }}
+[StructLayout(LayoutKind.Sequential, Pack = 2)] public struct Packed<T> {{ byte b; T t; }}
 """
 
             Roslyn.compileAssembly
@@ -551,10 +553,26 @@ using System.Runtime.InteropServices;
         let mutable context = contextOver image
         let mutable compared = 0
 
-        for container in [ "Before`1" ; "BeforeShort`1" ; "Twice`1" ; "WithReference`1" ] do
+        let mutable refused = 0
+
+        for container in
+            [
+                "Before`1"
+                "BeforeShort`1"
+                "Twice`1"
+                "WithReference`1"
+                "Sequential`1"
+                "Packed`1"
+            ] do
             for buffer in lengths |> List.collect (fun n -> [ $"Bytes%d{n}" ; $"Shorts%d{n}" ]) do
-                let hostType =
-                    host.GetType(container, true).MakeGenericType [| host.GetType (buffer, true) |]
+                // The size in the method table: compiling anything that uses some of these fails.
+                let expected : int option =
+                    try
+                        host.GetType(container, true).MakeGenericType [| host.GetType (buffer, true) |]
+                        |> fun ty -> System.Runtime.CompilerServices.RuntimeHelpers.SizeOf ty.TypeHandle
+                        |> Some
+                    with :? InvalidProgramException ->
+                        None
 
                 let handle, afterwards =
                     concretize
@@ -564,20 +582,25 @@ using System.Runtime.InteropServices;
 
                 context <- afterwards
 
-                match TypeLayout.ofHandle hostLoader bct context handle with
-                | Ok layout, _ ->
-                    // The size in the method table: compiling anything that uses some of these fails.
-                    let expected =
-                        System.Runtime.CompilerServices.RuntimeHelpers.SizeOf hostType.TypeHandle
+                let actual =
+                    match TypeLayout.ofHandle hostLoader bct context handle with
+                    | Ok layout, _ -> Some layout.Shape.Size.Size
+                    | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.Placement (_,
+                                                                                     InstancePlacementRefusal.OddAlignment _))),
+                      _ ->
+                        refused <- refused + 1
+                        None
+                    | Error failure, _ -> failwith $"%s{container}<%s{buffer}>: %O{failure}"
 
-                    if layout.Shape.Size.Size <> expected then
-                        failwith
-                            $"%s{container}<%s{buffer}>: the host's is %d{expected} bytes, and the layout's %d{layout.Shape.Size.Size}"
+                if actual <> expected then
+                    failwith $"%s{container}<%s{buffer}>: the host gives %O{expected}, and the layout %O{actual}"
 
-                    compared <- compared + 1
-                | Error failure, _ -> failwith $"%s{container}<%s{buffer}>: %O{failure}"
+                compared <- compared + 1
 
-        compared |> shouldEqual 64
+        compared |> shouldEqual 96
+        // `Sequential` over three, five, six and seven bytes, and over three shorts. `Pack` makes 2 of
+        // every alignment that would be odd.
+        refused |> shouldEqual 5
 
     /// An enum which is an inline array of three of its integer. C# will not put the attribute on one.
     [<Test>]
@@ -777,3 +800,65 @@ public struct Holds { public TooLarge First; public Absent Second; }
         match TypeLayout.prepare hostLoader bct context.ConcreteTypes context.LoadedAssemblies [ handle ] with
         | Error (TypeBindingFailure.AssemblyUnavailable _), _, _ -> ()
         | other, _, _ -> failwith $"expected the missing assembly to be reported, got %O{other}"
+
+    /// `A` holds a `B` and then something whose assembly is missing, and `B` holds an `A`. Laying out `A`
+    /// finds the cycle before it finds that.
+    [<Test>]
+    let ``a cycle found on the way to a missing assembly is not remembered`` () : unit =
+        let bytes =
+            let absent =
+                let builder =
+                    PersistedAssemblyBuilder (AssemblyName "AlsoNotSupplied", typeof<obj>.Assembly)
+
+                let ty =
+                    builder
+                        .DefineDynamicModule("AlsoNotSupplied")
+                        .DefineType (
+                            "Absent",
+                            TypeAttributes.Public
+                            ||| TypeAttributes.SequentialLayout
+                            ||| TypeAttributes.Sealed,
+                            typeof<ValueType>
+                        )
+
+                ty.CreateType () |> ignore<Type>
+                ty
+
+            let builder =
+                PersistedAssemblyBuilder (AssemblyName "CycleAndMissing", typeof<obj>.Assembly)
+
+            let modul = builder.DefineDynamicModule "CycleAndMissing"
+
+            let define (name : string) : TypeBuilder =
+                modul.DefineType (
+                    name,
+                    TypeAttributes.Public
+                    ||| TypeAttributes.SequentialLayout
+                    ||| TypeAttributes.Sealed,
+                    typeof<ValueType>
+                )
+
+            let a = define "A"
+            let b = define "B"
+
+            for holder, name, held in [ a, "First", b :> Type ; a, "Second", absent :> Type ; b, "Held", a :> Type ] do
+                holder.DefineField (name, held, FieldAttributes.Public) |> ignore<FieldBuilder>
+
+            a.CreateType () |> ignore<Type>
+            b.CreateType () |> ignore<Type>
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray ()
+
+        let image = readImage bytes
+        let context = contextOver image
+        let a, context = concretize image (valueType (named image "" "A") []) context
+        let b, context = concretize image (valueType (named image "" "B") []) context
+
+        let unbound (handle : ConcreteTypeHandle) (context : TypeLayoutContext) : TypeLayoutContext =
+            match TypeLayout.ofHandle hostLoader bct context handle with
+            | Error (TypeLayoutFailure.Unbound _), context -> context
+            | other, _ -> failwith $"expected the missing assembly to be reported for %O{handle}, got %O{other}"
+
+        context |> unbound a |> unbound b |> ignore<TypeLayoutContext>
+        context |> unbound b |> unbound a |> ignore<TypeLayoutContext>
