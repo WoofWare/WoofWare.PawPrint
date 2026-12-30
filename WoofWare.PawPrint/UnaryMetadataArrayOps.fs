@@ -344,9 +344,8 @@ module internal UnaryMetadataArrayOps =
                 state
         | IlMachineStateExecution.ArrayStoreVarianceCheck.Allowed state ->
 
-        let contents = EvalStackValue.toCliTypeCoerced zeroOfType contents
-
-        IlMachineState.setArrayValue arr contents index state
+        state
+        |> ArrayElementAccess.store baseClassTypes "stelem" zeroOfType arr index contents
         |> IlMachineState.advanceProgramCounter thread
         |> Tuple.withRight WhatWeDid.Executed
 
@@ -368,7 +367,8 @@ module internal UnaryMetadataArrayOps =
         | ArrayElementOperands.Faulted (state, whatWeDid) -> state, whatWeDid
         | ArrayElementOperands.InRange (arr, index) ->
 
-        let toPush = ManagedHeap.getArrayValue arr index state.ManagedHeap
+        let toPush, state =
+            ArrayElementAccess.loadNamed baseClassTypes "ldelem" concreteTypeHandle arr index state
 
         IlMachineState.pushToEvalStack toPush thread state
         |> IlMachineState.advanceProgramCounter thread
