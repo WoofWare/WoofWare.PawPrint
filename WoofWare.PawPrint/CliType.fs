@@ -1930,8 +1930,8 @@ and CliValueType =
                         $"CliValueType.LayoutLevel: %O{level.Declared} carries %d{level.OwnFields.Length} inline-array storage slots, but slot %s{odd.Name} has concrete type %O{odd.Type} where the first slot %s{element.Name} has %O{element.Type}; the slots of an inline array are copies of one declared field"
                 | None -> ()
 
-                [ element ], level.OwnFields.Length
-            | fields -> fields, 1
+                [ element ], Some level.OwnFields.Length
+            | fields -> fields, None
 
         let placed =
             InstanceFieldPlacement.placeLevel
@@ -1948,13 +1948,15 @@ and CliValueType =
                                 ConfiguredOffset = field.Offset
                             }
                         )
-                    Repeat = repeat
+                    InlineArrayLength = repeat
                 }
 
         match placed with
         | Error refusal ->
             failwith
-                $"CliValueType.LayoutLevel: refusing to lay out %O{level.Declared}: %s{ExplicitFieldOffsetRefusal.describe (fun (field : CliField) -> field.Name) (string level.Declared) refusal}, which PawPrint does not model"
+                $"CliValueType.LayoutLevel: refusing to lay out %O{level.Declared}: %s{refusal
+                                                                                       |> InstancePlacementRefusal.map (fun (field : CliField) -> field.Name)
+                                                                                       |> InstancePlacementRefusal.describe (string level.Declared)}, which PawPrint does not model"
         | Ok (placed, next) ->
 
         let concrete (field : CliField) (shape : FieldShape) (offset : int) : CliConcreteField =
@@ -1973,7 +1975,7 @@ and CliValueType =
 
         let fields =
             match placed with
-            | [ element ] when repeat > 1 ->
+            | [ element ] when repeat.IsSome ->
                 level.OwnFields
                 |> List.mapi (fun index slot -> concrete slot element.Shape (index * element.Shape.Size.Size))
             | placed -> placed |> List.map (fun field -> concrete field.Field field.Shape field.Offset)

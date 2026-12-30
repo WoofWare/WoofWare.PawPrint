@@ -164,7 +164,7 @@ and ValueTypeLayout =
         Fields : ValueTypeField list
         /// `N` for an `[InlineArray(N)]` type, whose one declared field is then its first element;
         /// otherwise 1. Element `i` is `i` times the field's own size from the start: see
-        /// `LevelToPlace.Repeat`.
+        /// `LevelToPlace.InlineArrayLength`.
         Repeat : int
         Shape : FieldShape
     }
@@ -179,11 +179,15 @@ and ValueTypeField =
         Offset : int
     }
 
-/// Why a value type has no layout. CoreCLR refuses to load a type with any of these.
+/// Why a value type has no layout. CoreCLR refuses to load a type with any of these, except where
+/// `InstancePlacementRefusal.Unmodelled` says that PawPrint cannot tell.
 [<RequireQualifiedAccess>]
 type TypeLayoutRefusal =
-    /// An explicit-layout type's FieldLayout rows are refused. The refusal names the field.
-    | FieldOffset of declared : ConcreteTypeHandle * refusal : ExplicitFieldOffsetRefusal<string>
+    /// The type's fields cannot be placed. The refusal names the field, where it is about one.
+    | Placement of declared : ConcreteTypeHandle * refusal : InstancePlacementRefusal<string>
+    /// The type's `TypeAttributes.LayoutMask` bits are `0x18`, which denotes no layout
+    /// (`MethodTableBuilder::CreateClass`, methodtablebuilder.cpp:144).
+    | InvalidLayoutMask of declared : ConcreteTypeHandle
     /// A type may not be the inline array it declares itself to be.
     | InlineArray of declared : ConcreteTypeHandle * repeat : int * refusal : InlineArrayRefusal
     /// A value type holds an instance of itself, directly or through the value types of its fields.
@@ -226,10 +230,12 @@ module TypeLayoutRefusal =
             AllConcreteTypes.describe context.LoadedAssemblies context.ConcreteTypes handle
 
         match refusal with
-        | TypeLayoutRefusal.FieldOffset (declared, refusal) ->
+        | TypeLayoutRefusal.Placement (declared, refusal) ->
             let name = name declared
 
-            $"refusing to lay out %s{name}: %s{ExplicitFieldOffsetRefusal.describe id name refusal}, which PawPrint does not model"
+            $"refusing to lay out %s{name}: %s{InstancePlacementRefusal.describe name refusal}, which PawPrint does not model"
+        | TypeLayoutRefusal.InvalidLayoutMask declared ->
+            $"refusing to lay out %s{name declared}: the layout bits of its TypeAttributes denote no layout; CoreCLR refuses to load the type with TypeLoadException (COR_E_TYPELOAD), which PawPrint does not model"
         | TypeLayoutRefusal.InlineArray (declared, repeat, refusal) ->
             InlineArrayRule.describe (name declared) repeat refusal
         | TypeLayoutRefusal.ContainsItself declared ->
@@ -413,6 +419,11 @@ module TypeLayout =
         // reason an array's element is not: `struct S<T> { Box<S<S<T>>> Field; }`.
         if not (LoadedTypeInfo.isValueType baseTypes assemblies typeDef) then
             Ok (TypeLayout.Cell StorageCell.ObjectReference), context
+        else if
+
+            typeDef.TypeAttributes &&& TypeAttributes.LayoutMask = TypeAttributes.LayoutMask
+        then
+            Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.InvalidLayoutMask handle)), context
         else
 
         let facts = DeclaredTypeFacts.ofTypeInfo baseTypes assemblies typeDef
@@ -486,8 +497,6 @@ module TypeLayout =
         | Some refusal -> Error (TypeLayoutFailure.Refused refusal), context
         | None ->
 
-        let repeat = typeDef.InlineArrayLength |> Option.defaultValue 1
-
         let placed =
             InstanceFieldPlacement.placeLevel
                 (fun () -> AllConcreteTypes.describe context.LoadedAssemblies context.ConcreteTypes handle)
@@ -505,16 +514,16 @@ module TypeLayout =
                                 ConfiguredOffset = definition.Offset
                             }
                         )
-                    Repeat = repeat
+                    InlineArrayLength = typeDef.InlineArrayLength
                 }
 
         match placed with
         | Error refusal ->
             let refusal =
                 refusal
-                |> ExplicitFieldOffsetRefusal.map (fun (definition, _, _) -> definition.Name)
+                |> InstancePlacementRefusal.map (fun (definition, _, _) -> definition.Name)
 
-            Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.FieldOffset (handle, refusal))), context
+            Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.Placement (handle, refusal))), context
         | Ok (placed, instance) ->
 
         let fields =
@@ -541,7 +550,7 @@ module TypeLayout =
                 Declared = handle
                 Facts = facts
                 Fields = fields
-                Repeat = repeat
+                Repeat = typeDef.InlineArrayLength |> Option.defaultValue 1
                 Shape =
                     {
                         Size =

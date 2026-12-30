@@ -300,3 +300,216 @@ module TestTypeLayout =
 
         TypeLayout.prepare hostLoader bct context.ConcreteTypes context.LoadedAssemblies [ handle ]
         |> fun (outcome, _, _) -> outcome |> shouldEqual (Ok ())
+
+    let private sizeCorpus : byte[] =
+        let source =
+            """
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+// Either side of the limit on a field's offset, 0x7FFFFF8, and of Int32.MaxValue.
+[StructLayout(LayoutKind.Sequential, Size = 0x7FFFFF0)] public struct Under { byte b; }
+[StructLayout(LayoutKind.Sequential, Size = 0x7FFFFF5)] public struct RoundsToLimit { byte b; }
+[StructLayout(LayoutKind.Sequential, Size = 0x7FFFFF8)] public struct AtLimit { byte b; }
+[StructLayout(LayoutKind.Sequential, Size = 0x7FFFFF9)] public struct OverLimit { byte b; }
+[StructLayout(LayoutKind.Sequential, Size = 0x7FFFFFFD)] public struct UnderMaxAligned { int i; }
+[StructLayout(LayoutKind.Sequential, Size = 0x7FFFFFFF)] public struct Max { byte b; }
+
+public struct Sequential<A, B> { A a; B b; }
+[StructLayout(LayoutKind.Sequential, Pack = 1)] public struct Packed<A, B> { A a; B b; }
+[StructLayout(LayoutKind.Sequential, Size = 0x7FFFFF9)] public struct Sized<A, B> { A a; B b; }
+[StructLayout(LayoutKind.Auto)] public struct Auto<A, B> { A a; B b; }
+public struct Triple<A, B> { A a; B b; A c; }
+public struct Second<A, B> { B b; }
+[InlineArray(1)] public struct Array1<A, B> { Sequential<A, B> e; }
+[InlineArray(2)] public struct Array2<A, B> { Sequential<A, B> e; }
+[InlineArray(3)] [StructLayout(LayoutKind.Auto)] public struct AutoArray3<A, B> { Packed<A, B> e; }
+"""
+
+        Roslyn.compileAssembly "SizeCorpus" Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary [] [ source ]
+
+    /// What loading a type comes to.
+    [<RequireQualifiedAccess>]
+    type private Load =
+        | Loads
+        /// `IDS_CLASSLOAD_FIELDTOOLARGE`, naming this type.
+        | TooLarge of string
+        /// A `TypeLoadException` that says nothing but `COR_E_TYPELOAD`.
+        | BareTypeLoad
+        | OutOfMemory
+        /// Another `TypeLoadException`. The 32-bit sum of an auto-layout type's fields wraps, and what
+        /// is left can be nothing ("has zero size").
+        | Other of message : string
+
+    /// How large a type may be, and which of three ways CoreCLR refuses one that is too large, depend
+    /// on its layout and on which field is the large one.
+    [<Test>]
+    let ``an oversized type is refused as the host refuses it`` () : unit =
+        let host = Assembly.Load sizeCorpus
+        let image = readImage sizeCorpus
+
+        let arguments : (Type * TypeDefn) list =
+            [
+                typeof<byte>, TypeDefn.PrimitiveType PrimitiveType.Byte
+                typeof<int64>, TypeDefn.PrimitiveType PrimitiveType.Int64
+                typeof<string>, TypeDefn.PrimitiveType PrimitiveType.String
+                for name in
+                    [
+                        "Under"
+                        "RoundsToLimit"
+                        "AtLimit"
+                        "OverLimit"
+                        "UnderMaxAligned"
+                        "Max"
+                    ] do
+                    host.GetType (name, true), valueType (named image "" name) []
+            ]
+
+        let hostLoad (definition : Type) (args : Type[]) : Load =
+            try
+                definition.MakeGenericType args |> ignore<Type>
+                Load.Loads
+            with
+            | :? OutOfMemoryException -> Load.OutOfMemory
+            | :? TypeLoadException as e when e.TypeName = "" -> Load.BareTypeLoad
+            | :? TypeLoadException as e when e.Message.StartsWith ("Size of field of type", StringComparison.Ordinal) ->
+                Load.TooLarge e.TypeName
+            | :? TypeLoadException as e -> Load.Other e.Message
+
+        let seen = System.Collections.Generic.HashSet<Load> ()
+        let unmodelled = ResizeArray<string> ()
+        let mutable context = contextOver image
+        let wrong = ResizeArray<string> ()
+
+        for name in
+            [
+                "Sequential`2"
+                "Packed`2"
+                "Sized`2"
+                "Auto`2"
+                "Triple`2"
+                "Second`2"
+                "Array1`2"
+                "Array2`2"
+                "AutoArray3`2"
+            ] do
+            for hostA, a in arguments do
+                for hostB, b in arguments do
+                    let handle, afterwards =
+                        concretize image (valueType (named image "" name) [ a ; b ]) context
+
+                    context <- afterwards
+
+                    let expected = hostLoad (host.GetType (name, true)) [| hostA ; hostB |]
+
+                    let nameOf (context : TypeLayoutContext) (handle : ConcreteTypeHandle) : string =
+                        (AllConcreteTypes.lookup handle context.ConcreteTypes |> Option.get).Name
+
+                    let actual =
+                        match TypeLayout.ofHandle hostLoader bct context handle with
+                        | Ok _, _ -> Some Load.Loads
+                        | Error (TypeLayoutFailure.Refused refusal), context ->
+                            match refusal with
+                            | TypeLayoutRefusal.Placement (declared, InstancePlacementRefusal.InstanceTooLarge)
+                            | TypeLayoutRefusal.InlineArray (declared, _, InlineArrayRefusal.TooLarge _) ->
+                                Some (Load.TooLarge (nameOf context declared))
+                            | TypeLayoutRefusal.Placement (_, InstancePlacementRefusal.OffsetTooLarge _) ->
+                                Some Load.BareTypeLoad
+                            | TypeLayoutRefusal.Placement (_, InstancePlacementRefusal.SizeOverflows) ->
+                                Some Load.OutOfMemory
+                            | TypeLayoutRefusal.Placement (_, InstancePlacementRefusal.Unmodelled _) ->
+                                unmodelled.Add $"%s{name}<%s{hostA.Name}, %s{hostB.Name}>"
+                                None
+                            | other -> failwith $"%s{name}: %O{other}"
+                        | Error other, _ -> failwith $"%s{name}: %O{other}"
+
+                    seen.Add expected |> ignore<bool>
+
+                    match actual with
+                    | Some actual when actual <> expected ->
+                        wrong.Add
+                            $"%s{name}<%s{hostA.Name}, %s{hostB.Name}>: the host gives %O{expected}, and the layout %O{actual}"
+                    | _ -> ()
+
+        if wrong.Count > 0 then
+            failwith (String.Join ("\n", wrong))
+
+        // Auto layout, declared or because of a reference, over two fields of the largest types: they
+        // come to nearly 2^32 bytes.
+        List.ofSeq unmodelled
+        |> shouldEqual
+            [
+                "Auto`2<UnderMaxAligned, UnderMaxAligned>"
+                "Auto`2<UnderMaxAligned, Max>"
+                "Auto`2<Max, UnderMaxAligned>"
+                "Auto`2<Max, Max>"
+                "Triple`2<UnderMaxAligned, String>"
+                "Triple`2<Max, String>"
+            ]
+
+        for expected in [ Load.Loads ; Load.TooLarge "Auto`2" ; Load.BareTypeLoad ; Load.OutOfMemory ] do
+            seen |> shouldContain expected
+
+    /// Types that a method only mentions must not stop the run that calls it.
+    [<Test>]
+    let ``preparing a type whose size overflows is not a failure`` () : unit =
+        let pair = named corelib "System.Collections.Generic" "KeyValuePair`2"
+
+        let both =
+            valueType pair [ TypeDefn.GenericTypeParameter 0 ; TypeDefn.GenericTypeParameter 0 ]
+
+        let string, context =
+            concretize corelib (TypeDefn.PrimitiveType PrimitiveType.String) (contextOver corelib)
+
+        let handle, context =
+            ((string, context), [ 1..40 ])
+            ||> List.fold (fun (held, context) _ -> concretizeOver [ held ] corelib both context)
+
+        TypeLayout.prepare hostLoader bct context.ConcreteTypes context.LoadedAssemblies [ handle ]
+        |> fun (outcome, _, _) -> outcome |> shouldEqual (Ok ())
+
+        match TypeLayout.ofHandle hostLoader bct context handle with
+        | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.Placement (declared,
+                                                                         InstancePlacementRefusal.InstanceTooLarge))),
+          _ -> declared |> shouldNotEqual handle
+        | other, _ -> failwith $"expected a pair too large to load, got %O{other}"
+
+    /// `0x18` in `TypeAttributes.LayoutMask` denotes no layout. No tool writes it, so it is patched in.
+    [<Test>]
+    let ``preparing a type with invalid layout bits is not a failure`` () : unit =
+        let image =
+            let patched = Array.copy sizeCorpus
+
+            use pe =
+                new System.Reflection.PortableExecutable.PEReader (ImmutableArray.Create<byte> sizeCorpus)
+
+            let reader = pe.GetMetadataReader ()
+
+            let row =
+                reader.TypeDefinitions
+                |> Seq.find (fun handle -> reader.GetString (reader.GetTypeDefinition handle).Name = "Under")
+                |> fun handle -> MetadataTokens.GetRowNumber (TypeDefinitionHandle.op_Implicit handle : EntityHandle)
+
+            // `Flags` is the first column of a TypeDef row.
+            let flags =
+                pe.PEHeaders.MetadataStartOffset
+                + reader.GetTableMetadataOffset TableIndex.TypeDef
+                + (row - 1) * reader.GetTableRowSize TableIndex.TypeDef
+
+            patched.[flags] <- patched.[flags] ||| 0x18uy
+            patched
+
+        Assert.Throws<TypeLoadException> (fun () -> Assembly.Load(image).GetType ("Under", true) |> ignore<Type>)
+        |> ignore<TypeLoadException>
+
+        let image = readImage image
+
+        let handle, context =
+            concretize image (valueType (named image "" "Under") []) (contextOver image)
+
+        TypeLayout.prepare hostLoader bct context.ConcreteTypes context.LoadedAssemblies [ handle ]
+        |> fun (outcome, _, _) -> outcome |> shouldEqual (Ok ())
+
+        match TypeLayout.ofHandle hostLoader bct context handle with
+        | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.InvalidLayoutMask _)), _ -> ()
+        | other, _ -> failwith $"expected the layout bits to be refused, got %O{other}"
