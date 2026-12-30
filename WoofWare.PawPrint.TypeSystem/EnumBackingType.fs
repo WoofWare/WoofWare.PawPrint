@@ -222,3 +222,41 @@ module internal EnumBackingType =
                 resolveEnum loggerFactory dotnetRuntimeDirs baseClassTypes state Set.empty handle
 
             state, result |> Result.map Some
+
+    /// The primitive a closed type that is a primitive or an enum is stored as, and `None` for any other
+    /// type: CoreCLR's `TypeHandle::GetVerifierCorElementType`, where that is a primitive.
+    let storedPrimitive
+        (loggerFactory : ILoggerFactory)
+        (dotnetRuntimeDirs : AssemblySource)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : TypeSystemState)
+        (handle : ConcreteTypeHandle)
+        : TypeSystemState * Result<PrimitiveType option, TypeBindingFailure>
+        =
+        match handle with
+        | ConcretePrimitive state.ConcreteTypes primitive -> state, Ok (Some primitive)
+        | ConcreteTypeHandle.Concrete _ -> tryResolve loggerFactory dotnetRuntimeDirs baseClassTypes state handle
+        | _ -> state, Ok None
+
+    /// CoreCLR's `GetNormalizedIntegralArrayElementType` (array.cpp): signedness is ignored, and nothing
+    /// else, so two value types stored as primitives are interchangeable as the elements of arrays, byrefs
+    /// and pointers exactly when these are equal (`TypeDesc::CanCastParam`, ECMA-335 III.8.7).
+    let ignoringSign (primitive : PrimitiveType) : PrimitiveType =
+        match primitive with
+        | PrimitiveType.Byte -> PrimitiveType.SByte
+        | PrimitiveType.UInt16 -> PrimitiveType.Int16
+        | PrimitiveType.UInt32 -> PrimitiveType.Int32
+        | PrimitiveType.UInt64 -> PrimitiveType.Int64
+        | PrimitiveType.UIntPtr -> PrimitiveType.IntPtr
+        | PrimitiveType.SByte
+        | PrimitiveType.Int16
+        | PrimitiveType.Int32
+        | PrimitiveType.Int64
+        | PrimitiveType.IntPtr
+        | PrimitiveType.Boolean
+        | PrimitiveType.Char
+        | PrimitiveType.Single
+        | PrimitiveType.Double
+        | PrimitiveType.String
+        | PrimitiveType.Object
+        | PrimitiveType.TypedReference -> primitive

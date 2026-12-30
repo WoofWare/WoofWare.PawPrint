@@ -1567,7 +1567,7 @@ module IlMachineRuntimeMetadata =
     /// It is narrower than it first looks:
     ///   - ECMA-335's verification types collapse signedness (`int32` and `uint32` share one), but
     ///     this does not: `(uint)(object)1` raises InvalidCastException on a real runtime;
-    ///   - the array-element rule (`CanCastParam`, via `valueElementNormalisedIdentity` below)
+    ///   - the array-element rule (`CanCastParam`, in `TypeAssignability`)
     ///     *does* collapse signedness, which is why `(uint[])(object)new int[1]` succeeds while the
     ///     scalar cast fails. Do not reach for that helper here — the two rules differ.
     ///
@@ -2043,40 +2043,17 @@ module IlMachineRuntimeMetadata =
             : IlMachineState * PrimitiveType option
             =
             match target with
-            | RuntimeTypeHandleTarget.Closed (ConcretePrimitive state.TypeSystem.ConcreteTypes primitive) ->
-                state, Some primitive
-            | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as handle) ->
-                let typeSystem, backing =
-                    EnumBackingType.tryResolve
+            | RuntimeTypeHandleTarget.Closed handle ->
+                let typeSystem, stored =
+                    EnumBackingType.storedPrimitive
                         loggerFactory
                         state.DotnetRuntimeDirs
                         baseClassTypes
                         state.TypeSystem
                         handle
 
-                state.WithTypeSystem typeSystem, BindingStop.bound backing
+                state.WithTypeSystem typeSystem, BindingStop.bound stored
             | _ -> backingOfOpenEnum state target
-
-        // `GetNormalizedIntegralArrayElementType` (array.cpp): signedness is ignored, and nothing else.
-        let ignoringSign (primitive : PrimitiveType) : PrimitiveType =
-            match primitive with
-            | PrimitiveType.Byte -> PrimitiveType.SByte
-            | PrimitiveType.UInt16 -> PrimitiveType.Int16
-            | PrimitiveType.UInt32 -> PrimitiveType.Int32
-            | PrimitiveType.UInt64 -> PrimitiveType.Int64
-            | PrimitiveType.UIntPtr -> PrimitiveType.IntPtr
-            | PrimitiveType.SByte
-            | PrimitiveType.Int16
-            | PrimitiveType.Int32
-            | PrimitiveType.Int64
-            | PrimitiveType.IntPtr
-            | PrimitiveType.Boolean
-            | PrimitiveType.Char
-            | PrimitiveType.Single
-            | PrimitiveType.Double
-            | PrimitiveType.String
-            | PrimitiveType.Object
-            | PrimitiveType.TypedReference -> primitive
 
         // A type variable's metadata (for its flag-style constraints) and its declared
         // constraints as targets.
@@ -2293,7 +2270,8 @@ module IlMachineRuntimeMetadata =
             let state, toStored = storedPrimitive state ``to``
 
             match fromStored, toStored with
-            | Some fromStored, Some toStored -> state, ignoringSign fromStored = ignoringSign toStored
+            | Some fromStored, Some toStored ->
+                state, EnumBackingType.ignoringSign fromStored = EnumBackingType.ignoringSign toStored
             | None, _
             | _, None -> state, false
 
