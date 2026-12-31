@@ -1,0 +1,559 @@
+namespace WoofWare.PawPrint.Test
+
+open System
+open System.Collections.Immutable
+open System.IO
+open System.Reflection
+open System.Reflection.Emit
+open System.Reflection.Metadata
+open System.Reflection.Metadata.Ecma335
+open FsUnitTyped
+open NUnit.Framework
+open WoofWare.PawPrint
+
+/// `TypeLayout`, asked about types directly: nothing here zeroes a value except to compare the two.
+/// `TestNominalAlignment` holds the answers to the host's over CoreLib, by way of the zero values the
+/// interpreter builds from them.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+module TestTypeLayout =
+
+    let private loggerFactory = snd (LoggerFactory.makeTest ())
+
+    let private corelib : DumpedAssembly =
+        Assembly.readFile loggerFactory HostImage.coreLibPath
+
+    let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
+
+    let private hostLoader : IAssemblyLoad =
+        TypeResolution.directoryLoader loggerFactory [ Path.GetDirectoryName HostImage.coreLibPath ]
+
+    let private readImage (image : byte[]) : DumpedAssembly =
+        use stream = new MemoryStream (image)
+        AssemblyApi.read loggerFactory None stream
+
+    let private contextOver (assembly : DumpedAssembly) : TypeLayoutContext =
+        let assemblies =
+            List.distinctBy (fun (a : DumpedAssembly) -> a.DefinitionFullName) [ corelib ; assembly ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) assemblies
+
+        TypeLayoutContext.make (Corelib.concretizeAll loaded bct AllConcreteTypes.Empty) loaded
+
+    /// Concretize `ty`, in which `!i` is the `i`th of `typeArguments`.
+    let private concretizeOver
+        (typeArguments : ConcreteTypeHandle list)
+        (assembly : DumpedAssembly)
+        (ty : TypeDefn)
+        (context : TypeLayoutContext)
+        : ConcreteTypeHandle * TypeLayoutContext
+        =
+        let handle, concretization =
+            TypeConcretization.concretizeType
+                {
+                    ConcreteTypes = context.ConcreteTypes
+                    LoadedAssemblies = context.LoadedAssemblies
+                    BaseTypes = bct
+                }
+                hostLoader
+                assembly.DefinitionFullName
+                (ImmutableArray.CreateRange typeArguments)
+                ImmutableArray.Empty
+                ty
+
+        BindingResult.value handle,
+        TypeLayoutContext.withTypes concretization.ConcreteTypes concretization.LoadedAssemblies context
+
+    let private concretize
+        (assembly : DumpedAssembly)
+        (ty : TypeDefn)
+        (context : TypeLayoutContext)
+        : ConcreteTypeHandle * TypeLayoutContext
+        =
+        concretizeOver [] assembly ty context
+
+    let private valueType (ti : TypeInfo<GenericParamFromMetadata, TypeDefn>) (args : TypeDefn list) : TypeDefn =
+        let definition = TypeDefn.FromDefinition (ti.Identity, SignatureTypeKind.ValueType)
+
+        match args with
+        | [] -> definition
+        | args -> TypeDefn.GenericInstantiation (definition, ImmutableArray.CreateRange args)
+
+    let private named (assembly : DumpedAssembly) (ns : string) (name : string) =
+        assembly.TryGetTopLevelTypeDef ns name
+        |> Option.defaultWith (fun () -> failwith $"expected %s{ns}.%s{name} in %s{assembly.DefinitionFullName}")
+
+    /// Every value type CoreLib defines, a generic one at each of these for all of its parameters.
+    let private corelibValueTypes : TypeDefn list =
+        let loaded = (contextOver corelib).LoadedAssemblies
+
+        corelib.TypeDefs
+        |> Seq.map _.Value
+        |> Seq.filter (LoadedTypeInfo.isValueType bct loaded)
+        |> Seq.sortBy (fun ti ->
+            MetadataTokens.GetRowNumber (TypeDefinitionHandle.op_Implicit ti.TypeDefHandle : EntityHandle)
+        )
+        |> Seq.collect (fun ti ->
+            if ti.Generics.IsEmpty then
+                [ valueType ti [] ]
+            else
+                [ PrimitiveType.Object ; PrimitiveType.Int64 ; PrimitiveType.Byte ]
+                |> List.map (fun arg -> List.replicate ti.Generics.Length (TypeDefn.PrimitiveType arg) |> valueType ti)
+        )
+        |> List.ofSeq
+
+    /// What `MethodState` and the byref walks rely on: they have nowhere to put a type registered or
+    /// an assembly loaded while they lay something out.
+    [<Test>]
+    let ``once prepared, a layout needs nothing loaded or registered`` () : unit =
+        let context = contextOver corelib
+
+        let handles, context =
+            (context, corelibValueTypes)
+            ||> List.mapFold (fun context ty -> concretize corelib ty context)
+
+        let outcome, concreteTypes, loaded =
+            TypeLayout.prepare hostLoader bct context.ConcreteTypes context.LoadedAssemblies handles
+
+        BindingResult.value outcome
+
+        // A vacuity guard: preparing did find types to register.
+        (concreteTypes = context.ConcreteTypes) |> shouldEqual false
+
+        let mutable laidOut = 0
+
+        for handle in handles do
+            match
+                TypeLayout.ofHandle
+                    IAssemblyLoad.alreadyLoadedOnly
+                    bct
+                    (TypeLayoutContext.make concreteTypes loaded)
+                    handle
+            with
+            | Ok _, after ->
+                laidOut <- laidOut + 1
+
+                if after.ConcreteTypes <> concreteTypes then
+                    failwith $"laying out %O{handle} registered a type that preparing its layout had not"
+            | Error failure, _ -> failwith $"%O{handle} was prepared, but has no layout: %O{failure}"
+
+        laidOut |> shouldBeGreaterThan 500
+
+    /// A layout classifies a field's type from metadata, and `CliType.FieldShape` from the cell that
+    /// holds it. An object's fields are placed by the second, so the two must place alike.
+    [<Test>]
+    let ``placing a type's zeroed fields as cells gives the type's layout`` () : unit =
+        let mutable compared = 0
+
+        (contextOver corelib, corelibValueTypes)
+        ||> List.fold (fun context ty ->
+            let handle, context = concretize corelib ty context
+
+            match TypeLayout.ofHandle hostLoader bct context handle with
+            | Error failure, _ -> failwith $"%O{handle} has no layout: %O{failure}"
+            | Ok (TypeLayout.Cell _), context -> context
+            | Ok (TypeLayout.ValueType layout), context ->
+                let zeroOf (ty : ConcreteTypeHandle) : CliType =
+                    let zero, _, _ =
+                        CliType.zeroOf
+                            IAssemblyLoad.alreadyLoadedOnly
+                            context.ConcreteTypes
+                            context.LoadedAssemblies
+                            bct
+                            ty
+
+                    zero
+
+                CliType.FieldShape (zeroOf handle) |> shouldEqual layout.Shape
+
+                let cells : CliField list =
+                    layout.Fields
+                    |> List.collect (fun field ->
+                        List.init
+                            layout.Repeat
+                            (fun index ->
+                                let definition = field.Definition
+
+                                {
+                                    Id =
+                                        FieldId.inlineArrayElement
+                                            handle
+                                            (ComparableFieldDefinitionHandle.Make definition.Handle)
+                                            definition.Name
+                                            index
+                                    Name = FieldId.inlineArrayElementName definition.Name index
+                                    Contents = zeroOf field.Type
+                                    Offset = definition.Offset
+                                    Type = field.Type
+                                    MarshallingDescriptor = definition.MarshallingDescriptor
+                                }
+                            )
+                    )
+
+                let placed =
+                    CliValueType.OfFields bct context.ConcreteTypes handle layout.Facts cells
+
+                CliValueType.SizeOf placed |> shouldEqual layout.Shape.Size
+
+                for field in layout.Fields do
+                    let id = FieldId.metadata handle field.Definition.Handle field.Definition.Name
+
+                    CliValueType.GetFieldLayoutById id placed
+                    |> shouldEqual (field.Offset, field.Layout.Shape.Size.Size)
+
+                    compared <- compared + 1
+
+                context
+        )
+        |> ignore<TypeLayoutContext>
+
+        compared |> shouldBeGreaterThan 1000
+
+    /// Walking the fields as a tree would visit 2^22 of them here.
+    [<Test>]
+    let ``every occurrence of a type shares one layout`` () : unit =
+        let pair = named corelib "System.Collections.Generic" "KeyValuePair`2"
+        let depth = 22
+
+        let string, context =
+            concretize corelib (TypeDefn.PrimitiveType PrimitiveType.String) (contextOver corelib)
+
+        // Built from handles, since spelling the whole type out would be a tree of the same size.
+        let handle, context =
+            let both =
+                valueType pair [ TypeDefn.GenericTypeParameter 0 ; TypeDefn.GenericTypeParameter 0 ]
+
+            ((string, context), [ 1..depth ])
+            ||> List.fold (fun (held, context) _ -> concretizeOver [ held ] corelib both context)
+
+        let rec check (depth : int) (layout : TypeLayout) : unit =
+            match layout with
+            | TypeLayout.Cell cell ->
+                depth |> shouldEqual 0
+                cell |> shouldEqual StorageCell.ObjectReference
+            | TypeLayout.ValueType layout ->
+                layout.Shape.Size.Size |> shouldEqual (8 <<< depth)
+
+                match layout.Fields with
+                | [ first ; second ] ->
+                    Object.ReferenceEquals (first.Layout, second.Layout) |> shouldEqual true
+                    check (depth - 1) first.Layout
+                | fields -> failwith $"expected a pair to have two fields, got %d{fields.Length}"
+
+        match TypeLayout.ofHandle hostLoader bct context handle with
+        | Ok layout, _ -> check depth layout
+        | Error failure, _ -> failwith $"%O{failure}"
+
+    /// A struct `Direct` which holds a `Direct`, and structs `First` and `Second` which hold each
+    /// other. C# refuses to compile any of them.
+    let private selfContaining : byte[] =
+        let builder =
+            PersistedAssemblyBuilder (AssemblyName "SelfContaining", typeof<obj>.Assembly)
+
+        let modul = builder.DefineDynamicModule "SelfContaining"
+
+        let define (name : string) : TypeBuilder =
+            modul.DefineType (
+                name,
+                TypeAttributes.Public
+                ||| TypeAttributes.SequentialLayout
+                ||| TypeAttributes.Sealed,
+                typeof<ValueType>
+            )
+
+        let direct = define "Direct"
+        let first = define "First"
+        let second = define "Second"
+
+        for holder, held in [ direct, direct ; first, second ; second, first ] do
+            holder.DefineField ("Held", held, FieldAttributes.Public)
+            |> ignore<FieldBuilder>
+
+        for ty in [ direct ; first ; second ] do
+            ty.CreateType () |> ignore<Type>
+
+        use stream = new MemoryStream ()
+        builder.Save stream
+        stream.ToArray ()
+
+    [<Test>]
+    let ``a value type that contains itself has no layout`` () : unit =
+        let host = Assembly.Load selfContaining
+        let image = readImage selfContaining
+
+        for name in [ "Direct" ; "First" ; "Second" ] do
+            Assert.Throws<TypeLoadException> (fun () -> host.GetType (name, true) |> ignore<Type>)
+            |> ignore<TypeLoadException>
+
+            let handle, context =
+                concretize image (valueType (named image "" name) []) (contextOver image)
+
+            match TypeLayout.ofHandle hostLoader bct context handle with
+            | Error (TypeLayoutFailure.Unbound failure), _ ->
+                TypeBindingFailure.describe failure
+                |> shouldContainText "holds another by value"
+            | other, _ -> failwith $"expected %s{name} to be refused for containing itself, got %O{other}"
+
+    /// Types that a method only mentions must not stop the run that calls it.
+    [<Test>]
+    let ``preparing a type whose size overflows is not a failure`` () : unit =
+        let pair = named corelib "System.Collections.Generic" "KeyValuePair`2"
+
+        let both =
+            valueType pair [ TypeDefn.GenericTypeParameter 0 ; TypeDefn.GenericTypeParameter 0 ]
+
+        let string, context =
+            concretize corelib (TypeDefn.PrimitiveType PrimitiveType.String) (contextOver corelib)
+
+        let handle, context =
+            ((string, context), [ 1..40 ])
+            ||> List.fold (fun (held, context) _ -> concretizeOver [ held ] corelib both context)
+
+        TypeLayout.prepare hostLoader bct context.ConcreteTypes context.LoadedAssemblies [ handle ]
+        |> fun (outcome, _, _) -> outcome |> shouldEqual (Ok ())
+
+        match TypeLayout.ofHandle hostLoader bct context handle with
+        | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.Placement (declared,
+                                                                         InstancePlacementRefusal.InstanceTooLarge))),
+          _ -> declared |> shouldNotEqual handle
+        | other, _ -> failwith $"expected a pair too large to load, got %O{other}"
+
+    /// `0x18` in `TypeAttributes.LayoutMask`, which .NET 10 gives no meaning, and .NET 11 one only beside
+    /// an `ExtendedLayoutAttribute`. The compiler here writes neither, so the bits are patched in.
+    [<Test>]
+    let ``preparing a type with extended layout is not a failure`` () : unit =
+        let image =
+            let compiled =
+                Roslyn.compileAssembly
+                    "ExtendedLayout"
+                    Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                    []
+                    [ "public struct Extended { byte b; }" ]
+
+            let patched = Array.copy compiled
+
+            use pe =
+                new System.Reflection.PortableExecutable.PEReader (ImmutableArray.Create<byte> compiled)
+
+            let reader = pe.GetMetadataReader ()
+
+            let row =
+                reader.TypeDefinitions
+                |> Seq.find (fun handle -> reader.GetString (reader.GetTypeDefinition handle).Name = "Extended")
+                |> fun handle -> MetadataTokens.GetRowNumber (TypeDefinitionHandle.op_Implicit handle : EntityHandle)
+
+            // `Flags` is the first column of a TypeDef row.
+            let flags =
+                pe.PEHeaders.MetadataStartOffset
+                + reader.GetTableMetadataOffset TableIndex.TypeDef
+                + (row - 1) * reader.GetTableRowSize TableIndex.TypeDef
+
+            patched.[flags] <- patched.[flags] ||| 0x18uy
+            patched
+
+        Assert.Throws<TypeLoadException> (fun () -> Assembly.Load(image).GetType ("Extended", true) |> ignore<Type>)
+        |> ignore<TypeLoadException>
+
+        let image = readImage image
+
+        let handle, context =
+            concretize image (valueType (named image "" "Extended") []) (contextOver image)
+
+        TypeLayout.prepare hostLoader bct context.ConcreteTypes context.LoadedAssemblies [ handle ]
+        |> fun (outcome, _, _) -> outcome |> shouldEqual (Ok ())
+
+        match TypeLayout.ofHandle hostLoader bct context handle with
+        | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.ExtendedLayout _)), _ -> ()
+        | other, _ -> failwith $"expected the layout bits to be refused, got %O{other}"
+
+    /// An enum which is an inline array of three of its integer. C# will not put the attribute on one.
+    [<Test>]
+    let ``preparing a struct holding an enum of another size is not a failure`` () : unit =
+        let bytes =
+            let builder =
+                PersistedAssemblyBuilder (AssemblyName "WideEnum", typeof<obj>.Assembly)
+
+            let modul = builder.DefineDynamicModule "WideEnum"
+
+            let wide =
+                modul.DefineType (
+                    "Wide",
+                    TypeAttributes.Public ||| TypeAttributes.AutoLayout ||| TypeAttributes.Sealed,
+                    typeof<Enum>
+                )
+
+            CustomAttributeBuilder (
+                typeof<System.Runtime.CompilerServices.InlineArrayAttribute>.GetConstructor [| typeof<int> |],
+                [| box 3 |]
+            )
+            |> wide.SetCustomAttribute
+
+            wide.DefineField (
+                "value__",
+                typeof<byte>,
+                FieldAttributes.Public
+                ||| FieldAttributes.SpecialName
+                ||| FieldAttributes.RTSpecialName
+            )
+            |> ignore<FieldBuilder>
+
+            let holder =
+                modul.DefineType (
+                    "Holder",
+                    TypeAttributes.Public ||| TypeAttributes.AutoLayout ||| TypeAttributes.Sealed,
+                    typeof<ValueType>
+                )
+
+            holder.DefineField ("Held", wide, FieldAttributes.Public)
+            |> ignore<FieldBuilder>
+
+            wide.CreateType () |> ignore<Type>
+            holder.CreateType () |> ignore<Type>
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray ()
+
+        let image = readImage bytes
+
+        // A vacuity guard: the emitter did write what makes the enum another size.
+        (named image "" "Wide").InlineArrayLength |> shouldEqual (Some 3)
+
+        let handle, context =
+            concretize image (valueType (named image "" "Holder") []) (contextOver image)
+
+        TypeLayout.prepare hostLoader bct context.ConcreteTypes context.LoadedAssemblies [ handle ]
+        |> fun (outcome, _, _) -> outcome |> shouldEqual (Ok ())
+
+        match TypeLayout.ofHandle hostLoader bct context handle with
+        | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.UnsupportedEnum _)), _ -> ()
+        | other, _ -> failwith $"expected the enum to be refused, got %O{other}"
+
+    /// Which failure a type gives must not depend on the order of its fields: a method that mentions a
+    /// type which does not bind is to fail, whatever else is wrong with the type.
+    [<Test>]
+    let ``a field that does not bind is reported past one whose layout is refused`` () : unit =
+        let missing =
+            Roslyn.compileAssembly
+                "NobodySuppliesThis"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                []
+                [ "public struct Absent { public int X; }" ]
+
+        let bytes =
+            Roslyn.compileAssembly
+                "HoldsBoth"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                [ Microsoft.CodeAnalysis.MetadataReference.CreateFromImage missing ]
+                [
+                    """
+using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential, Size = 0x7FFFFFFF)] public struct Max { byte b; }
+public struct TooLarge { Max m; byte b; }
+public struct Holds { public TooLarge First; public Absent Second; }
+"""
+                ]
+
+        let image = readImage bytes
+
+        let handle, context =
+            concretize image (valueType (named image "" "Holds") []) (contextOver image)
+
+        match TypeLayout.prepare hostLoader bct context.ConcreteTypes context.LoadedAssemblies [ handle ] with
+        | Error (TypeBindingFailure.AssemblyUnavailable _), _, _ -> ()
+        | other, _, _ -> failwith $"expected the missing assembly to be reported, got %O{other}"
+
+    /// Struct `S0` holds two `S1`s, which each hold two `S2`s, and so on, until the last holds an `S0`.
+    /// Following every occurrence would be 2^40 steps.
+    [<Test ; MaxTime 60000>]
+    let ``a cycle of many shared types is refused in good time`` () : unit =
+        let length = 40
+
+        let bytes =
+            let builder =
+                PersistedAssemblyBuilder (AssemblyName "SharedCycle", typeof<obj>.Assembly)
+
+            let modul = builder.DefineDynamicModule "SharedCycle"
+
+            let types =
+                Array.init
+                    length
+                    (fun i ->
+                        modul.DefineType (
+                            $"S%d{i}",
+                            TypeAttributes.Public
+                            ||| TypeAttributes.SequentialLayout
+                            ||| TypeAttributes.Sealed,
+                            typeof<ValueType>
+                        )
+                    )
+
+            for i in 0 .. length - 1 do
+                for name in [ "First" ; "Second" ] do
+                    types.[i].DefineField (name, types.[(i + 1) % length], FieldAttributes.Public)
+                    |> ignore<FieldBuilder>
+
+            for ty in types do
+                ty.CreateType () |> ignore<Type>
+
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray ()
+
+        let image = readImage bytes
+
+        let handles, context =
+            (contextOver image, [ 0 .. length - 1 ])
+            ||> List.mapFold (fun context i -> concretize image (valueType (named image "" $"S%d{i}") []) context)
+
+        (context, handles)
+        ||> List.fold (fun context handle ->
+            match TypeLayout.ofHandle hostLoader bct context handle with
+            | Error (TypeLayoutFailure.Unbound failure), context ->
+                TypeBindingFailure.describe failure
+                |> shouldContainText "holds another by value"
+
+                context
+            | other, _ -> failwith $"expected %O{handle} to be refused for containing itself, got %O{other}"
+        )
+        |> ignore<TypeLayoutContext>
+
+    [<Test>]
+    let ``an enum without exactly one instance field has no layout`` () : unit =
+        let bytes =
+            let builder =
+                PersistedAssemblyBuilder (AssemblyName "OddEnums", typeof<obj>.Assembly)
+
+            let modul = builder.DefineDynamicModule "OddEnums"
+
+            for name, fields in [ "NoFields", [] ; "TwoFields", [ "value__" ; "other" ] ] do
+                let ty =
+                    modul.DefineType (
+                        name,
+                        TypeAttributes.Public ||| TypeAttributes.AutoLayout ||| TypeAttributes.Sealed,
+                        typeof<Enum>
+                    )
+
+                for field in fields do
+                    ty.DefineField (field, typeof<int>, FieldAttributes.Public)
+                    |> ignore<FieldBuilder>
+
+                ty.CreateType () |> ignore<Type>
+
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray ()
+
+        let host = Assembly.Load bytes
+        let image = readImage bytes
+
+        for name in [ "NoFields" ; "TwoFields" ] do
+            Assert.Throws<TypeLoadException> (fun () -> host.GetType (name, true) |> ignore<Type>)
+            |> ignore<TypeLoadException>
+
+            let handle, context =
+                concretize image (valueType (named image "" name) []) (contextOver image)
+
+            match TypeLayout.ofHandle hostLoader bct context handle with
+            | Error (TypeLayoutFailure.Refused (TypeLayoutRefusal.UnsupportedEnum _)), _ -> ()
+            | other, _ -> failwith $"expected %s{name} to be refused, got %O{other}"
