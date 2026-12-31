@@ -106,10 +106,29 @@ type FieldInfo<'typeGeneric, 'fieldGeneric> =
     member this.HasFieldRVA = this.Attributes.HasFlag FieldAttributes.HasFieldRVA
     member this.IsStatic = this.Attributes.HasFlag FieldAttributes.Static
 
+    /// Whether this is a literal field that is not static, which ECMA-335 II.22.15 forbids. CoreCLR loads a
+    /// type with one, and gives the field no storage; PawPrint refuses to look at such a type's instance
+    /// fields (`IsStoredPerInstance`).
+    member this.IsInstanceLiteral : bool =
+        not this.IsStatic && this.Attributes.HasFlag FieldAttributes.Literal
+
     override this.ToString () : string =
         let assembly = AssemblyDefinitionName.simpleName this.DeclaringType.AssemblyFullName
 
         $"%s{assembly}.{this.DeclaringType.Name}.%s{this.Name}"
+
+    /// Why PawPrint refuses to look at the instance fields of the type declaring this field, for an
+    /// `IsInstanceLiteral` field.
+    member this.InstanceLiteralRefusal : string =
+        $"%O{this} is a literal field that is not static, which ECMA-335 II.22.15 forbids. CoreCLR loads its type and gives the field no storage; PawPrint does not model that"
+
+    /// Whether each instance of the declaring type holds this field, i.e. whether it is not static.
+    /// Fails for an `IsInstanceLiteral` field.
+    member this.IsStoredPerInstance : bool =
+        if this.IsInstanceLiteral then
+            failwith this.InstanceLiteralRefusal
+
+        not this.IsStatic
 
 [<RequireQualifiedAccess>]
 module FieldMarshalDescriptor =
