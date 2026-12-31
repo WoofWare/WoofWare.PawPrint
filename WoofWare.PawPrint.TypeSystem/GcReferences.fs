@@ -114,6 +114,14 @@ module GcReferences =
                 |||> StateResult.fold (fun currentState acc field ->
                     if field.IsStatic then
                         currentState, Ok acc
+                    elif field.IsInstanceLiteral then
+                        currentState,
+                        Error (
+                            TypeBindingFailure.Unmodelled
+                                {
+                                    Diagnostic = field.InstanceLiteralRefusal
+                                }
+                        )
                     else
                         match
                             TypeSystemState.concretizeType
@@ -161,8 +169,9 @@ module GcReferences =
 
     /// Whether storage of `handle` holds a managed reference or a byref, walking the fields of
     /// value types transitively: true for a reference type, an array or a byref, false for an
-    /// unmanaged pointer or a function pointer. A field on the way whose type does not bind is the
-    /// failure, returned with what loaded before it.
+    /// unmanaged pointer or a function pointer. A field on the way whose type does not bind, or
+    /// that PawPrint refuses (`FieldInfo.IsInstanceLiteral`), is the failure, returned with what loaded
+    /// before it.
     let containsReferences
         (loggerFactory : ILoggerFactory)
         (dotnetRuntimeDirs : AssemblySource)

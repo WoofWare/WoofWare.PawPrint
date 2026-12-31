@@ -5663,7 +5663,7 @@ module CliType =
 
             let vt =
                 typeDef.Fields
-                |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
+                |> List.filter _.IsStoredPerInstance
                 |> List.map (fun field ->
                     // Need to concretize the field type with the concrete type's generics
                     let fieldTypeDefn = field.Signature
