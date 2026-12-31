@@ -228,6 +228,16 @@ module TestByValueNesting =
 
         (name, zeroRefused) |> shouldEqual (name, expected)
 
+        let context = TypeLayoutContext.make state.ConcreteTypes state._LoadedAssemblies
+
+        let layoutRefused =
+            match TypeLayout.ofHandle loadAssembly bct context handle |> fst with
+            | Ok _ -> false
+            | Error (TypeLayoutFailure.Unbound failure) when isRefusal failure -> true
+            | Error failure -> failwith $"%s{name}: %O{failure}"
+
+        (name, layoutRefused) |> shouldEqual (name, expected)
+
         match
             GcReferences.containsReferences loggerFactory HostImage.runtimeDirs bct state handle
             |> snd
