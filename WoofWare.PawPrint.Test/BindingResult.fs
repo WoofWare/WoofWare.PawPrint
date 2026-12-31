@@ -28,9 +28,3 @@ module BindingResult =
         | Error failure ->
             failwith
                 $"expected the member reference to bind, but: %s{MemberReferenceInstantiation.describeFailure assy m failure}"
-
-    /// Fail the test where a walk that binds as it goes stopped at a failure.
-    let completed (failure : TypeBindingFailure option) : unit =
-        match failure with
-        | None -> ()
-        | Some failure -> failwith $"expected the walk to bind, but: %s{TypeBindingFailure.describe failure}"

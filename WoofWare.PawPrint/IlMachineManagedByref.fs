@@ -874,8 +874,8 @@ module IlMachineManagedByref =
         // The non-loading walk: this returns a bare `CliType`, so an updated
         // registry or load context would have to be dropped, and dropping the registry would
         // leave the returned value's `FieldId`s dangling. The precondition is discharged
-        // upstream by `Concretization.concretizeMethod`'s priming sweep; should a reinterpret
-        // target ever escape that sweep, this raises rather than silently re-reading the
+        // upstream by `Concretization.concretizeMethod`, which prepares every layout it can foresee
+        // (`TypeLayout.prepare`); should a reinterpret target ever escape that, this raises rather than silently re-reading the
         // assembly and throwing the result away. See `IAssemblyLoad.alreadyLoadedOnly`.
         CliType.zeroOf
             IAssemblyLoad.alreadyLoadedOnly
