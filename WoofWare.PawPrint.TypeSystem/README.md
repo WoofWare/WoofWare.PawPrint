@@ -7,9 +7,10 @@ Consider this to be unstable for now; it's pre-1.0 for a reason.
 `WoofWare.PawPrint.TypeSystem` is there to define what the runtime builds when it gets a definition from `WoofWare.PawPrint.Loader`.
 For example, it handles the concrete instantiation of generics, and the layout of method tables.
 
-It answers four kinds of question:
+It answers five kinds of question:
 
 * the precise concrete type or method denoted by a generic type or method once it's been instantiated
+* how a value type is laid out: its size and alignment, and where each instance field goes
 * what a type's method table holds: which slot each method owns, what each slot holds once
   MethodImpls are applied, and which slot implements each interface method
 * which method gets run by a given call, including the dispatch of `constrained.` calls and virtual/interface methods,

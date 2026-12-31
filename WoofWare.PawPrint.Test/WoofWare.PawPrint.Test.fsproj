@@ -242,6 +242,7 @@
     <Compile Include="TestFieldBlittability.fs" />
     <Compile Include="TestStructLayoutFacts.fs" />
     <Compile Include="TestInstancePlacement.fs" />
+    <Compile Include="TestTypeLayout.fs" />
     <Compile Include="TestEnumBackingType.fs" />
     <Compile Include="TestTypeLoadValidity.fs" />
     <Compile Include="TestArrayInterfaceMap.fs" />
