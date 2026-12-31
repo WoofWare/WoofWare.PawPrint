@@ -533,6 +533,7 @@ module TestTypeLoadValidity =
             | TypeLoadRefusal.WrongArity (definition, _, _) ->
                 Outcome.TypeLoad (Rule.WrongArity, typeName assemblies definition)
             | TypeLoadRefusal.UninstantiatedDefinition definition
+            | TypeLoadRefusal.HoldsItself definition
             | TypeLoadRefusal.CircularBaseType definition ->
                 Outcome.TypeLoad (Rule.General, typeName assemblies definition)
             | TypeLoadRefusal.InvalidArray refusal ->

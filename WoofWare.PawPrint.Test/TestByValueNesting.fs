@@ -1,0 +1,311 @@
+namespace WoofWare.PawPrint.Test
+
+open System
+open System.Collections.Generic
+open System.Collections.Immutable
+open System.IO
+open System.Reflection
+open System.Reflection.Emit
+open System.Reflection.Metadata
+open FsUnitTyped
+open NUnit.Framework
+open WoofWare.PawPrint
+
+/// The walks over the fields a value type holds by value, on generic structs that hold a value of
+/// themselves. C# refuses to compile one, and CoreCLR refuses to load it. A walk with nothing to stop it
+/// overflows the stack on one whose every step names a new instantiation, which ends the test host.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+module TestByValueNesting =
+
+    /// The type of a field of a generated struct.
+    [<RequireQualifiedAccess>]
+    type private FieldType =
+        | Int
+        /// The declaring struct's type parameter at this index.
+        | Variable of int
+        | ArrayOf of FieldType
+        /// The struct of this name, at these arguments.
+        | Struct of string * FieldType list
+
+    type private Struct =
+        {
+            Name : string
+            Arity : int
+            Fields : FieldType list
+        }
+
+    /// Whether the struct called `name`, with every argument `int`, holds a value of itself: the
+    /// obvious walk over its instantiations, which gives up at a depth no legal type here comes near.
+    let private holdsItself (structs : Map<string, Struct>) (name : string) : bool =
+        // Closed types, each once, so that equal ones have equal numbers.
+        let interned = Dictionary<string * int list, int> ()
+        let contents = Dictionary<int, string * int list> ()
+
+        let intern (key : string * int list) : int =
+            match interned.TryGetValue key with
+            | true, id -> id
+            | false, _ ->
+                let id = interned.Count
+                interned.[key] <- id
+                contents.[id] <- key
+                id
+
+        let rec close (arguments : int list) (fieldType : FieldType) : int =
+            match fieldType with
+            | FieldType.Int -> intern ("int", [])
+            | FieldType.Variable index -> arguments.[index]
+            | FieldType.ArrayOf element -> intern ("[]", [ close arguments element ])
+            | FieldType.Struct (name, fields) -> intern (name, fields |> List.map (close arguments))
+
+        let finite = HashSet<int> ()
+
+        let rec go (path : Set<int>) (id : int) : bool =
+            let name, arguments = contents.[id]
+
+            match Map.tryFind name structs with
+            | None -> false
+            | Some _ when finite.Contains id -> false
+            | Some _ when path.Contains id || path.Count > 300 -> true
+            | Some definition ->
+                let holdsItself =
+                    definition.Fields
+                    |> List.exists (fun field -> go (path.Add id) (close arguments field))
+
+                if not holdsItself then
+                    finite.Add id |> ignore<bool>
+
+                holdsItself
+
+        go Set.empty (intern (name, List.replicate structs.[name].Arity (intern ("int", []))))
+
+    let private emit (assemblyName : string) (structs : Struct list) : byte[] =
+        let builder =
+            PersistedAssemblyBuilder (AssemblyName assemblyName, typeof<obj>.Assembly)
+
+        let modul = builder.DefineDynamicModule assemblyName
+
+        let defined =
+            structs
+            |> List.map (fun definition ->
+                let t =
+                    modul.DefineType (
+                        definition.Name,
+                        TypeAttributes.Public
+                        ||| TypeAttributes.Sealed
+                        ||| TypeAttributes.SequentialLayout,
+                        typeof<ValueType>
+                    )
+
+                let parameters =
+                    t.DefineGenericParameters (Array.init definition.Arity (fun i -> $"T%d{i}"))
+                    |> Array.map (fun parameter -> parameter :> Type)
+
+                definition.Name, (definition, t, parameters)
+            )
+            |> Map.ofList
+
+        for KeyValue (_, (definition, t, parameters)) in defined do
+            let rec typeOf (fieldType : FieldType) : Type =
+                match fieldType with
+                | FieldType.Int -> typeof<int>
+                | FieldType.Variable index -> parameters.[index]
+                | FieldType.ArrayOf element -> (typeOf element).MakeArrayType ()
+                | FieldType.Struct (name, arguments) ->
+                    let _, named, _ = defined.[name]
+                    named.MakeGenericType (arguments |> List.map typeOf |> Array.ofList)
+
+            definition.Fields
+            |> List.iteri (fun i field ->
+                t.DefineField ($"F%d{i}", typeOf field, FieldAttributes.Public)
+                |> ignore<FieldBuilder>
+            )
+
+        for KeyValue (_, (_, t, _)) in defined do
+            t.CreateType () |> ignore<Type>
+
+        use image = new MemoryStream ()
+        builder.Save image
+        image.ToArray ()
+
+    let private loggerFactory = LoggerFactory.makeTest () |> snd
+
+    let private corelib : DumpedAssembly =
+        Assembly.readFile loggerFactory HostImage.coreLibPath
+
+    let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
+
+    /// Each of `structs` with every argument `int`, and a state in which they are all registered.
+    let private load
+        (assemblyName : string)
+        (structs : Struct list)
+        : TypeSystemState * (Struct * ConcreteTypeHandle) list
+        =
+        let assembly =
+            use image = new MemoryStream (emit assemblyName structs)
+            Assembly.read loggerFactory (Some $"%s{assemblyName}.dll") image
+
+        let state =
+            ((TypeSystemState.Empty HostImage.nativeRuntime).WithLoadedAssembly corelib).WithLoadedAssembly assembly
+
+        let state =
+            { state with
+                ConcreteTypes = Corelib.concretizeAll state._LoadedAssemblies bct AllConcreteTypes.Empty
+            }
+
+        let handles, state =
+            (state, structs)
+            ||> List.mapFold (fun state definition ->
+                let identity =
+                    (assembly.TryGetTopLevelTypeDef "" definition.Name
+                     |> Option.defaultWith (fun () -> failwith $"%s{definition.Name} was not emitted"))
+                        .Identity
+
+                let state, handle =
+                    TypeSystemState.concretizeType
+                        loggerFactory
+                        HostImage.runtimeDirs
+                        bct
+                        state
+                        assembly.DefinitionFullName
+                        ImmutableArray.Empty
+                        ImmutableArray.Empty
+                        (TypeDefn.GenericInstantiation (
+                            TypeDefn.FromDefinition (identity, SignatureTypeKind.ValueType),
+                            ImmutableArray.CreateRange (
+                                List.replicate definition.Arity (TypeDefn.PrimitiveType PrimitiveType.Int32)
+                            )
+                        ))
+                    |> BindingResult.bound
+
+                (definition, handle), state
+            )
+
+        state, handles
+
+    let private refusalText : string = "one of its fields holds a value of it"
+
+    /// Whether each walk refuses `handle` as holding itself. Any other failure fails the test.
+    let private check (state : TypeSystemState) (handle : ConcreteTypeHandle) (expected : bool) (name : string) : unit =
+        let loadAssembly =
+            TypeResolution.directoryLoader loggerFactory HostImage.runtimeDirs
+
+        // Loading what a layout needs ends, and leaves the refusal to whatever needs the layout.
+        let assemblies, concreteTypes, failure =
+            Concretization.ensureBaseAssembliesLoadedForConcreteHandle
+                loadAssembly
+                bct
+                (HashSet ())
+                state._LoadedAssemblies
+                state.ConcreteTypes
+                handle
+
+        BindingResult.completed failure
+
+        let zeroRefused =
+            try
+                CliType.zeroOf loadAssembly concreteTypes assemblies bct handle
+                |> ignore<CliType * AllConcreteTypes * LoadedAssemblies>
+
+                false
+            with e when e.Message.Contains refusalText ->
+                true
+
+        (name, zeroRefused) |> shouldEqual (name, expected)
+
+        match
+            GcReferences.containsReferences loggerFactory HostImage.runtimeDirs bct state handle
+            |> snd
+        with
+        // It stops at the first reference it finds, so may never reach the field that makes the type endless.
+        | Ok true -> ()
+        | Ok false -> (name, false) |> shouldEqual (name, expected)
+        | Error (TypeBindingFailure.Refused (TypeLoadRefusal.HoldsItself _)) ->
+            (name, true) |> shouldEqual (name, expected)
+        | Error failure -> failwith $"%s{name}: %s{TypeBindingFailure.describe failure}"
+
+    let private generic (name : string) (argument : FieldType) : FieldType = FieldType.Struct (name, [ argument ])
+
+    let private t : FieldType = FieldType.Variable 0
+
+    /// Struct, its field's type, and whether real .NET 10 and 11 refuse to load it (TypeLoadException).
+    let private measured : (string * FieldType * bool) list =
+        [
+            "Expand", generic "Expand" (generic "Expand" t), true
+            "ExpandArgument", generic "ExpandArgument" (FieldType.ArrayOf t), true
+            "Same", generic "Same" t, true
+            "AtInt", generic "AtInt" FieldType.Int, true
+            "MutualA", generic "MutualB" (generic "MutualA" t), true
+            "MutualB", generic "MutualA" t, true
+            "Holder", t, false
+            "HolderOfExpanding", generic "Holder" (generic "HolderOfExpanding" (generic "HolderOfExpanding" t)), true
+            "HolderOfSame", generic "Holder" (generic "HolderOfSame" t), true
+            "HolderTwice", generic "Holder" (generic "Holder" t), false
+            "InArray", FieldType.ArrayOf (generic "InArray" (generic "InArray" t)), false
+        ]
+
+    [<Test>]
+    let ``a struct is refused as holding itself where the host refuses it`` () : unit =
+        let structs =
+            measured
+            |> List.map (fun (name, field, _) ->
+                {
+                    Name = name
+                    Arity = 1
+                    Fields = [ field ]
+                }
+            )
+
+        let byName = structs |> List.map (fun s -> s.Name, s) |> Map.ofList
+        let state, handles = load "Measured" structs
+
+        for (name, _, refused), (_, handle) in List.zip measured handles do
+            (name, holdsItself byName name) |> shouldEqual (name, refused)
+            check state handle refused name
+
+    [<Test>]
+    let ``generated structs are refused exactly when they hold themselves`` () : unit =
+        let random = Random 1
+
+        let families =
+            List.init
+                250
+                (fun family ->
+                    let names =
+                        List.init (random.Next (1, 4)) (fun i -> $"S%d{family}_%d{i}", random.Next (1, 3))
+
+                    let rec fieldType (arity : int) (depth : int) : FieldType =
+                        match random.Next (if depth = 0 then 4 else 10) with
+                        | 0 -> FieldType.Int
+                        | 1
+                        | 2
+                        | 3 -> FieldType.Variable (random.Next arity)
+                        | 4 -> FieldType.ArrayOf (fieldType arity (depth - 1))
+                        | _ ->
+                            let name, itsArity = names.[random.Next names.Length]
+                            FieldType.Struct (name, List.init itsArity (fun _ -> fieldType arity (depth - 1)))
+
+                    names
+                    |> List.map (fun (name, arity) ->
+                        {
+                            Name = name
+                            Arity = arity
+                            Fields = List.init (random.Next (1, 3)) (fun _ -> fieldType arity 3)
+                        }
+                    )
+                )
+
+        let state, handles = load "Generated" (List.concat families)
+
+        let expected =
+            families
+            |> List.collect (fun family ->
+                let byName = family |> List.map (fun s -> s.Name, s) |> Map.ofList
+                family |> List.map (fun s -> holdsItself byName s.Name)
+            )
+
+        for (definition, handle), expected in List.zip handles expected do
+            check state handle expected $"%s{definition.Name}: %A{definition.Fields}"
+
+        expected |> List.filter id |> List.length |> shouldBeGreaterThan 100
+        expected |> List.filter not |> List.length |> shouldBeGreaterThan 100

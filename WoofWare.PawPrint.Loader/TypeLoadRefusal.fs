@@ -138,6 +138,10 @@ type TypeLoadRefusal =
     /// the definition, from CoreCLR's detection of a recursive load
     /// (`ClassLoader::LoadTypeHandleForTypeKey_Body`, clsload.cpp).
     | CircularBaseType of definition : ResolvedTypeIdentity
+    /// The value type `definition` has an instance field that holds a value of `definition`, directly or
+    /// through the fields of other value types, so it would have no size. `TypeLoadException`
+    /// (`IDS_CLASSLOAD_GENERAL`) naming the definition the load started from.
+    | HoldsItself of definition : ResolvedTypeIdentity
     /// `!index`, where the context instantiates `inScope` type parameters.
     /// `BadImageFormatException`.
     | TypeParameterOutOfScope of index : int * inScope : int
@@ -181,6 +185,8 @@ module TypeLoadRefusal =
                 )
 
             $"CoreCLR refuses to load the type definition 0x%08x{token} of %s{definition.AssemblyFullName} with TypeLoadException: its base type chain is circular, so it derives from itself"
+        | TypeLoadRefusal.HoldsItself definition ->
+            $"CoreCLR refuses to load %O{definition} with TypeLoadException: it is a value type, and one of its fields holds a value of it, so it would have no size"
         | TypeLoadRefusal.TypeParameterOutOfScope (index, inScope) ->
             $"CoreCLR refuses a signature with BadImageFormatException: it names the type parameter !%d{index}, and its context instantiates %d{inScope}"
         | TypeLoadRefusal.MethodParameterOutOfScope (index, inScope) ->
