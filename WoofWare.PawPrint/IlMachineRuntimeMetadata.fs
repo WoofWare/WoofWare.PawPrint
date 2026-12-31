@@ -1395,21 +1395,23 @@ module IlMachineRuntimeMetadata =
 
         state.WithTypeSystem typeSystem, BindingStop.bound result
 
-    /// `TypeSystemState.enumUnderlyingHandle` against the machine's type system.
+    /// `EnumBackingType.underlyingHandle` against the machine's type system. `handle` must be an enum.
     let enumUnderlyingHandle
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)
         (handle : ConcreteTypeHandle)
-        : (IlMachineState * ConcreteTypeHandle) option
+        : IlMachineState * ConcreteTypeHandle
         =
-        TypeSystemState.enumUnderlyingHandle
-            loggerFactory
-            state.DotnetRuntimeDirs
-            baseClassTypes
-            state.TypeSystem
-            handle
-        |> Option.map (fun (typeSystem, result) -> state.WithTypeSystem typeSystem, result)
+        let typeSystem, underlying =
+            EnumBackingType.underlyingHandle
+                loggerFactory
+                state.DotnetRuntimeDirs
+                baseClassTypes
+                state.TypeSystem
+                handle
+
+        state.WithTypeSystem typeSystem, BindingStop.bound underlying
 
     /// CoreCLR `MethodTable::GetPrimitiveCorElementType`, restricted to the question `unbox` asks
     /// of it: which primitive `CorElementType` does this handle report, if it is in the
@@ -1502,17 +1504,16 @@ module IlMachineRuntimeMetadata =
             | Some id -> state, Some id
             | None ->
                 // An enum is in the primitive category too, reporting the element type of its
-                // underlying integer. That underlying must itself be a built-in primitive — the
-                // CLR type loader will not admit an enum whose `value__` is anything else — so
-                // this resolves in exactly one step rather than recursing.
+                // underlying integer, which `enumUnderlyingHandle` resolves to a built-in primitive.
                 let state, isEnum = isEnumValueType loggerFactory baseClassTypes state handle
 
                 if not isEnum then
                     state, None
                 else
-                    match enumUnderlyingHandle loggerFactory baseClassTypes state handle with
-                    | None -> state, None
-                    | Some (state, underlying) -> state, builtInPrimitiveIdentity state underlying
+                    let state, underlying =
+                        enumUnderlyingHandle loggerFactory baseClassTypes state handle
+
+                    state, builtInPrimitiveIdentity state underlying
 
     /// Does PawPrint store values of `handle` in the flattened form that the eval stack expects for
     /// a bare primitive?
@@ -1537,27 +1538,27 @@ module IlMachineRuntimeMetadata =
             // `*HandleInternal` structs, which `PrimitiveLikeKind.FlattenToRuntimePointer` flattens.
             state, true
         else
-            match enumUnderlyingHandle loggerFactory baseClassTypes state handle with
-            | None -> state, false
-            | Some (state, underlying) ->
-                let state, underlyingId =
-                    primitiveElementIdentity loggerFactory baseClassTypes state underlying
+            let state, underlying =
+                enumUnderlyingHandle loggerFactory baseClassTypes state handle
 
-                match underlyingId with
-                | None -> state, false
-                | Some underlyingId ->
-                    [
-                        baseClassTypes.SByte
-                        baseClassTypes.Byte
-                        baseClassTypes.Int16
-                        baseClassTypes.UInt16
-                        baseClassTypes.Int32
-                        baseClassTypes.UInt32
-                        baseClassTypes.Int64
-                        baseClassTypes.UInt64
-                    ]
-                    |> List.exists (fun ty -> ty.Identity = underlyingId)
-                    |> fun flattenable -> state, flattenable
+            let state, underlyingId =
+                primitiveElementIdentity loggerFactory baseClassTypes state underlying
+
+            match underlyingId with
+            | None -> state, false
+            | Some underlyingId ->
+                [
+                    baseClassTypes.SByte
+                    baseClassTypes.Byte
+                    baseClassTypes.Int16
+                    baseClassTypes.UInt16
+                    baseClassTypes.Int32
+                    baseClassTypes.UInt32
+                    baseClassTypes.Int64
+                    baseClassTypes.UInt64
+                ]
+                |> List.exists (fun ty -> ty.Identity = underlyingId)
+                |> fun flattenable -> state, flattenable
 
     /// CoreCLR `CastHelpers.Unbox_Helper`: `unbox` and the value-typed form of `unbox.any` accept a
     /// boxed operand when the two handles are identical, or when both types are in the primitive
@@ -1567,7 +1568,7 @@ module IlMachineRuntimeMetadata =
     /// It is narrower than it first looks:
     ///   - ECMA-335's verification types collapse signedness (`int32` and `uint32` share one), but
     ///     this does not: `(uint)(object)1` raises InvalidCastException on a real runtime;
-    ///   - the array-element rule (`CanCastParam`, via `valueElementNormalisedIdentity` below)
+    ///   - the array-element rule (`CanCastParam`, `TypeAssignability.storedAlike`)
     ///     *does* collapse signedness, which is why `(uint[])(object)new int[1]` succeeds while the
     ///     scalar cast fails. Do not reach for that helper here — the two rules differ.
     ///
@@ -2026,7 +2027,9 @@ module IlMachineRuntimeMetadata =
                 let state = IlMachineTypeResolution.loadBaseChain loggerFactory state identity
 
                 state,
-                EnumBackingType.tryResolveDefinition baseClassTypes state.TypeSystem identity
+                (state.TypeSystem._LoadedAssemblies.ByDefinitionName identity.AssemblyFullName)
+                    .TypeDefs.[identity.TypeDefinition.Get]
+                |> EnumDefinition.tryUnderlyingPrimitive baseClassTypes state.TypeSystem._LoadedAssemblies
                 |> BindingStop.bound
             | RuntimeTypeHandleTarget.Closed _
             | RuntimeTypeHandleTarget.GenericParameter _
@@ -2056,27 +2059,6 @@ module IlMachineRuntimeMetadata =
 
                 state.WithTypeSystem typeSystem, BindingStop.bound backing
             | _ -> backingOfOpenEnum state target
-
-        // `GetNormalizedIntegralArrayElementType` (array.cpp): signedness is ignored, and nothing else.
-        let ignoringSign (primitive : PrimitiveType) : PrimitiveType =
-            match primitive with
-            | PrimitiveType.Byte -> PrimitiveType.SByte
-            | PrimitiveType.UInt16 -> PrimitiveType.Int16
-            | PrimitiveType.UInt32 -> PrimitiveType.Int32
-            | PrimitiveType.UInt64 -> PrimitiveType.Int64
-            | PrimitiveType.UIntPtr -> PrimitiveType.IntPtr
-            | PrimitiveType.SByte
-            | PrimitiveType.Int16
-            | PrimitiveType.Int32
-            | PrimitiveType.Int64
-            | PrimitiveType.IntPtr
-            | PrimitiveType.Boolean
-            | PrimitiveType.Char
-            | PrimitiveType.Single
-            | PrimitiveType.Double
-            | PrimitiveType.String
-            | PrimitiveType.Object
-            | PrimitiveType.TypedReference -> primitive
 
         // A type variable's metadata (for its flag-style constraints) and its declared
         // constraints as targets.
@@ -2293,7 +2275,7 @@ module IlMachineRuntimeMetadata =
             let state, toStored = storedPrimitive state ``to``
 
             match fromStored, toStored with
-            | Some fromStored, Some toStored -> state, ignoringSign fromStored = ignoringSign toStored
+            | Some fromStored, Some toStored -> state, TypeAssignability.storedAlike fromStored toStored
             | None, _
             | _, None -> state, false
 

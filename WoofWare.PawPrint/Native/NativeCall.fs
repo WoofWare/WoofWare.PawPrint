@@ -992,12 +992,12 @@ module NativeCall =
             None
         else
 
-        match IlMachineState.enumUnderlyingHandle ctx.LoggerFactory ctx.BaseClassTypes state handle with
-        | None -> None
-        | Some (state, underlying) ->
-            match underlying with
-            | ConcretePrimitive state.TypeSystem.ConcreteTypes actual when actual = primitive -> Some ()
-            | _ -> None
+        let state, underlying =
+            IlMachineState.enumUnderlyingHandle ctx.LoggerFactory ctx.BaseClassTypes state handle
+
+        match underlying with
+        | ConcretePrimitive state.TypeSystem.ConcreteTypes actual when actual = primitive -> Some ()
+        | _ -> None
 
     /// The method `ctx` is executing, as `Assembly Namespace.Type::Name(parameters) -> return`.
     let describeMethod (ctx : NativeCallContext) : string =
