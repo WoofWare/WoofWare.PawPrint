@@ -61,7 +61,7 @@ type LevelToPlace<'field> =
         Facts : DeclaredTypeFacts
         /// In declaration order. An inherited field belongs to the level that declares it.
         Fields : FieldToPlace<'field> list
-        /// `N` for an `[InlineArray(N)]` value type, which must have exactly one field; otherwise 1.
+        /// `Some N` for an `[InlineArray(N)]` value type, which must have exactly one field.
         ///
         /// Only the one field is placed. The other elements are not laid out at all: element `i` is
         /// `i` times the *field's* size from the start, because an element access is
@@ -69,7 +69,7 @@ type LevelToPlace<'field> =
         /// aggregate. The aggregate's size is a multiple of the rounded element instead, so
         /// `[Auto, InlineArray(3)] struct { S3 }`, over a 3-byte `S3`, is 12 bytes with its elements
         /// at 0, 3 and 6.
-        Repeat : int
+        InlineArrayLength : int option
     }
 
 /// What one level of a base chain needs to know about the level below it.
@@ -94,6 +94,67 @@ type ParentLayout =
         /// (`hasGCFields`, methodtablebuilder.cpp:8179).
         ContainsReferences : bool
     }
+
+/// Why a type's instance fields cannot be placed. CoreCLR refuses to load the type, except in the last
+/// case.
+[<RequireQualifiedAccess>]
+type InstancePlacementRefusal<'field> =
+    /// An explicit-layout type's FieldLayout rows are refused.
+    | ExplicitOffset of ExplicitFieldOffsetRefusal<'field>
+    /// The instance is too large: `TypeLoadException`, `IDS_CLASSLOAD_FIELDTOOLARGE`, naming the type.
+    ///
+    /// An auto-layout type or an inline array may have at most `FIELD_OFFSET_LAST_REAL_OFFSET` bytes.
+    /// Any other value type may have up to `Int32.MaxValue`, if none of its fields starts too far in.
+    | InstanceTooLarge
+    /// A field of a sequential-layout type starts beyond `FIELD_OFFSET_LAST_REAL_OFFSET`, the largest
+    /// offset a `FieldDesc` can hold: a `TypeLoadException` carrying only `COR_E_TYPELOAD`
+    /// (`FieldDesc::SetOffset`, from `SetFieldOffsets`).
+    | OffsetTooLarge of field : 'field
+    /// The end of a field of a sequential-layout type does not fit in 32 bits: `OutOfMemoryException`
+    /// (`COMPlusThrowOM` in `CalculateOffsetsForSequentialLayout`).
+    | SizeOverflows
+    /// A field of a type with sequential or explicit layout demands an alignment that is not a power of
+    /// two: `InvalidProgramException` (`InitializeLayoutFieldInfoArray`, classlayoutinfo.cpp). Only an
+    /// auto-layout inline array demands one.
+    | OddAlignment of field : 'field * alignment : int
+    /// The `ClassLayout` row of a type with sequential or explicit layout gives a packing size that is neither
+    /// zero nor a power of two up to 128: `BadImageFormatException`, or `TypeLoadException` if it does not
+    /// fit in a byte (`HasLayoutMetadata`, methodtablebuilder.cpp).
+    | InvalidPacking of packing : int
+    /// PawPrint does not know what CoreCLR makes of a type this large.
+    | Unmodelled of reason : string
+
+[<RequireQualifiedAccess>]
+module InstancePlacementRefusal =
+
+    /// The same refusal, naming the field differently.
+    let map (f : 'field -> 'other) (refusal : InstancePlacementRefusal<'field>) : InstancePlacementRefusal<'other> =
+        match refusal with
+        | InstancePlacementRefusal.ExplicitOffset refusal ->
+            InstancePlacementRefusal.ExplicitOffset (ExplicitFieldOffsetRefusal.map f refusal)
+        | InstancePlacementRefusal.InstanceTooLarge -> InstancePlacementRefusal.InstanceTooLarge
+        | InstancePlacementRefusal.OffsetTooLarge field -> InstancePlacementRefusal.OffsetTooLarge (f field)
+        | InstancePlacementRefusal.SizeOverflows -> InstancePlacementRefusal.SizeOverflows
+        | InstancePlacementRefusal.OddAlignment (field, alignment) ->
+            InstancePlacementRefusal.OddAlignment (f field, alignment)
+        | InstancePlacementRefusal.InvalidPacking packing -> InstancePlacementRefusal.InvalidPacking packing
+        | InstancePlacementRefusal.Unmodelled reason -> InstancePlacementRefusal.Unmodelled reason
+
+    /// What CoreCLR does, for a refusal message naming the type as `typeName`.
+    let describe (typeName : string) (refusal : InstancePlacementRefusal<string>) : string =
+        match refusal with
+        | InstancePlacementRefusal.ExplicitOffset refusal -> ExplicitFieldOffsetRefusal.describe id typeName refusal
+        | InstancePlacementRefusal.InstanceTooLarge ->
+            $"an instance of %s{typeName} is too large; CoreCLR refuses to load the type with TypeLoadException (IDS_CLASSLOAD_FIELDTOOLARGE)"
+        | InstancePlacementRefusal.OffsetTooLarge field ->
+            $"field %s{field} of %s{typeName} would start beyond FIELD_OFFSET_LAST_REAL_OFFSET (%d{FIELD_OFFSET_LAST_REAL_OFFSET}); CoreCLR refuses to load the type with TypeLoadException (COR_E_TYPELOAD, FieldDesc::SetOffset)"
+        | InstancePlacementRefusal.SizeOverflows ->
+            $"the size of %s{typeName} overflows 32 bits; CoreCLR refuses to load the type with OutOfMemoryException (CalculateOffsetsForSequentialLayout, classlayoutinfo.cpp)"
+        | InstancePlacementRefusal.OddAlignment (field, alignment) ->
+            $"field %s{field} of %s{typeName} demands an alignment of %d{alignment}, which is not a power of two; CoreCLR refuses to load the type with InvalidProgramException (InitializeLayoutFieldInfoArray, classlayoutinfo.cpp)"
+        | InstancePlacementRefusal.InvalidPacking packing ->
+            $"%s{typeName} declares a packing size of %d{packing}, which is neither zero nor a power of two up to 128; CoreCLR refuses to load the type with BadImageFormatException, or with TypeLoadException if it is over 255"
+        | InstancePlacementRefusal.Unmodelled reason -> $"%s{typeName} has %s{reason}"
 
 /// Where CoreCLR's `MethodTableBuilder` places a type's instance fields, and the size and alignment
 /// that gives the type. This is arithmetic over the fields' shapes: it reads no metadata, and knows
@@ -123,6 +184,22 @@ module InstanceFieldPlacement =
                         $"InstanceFieldPlacement.autoSizeClass: a primitive field has %d{other} bytes, but CoreCLR's auto layout only buckets sizes 1, 2, 4 and 8 (MAX_LOG2_PRIMITIVE_FIELD_SIZE = %d{LOG2_NATIVE_INT_SIZE})"
 
             AutoSizeClass.Primitive (log2Size, isObjectReference)
+
+    /// The alignment a field of this shape demands of a type with sequential or explicit layout, before
+    /// `Pack` caps it (`GetFieldPlacementInfo`, classlayoutinfo.cpp). A value type holding references
+    /// demands a pointer's, whatever its own alignment.
+    let private fieldAlignment (shape : FieldShape) : int =
+        match shape.StorageClass with
+        | FieldStorageClass.ValueClass true -> NATIVE_INT_SIZE
+        | FieldStorageClass.ValueClass false
+        | FieldStorageClass.Primitive _ -> shape.Size.Alignment
+
+    /// CoreCLR's `ALIGN_UP`, by which auto layout rounds.
+    ///
+    /// This is not `roundUpToAlignment` when `alignment` is not a power of two, which an auto-layout
+    /// `[InlineArray(N)]` can make it (see `inlineArraySize`): `alignUp 3 1` is 1.
+    let private alignUp (alignment : int) (value : int) : int =
+        (value + (alignment - 1)) &&& ~~~(alignment - 1)
 
     /// Port of CoreCLR's `MethodTableBuilder::HandleAutoLayout` (methodtablebuilder.cpp:8266), without
     /// the 32-bit-only offset bias, the sizing at its tail (`autoLayoutSize`) or the inline-array
@@ -225,7 +302,7 @@ module InstanceFieldPlacement =
                     failwith
                         $"InstanceFieldPlacement.placeAuto: back-filling wanted a field of size class %d{i}, of which %d{slotsInClass.[i]} are recorded as unplaced, but none was found among the %d{classified.Length} fields"
 
-                cursor <- roundUpToAlignment (1 <<< i) cursor
+                cursor <- alignUp (1 <<< i) cursor
                 backFilled.[chosen] <- Some cursor
                 cursor <- cursor + (1 <<< i)
                 slotsInClass.[i] <- slotsInClass.[i] - 1
@@ -237,7 +314,7 @@ module InstanceFieldPlacement =
         for log2Size in LOG2_NATIVE_INT_SIZE .. -1 .. 0 do
             if slotsInClass.[log2Size] > 0 then
                 let slotSize = 1 <<< log2Size
-                let start = roundUpToAlignment slotSize cursor
+                let start = alignUp slotSize cursor
                 nextInClass.[log2Size] <- start
                 cursor <- start + (slotsInClass.[log2Size] * slotSize)
 
@@ -288,7 +365,7 @@ module InstanceFieldPlacement =
                         else
                             size.Alignment
 
-                    let offset = roundUpToAlignment alignment nextValueClass
+                    let offset = alignUp alignment nextValueClass
                     nextValueClass <- offset + size.Size
                     offset
 
@@ -320,7 +397,7 @@ module InstanceFieldPlacement =
     ///
     /// Note this is the *size* only. Where the elements sit is a separate question with a different
     /// answer — `sizeof(element)` apart, so the last element can end well short of the size; see
-    /// `LevelToPlace.Repeat`.
+    /// `LevelToPlace.InlineArrayLength`.
     ///
     /// The alignment is the subtler half, and only the auto route has anything to decide. A
     /// sequential type `HasLayout()`, so `MethodTable::GetFieldAlignmentRequirement`
@@ -340,7 +417,7 @@ module InstanceFieldPlacement =
     /// The fallback is not always a power of two: `[Auto, InlineArray(3)] struct { byte }` reports
     /// 3, and `{ short }` reports 6. Those really are the numbers real .NET computes — it then
     /// fails to *use* such a type, with `InvalidProgramException` from the JIT — so they are
-    /// modelled rather than rounded away, and `roundUpToAlignment` is modular arithmetic and copes.
+    /// modelled rather than rounded away.
     /// PawPrint has no JIT to refuse them, so a guest that declares one gets the layout CoreCLR
     /// computed instead of the crash CoreCLR would produce; see `docs/divergences.md`.
     let private inlineArraySize
@@ -482,7 +559,7 @@ module InstanceFieldPlacement =
 
                 candidate
 
-        roundUpToAlignment minAlign unrounded, minAlign
+        alignUp minAlign unrounded, minAlign
 
     /// Place one level of a base chain, starting at the parent's instance size, and report what
     /// the *next* level down needs to know.
@@ -494,14 +571,14 @@ module InstanceFieldPlacement =
     /// `parent` is `None` for a type with no base, and for one whose base is `System.Object` or
     /// `System.ValueType`: CoreCLR's `hasNonTrivialParent` (`PlaceInstanceFields`) counts neither.
     ///
-    /// The placed fields are in declaration order. The error is the first refusal CoreCLR reaches
-    /// when it reads an explicit-layout type's FieldLayout rows. A level it does not know how to lay
-    /// out, or that is not consistent with itself, stops the run; `describe` names it there.
+    /// The placed fields are in declaration order. The error is the first refusal CoreCLR reaches. A
+    /// level this does not know how to lay out, or that is not consistent with itself, stops the run;
+    /// `describe` names it there.
     let placeLevel
         (describe : unit -> string)
         (parent : ParentLayout option)
         (level : LevelToPlace<'field>)
-        : Result<PlacedField<'field> list * ParentLayout, ExplicitFieldOffsetRefusal<'field>>
+        : Result<PlacedField<'field> list * ParentLayout, InstancePlacementRefusal<'field>>
         =
         let layoutKind = level.Facts.LayoutKind
         let layout = level.Facts.Layout
@@ -512,6 +589,15 @@ module InstanceFieldPlacement =
             | Layout.Custom (size = size ; packingSize = packing) ->
                 size, if packing = 0 then DEFAULT_PACKING_SIZE else packing
             | Layout.Default -> 0, DEFAULT_PACKING_SIZE
+
+        // An auto-layout type's row is not read.
+        let packingIsValid =
+            layoutKind = TypeLayoutKind.Auto
+            || (packingSize <= 128 && System.Numerics.BitOperations.IsPow2 packingSize)
+
+        if not packingIsValid then
+            Error (InstancePlacementRefusal.InvalidPacking packingSize)
+        else
 
         // Where this level's own fields begin. A parent that was bumped from a computed size of 0
         // up to 1 contributes 0 instead, "but ONLY for inheritance situations"
@@ -590,16 +676,18 @@ module InstanceFieldPlacement =
 
         // CoreCLR lays out an `[InlineArray(N)]` type's one declared field, sizes that completely, and
         // multiplies the result by N: see `inlineArraySize`.
-        if level.Repeat < 1 then
-            failwith
-                $"InstanceFieldPlacement.placeLevel: %s{describe ()} repeats its instance fields %d{level.Repeat} times"
+        match level.InlineArrayLength with
+        | None -> ()
+        | Some repeat ->
+            if repeat < 1 then
+                failwith
+                    $"InstanceFieldPlacement.placeLevel: %s{describe ()} is an inline array of %d{repeat} elements; CoreCLR refuses to load such a type (IDS_CLASSLOAD_INLINE_ARRAY_LENGTH), so the caller should already have rejected it"
 
-        if level.Repeat > 1 then
             match fields with
             | [ _ ] -> ()
             | _ ->
                 failwith
-                    $"InstanceFieldPlacement.placeLevel: %s{describe ()} is an inline array of %d{level.Repeat} elements but has %d{fields.Length} instance fields to repeat, not one"
+                    $"InstanceFieldPlacement.placeLevel: %s{describe ()} is an inline array of %d{repeat} elements but has %d{fields.Length} instance fields to repeat, not one"
 
             if explicitFields.IsSome then
                 failwith
@@ -616,6 +704,25 @@ module InstanceFieldPlacement =
                 failwith
                     $"InstanceFieldPlacement.placeLevel: %s{describe ()} is an inline array with a declared ClassLayout.Size of %d{minimumSize}; CoreCLR refuses to load such a type (IDS_CLASSLOAD_INLINE_ARRAY_EXPLICIT_SIZE), so the caller should already have rejected it"
 
+        // CoreCLR looks at the alignments, each capped by `Pack`, before it places anything.
+        let oddlyAligned =
+            if governedByAuto then
+                None
+            else
+                fields
+                |> List.tryPick (fun field ->
+                    let alignment = min (fieldAlignment field.Shape) packingSize
+
+                    if System.Numerics.BitOperations.IsPow2 alignment then
+                        None
+                    else
+                        Some (InstancePlacementRefusal.OddAlignment (field.Field, alignment))
+                )
+
+        match oddlyAligned with
+        | Some refusal -> Error refusal
+        | None ->
+
         let placed =
             match explicitFields with
             | None when governedByAuto ->
@@ -623,34 +730,71 @@ module InstanceFieldPlacement =
                 // promoted -- for holding GC references, or for having a parent that is not
                 // managed-sequential. Declared field order and any `Pack`/`Size` request are both
                 // discarded here; explicit layout is never promoted.
-                placeAuto startOffset fields |> Ok
+                //
+                // The sizes alone, without any padding, are as much as the instance can fall short of.
+                // Within the limit, nothing below can overflow.
+                let sizes =
+                    (int64<int> startOffset, fields)
+                    ||> List.fold (fun total field -> total + int64<int> field.Shape.Size.Size)
+
+                // No field demands more than `DEFAULT_PACKING_SIZE`, so this bounds the padding too.
+                let mostPadded =
+                    sizes + int64<int> (fields.Length + 1) * int64<int> DEFAULT_PACKING_SIZE
+
+                if mostPadded > int64<uint32> System.UInt32.MaxValue then
+                    Error (
+                        InstancePlacementRefusal.Unmodelled
+                            $"auto layout and about %d{sizes} bytes of fields. CoreCLR adds them up in 32 bits without checking for overflow (HandleAutoLayout, methodtablebuilder.cpp), and PawPrint does not model what that gives"
+                    )
+                elif sizes > FIELD_OFFSET_LAST_REAL_OFFSET then
+                    Error InstancePlacementRefusal.InstanceTooLarge
+                else
+                    let placed, unrounded = placeAuto startOffset fields
+                    Ok (placed, int64<int> unrounded)
             | None ->
                 // Sequential layout: declared order, each field at its own alignment capped by
                 // `Pack`, continuing from where the parent's fields ended.
                 let finalOffset, placed =
-                    ((startOffset, []), fields)
+                    ((int64<int> startOffset, []), fields)
                     ||> List.fold (fun (currentOffset, acc) field ->
                         let size = field.Shape.Size
-                        let alignmentCap = min size.Alignment packingSize
+                        let alignmentCap = int64<int> (min (fieldAlignment field.Shape) packingSize)
                         let error = currentOffset % alignmentCap
 
                         let alignedOffset =
-                            if error > 0 then
+                            if error > 0L then
                                 currentOffset + (alignmentCap - error)
                             else
                                 currentOffset
 
-                        let placedField =
-                            {
-                                Field = field.Field
-                                Shape = field.Shape
-                                Offset = alignedOffset
-                            }
-
-                        alignedOffset + size.Size, placedField :: acc
+                        alignedOffset + int64<int> size.Size, (field, alignedOffset) :: acc
                     )
 
-                Ok (List.rev placed, finalOffset)
+                let placed = List.rev placed
+
+                // CoreCLR checks every sum for overflow before it stores any field's offset.
+                if finalOffset > int64<uint32> System.UInt32.MaxValue then
+                    Error InstancePlacementRefusal.SizeOverflows
+                else
+
+                match
+                    placed
+                    |> List.tryFind (fun (_, offset) -> offset > FIELD_OFFSET_LAST_REAL_OFFSET)
+                with
+                | Some (field, _) -> Error (InstancePlacementRefusal.OffsetTooLarge field.Field)
+                | None ->
+
+                let placed =
+                    placed
+                    |> List.map (fun (field, offset) ->
+                        {
+                            Field = field.Field
+                            Shape = field.Shape
+                            Offset = int<int64> offset
+                        }
+                    )
+
+                Ok (placed, finalOffset)
 
             | Some explicitFields ->
                 // CoreCLR's own checks of the rows come first (`ReadOffsetsForExplicitLayout`, whose
@@ -660,7 +804,7 @@ module InstanceFieldPlacement =
                     |> List.map (fun field -> field.Field, uint32 field.Shape.Size.Size, field.ConfiguredOffset)
                     |> ExplicitFieldOffsets.place (uint32 startOffset)
                 with
-                | Error refusal -> Error refusal
+                | Error refusal -> Error (InstancePlacementRefusal.ExplicitOffset refusal)
                 | Ok offsets ->
 
                 // Explicit layout. A declared `FieldOffset` is relative to this type's own
@@ -699,8 +843,10 @@ module InstanceFieldPlacement =
                     )
 
                 let finalOffset =
-                    placed
-                    |> List.fold (fun maxEnd field -> max maxEnd (field.Offset + field.Shape.Size.Size)) startOffset
+                    (int64<int> startOffset, placed)
+                    ||> List.fold (fun maxEnd field ->
+                        max maxEnd (int64<int> field.Offset + int64<int> field.Shape.Size.Size)
+                    )
 
                 Ok (placed, finalOffset)
 
@@ -708,11 +854,21 @@ module InstanceFieldPlacement =
         | Error refusal -> Error refusal
         | Ok (placed, unrounded) ->
 
+        let roundUp (alignment : int) (value : int64) : int64 =
+            let error = value % int64<int> alignment
+
+            if error = 0L then
+                value
+            else
+                value + (int64<int> alignment - error)
+
         let size, alignment, isZeroSized =
             if governedByAuto then
-                let size, alignment = autoLayoutSize level.Facts.IsValueType unrounded placed
+                // Within the limit but for the rounding, or placing would have refused it.
+                let size, alignment =
+                    autoLayoutSize level.Facts.IsValueType (int<int64> unrounded) placed
 
-                size, alignment, false
+                int64<int> size, alignment, false
             else
 
             // `alignmentRequirement = max(max(1, min(packingSize, parentAlignmentRequirement)),
@@ -720,7 +876,7 @@ module InstanceFieldPlacement =
             // explicit paths.
             let alignment =
                 placed
-                |> List.fold (fun maxAlign field -> max maxAlign (min field.Shape.Size.Alignment packingSize)) 1
+                |> List.fold (fun maxAlign field -> max maxAlign (min (fieldAlignment field.Shape) packingSize)) 1
                 |> max (min packingSize parentAlignment)
 
             // A declared `ClassLayout.Size` and the alignment rounding are alternatives, and the
@@ -728,9 +884,9 @@ module InstanceFieldPlacement =
             // `max(classSizeInMetadata + parentSize, lastFieldEnd)` (:326-341).
             let withFloor =
                 if minimumSize > 0 then
-                    max (minimumSize + startOffset) unrounded
+                    max (int64<int> minimumSize + int64<int> startOffset) unrounded
                 else
-                    roundUpToAlignment alignment unrounded
+                    roundUp alignment unrounded
 
             // "The GC requires that all valuetypes containing orefs be sized to a multiple of
             // TARGET_POINTER_SIZE" (`ValidateExplicitLayout`, methodtablebuilder.cpp:9104), which
@@ -738,31 +894,54 @@ module InstanceFieldPlacement =
             // layout reaches this holding references: a sequential type that does is promoted.
             let sized, alignment =
                 if containsReferences then
-                    roundUpToAlignment NATIVE_INT_SIZE withFloor, max alignment NATIVE_INT_SIZE
+                    roundUp NATIVE_INT_SIZE withFloor, max alignment NATIVE_INT_SIZE
                 else
                     withFloor, alignment
 
             // `SetInstanceBytesSize` (class.h:497) is `size == 0 ? 1 : size`, and a type that was
             // bumped this way is the `IsZeroSized` a derived type must discount.
-            if sized = 0 then
-                1, alignment, true
+            if sized = 0L then
+                1L, alignment, true
             else
                 sized, alignment, false
+
+        let tooLarge =
+            // `size` is one element of an inline array, whose own limit is on the whole of it.
+            if governedByAuto && size > FIELD_OFFSET_LAST_REAL_OFFSET then
+                Some InstancePlacementRefusal.InstanceTooLarge
+            elif not governedByAuto && size > int64<uint32> System.UInt32.MaxValue then
+                Some InstancePlacementRefusal.SizeOverflows
+            else
+
+            match level.InlineArrayLength with
+            | Some repeat when size * int64<int> repeat > FIELD_OFFSET_LAST_REAL_OFFSET ->
+                Some InstancePlacementRefusal.InstanceTooLarge
+            | Some _
+            | None ->
+
+            if size <= int64<int> System.Int32.MaxValue then
+                None
+            elif level.Facts.IsValueType then
+                Some InstancePlacementRefusal.InstanceTooLarge
+            else
+                Some (
+                    InstancePlacementRefusal.Unmodelled
+                        $"%d{size} bytes of instance fields, which CoreCLR allows a class with sequential or explicit layout, and PawPrint does not"
+                )
+
+        match tooLarge with
+        | Some refusal -> Error refusal
+        | None ->
+
+        let size = int<int64> size
 
         // Everything above sized one element of an inline array. `alignment` is the *type's* --
         // `minAlign` on the auto route, the layout info's on the sequential one -- not the element
         // field's own demand.
         let size, alignment =
-            if level.Repeat = 1 then
-                size, alignment
-            else
-                let total = int64<int> size * int64<int> level.Repeat
-
-                if total > int64<uint32> ExplicitFieldOffsets.fieldDescOffsetLimit then
-                    failwith
-                        $"InstanceFieldPlacement.placeLevel: %s{describe ()} is an inline array of %d{total} bytes, over CoreCLR's limit of %d{ExplicitFieldOffsets.fieldDescOffsetLimit}; CoreCLR refuses to load such a type (IDS_CLASSLOAD_FIELDTOOLARGE), so the caller should already have rejected it"
-
-                inlineArraySize governedByAuto unrounded size alignment level.Repeat
+            match level.InlineArrayLength with
+            | None -> size, alignment
+            | Some repeat -> inlineArraySize governedByAuto (int<int64> unrounded) size alignment repeat
 
         let next =
             {
