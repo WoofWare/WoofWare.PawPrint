@@ -316,7 +316,7 @@ module TestInlineArrayStorage =
         // are materialised: expanding it would ask for hundreds of millions of `CliField` records
         // and take the interpreter down with an OOM, in place of the loud rejection CoreCLR gives.
         expectFailure
-            "exceeds"
+            "too large"
             (fun () ->
                 InlineArrayStorage.expand
                     describe
@@ -330,7 +330,7 @@ module TestInlineArrayStorage =
         // on the element's width. Both of these are rejected before any slot is materialised, so
         // asserting them costs nothing.
         expectFailure
-            "exceeds"
+            "too large"
             (fun () ->
                 InlineArrayStorage.expand
                     describe
@@ -341,7 +341,7 @@ module TestInlineArrayStorage =
             )
 
         expectFailure
-            "exceeds"
+            "too large"
             (fun () ->
                 InlineArrayStorage.expand
                     describe
