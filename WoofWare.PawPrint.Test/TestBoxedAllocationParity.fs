@@ -34,6 +34,8 @@ module TestBoxedAllocationParity =
             "int"
             "long"
             "bool"
+            "nint"
+            "nuint"
             // An enum is primitive-like but nominally its own type.
             "Colour"
             // Multi-field structs, including nesting and a reference field (which
