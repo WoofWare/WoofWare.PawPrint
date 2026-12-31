@@ -868,8 +868,8 @@ and MethodState =
                 // so it has nowhere to put an updated registry or load context; handing it a real
                 // loader would let it mint `ConcreteTypeHandle`s into a registry that is then
                 // discarded, leaving the locals' `FieldId`s pointing at handles the machine state
-                // does not know. `Concretization.concretizeLocals` primes every local's type
-                // before we get here, so a miss really is a bug — see
+                // does not know. `Concretization.concretizeLocals` prepares every local's layout
+                // before we get here (`TypeLayout.prepare`), so a miss really is a bug — see
                 // `IAssemblyLoad.alreadyLoadedOnly`.
                 let zero, _, _ =
                     CliType.zeroOf IAssemblyLoad.alreadyLoadedOnly concreteTypes loadedAssemblies baseClassTypes var
