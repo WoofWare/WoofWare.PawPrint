@@ -206,8 +206,11 @@ public static class Driver
                     "Sequential", 2, "declares layout"
                 ] do
                 for i, question in List.indexed questions do
-                    TestCaseData(enum, question.Replace ("E>", enum + ">"), host, reason)
-                        .SetArgDisplayNames (enum, string<int> i)
+                    // Refused for its literal before anything asks whether it is an enum:
+                    // `TestFabricatedLiteralInstanceField`.
+                    if not (enum = "WithLiteral" && question.Contains "SizeOf") then
+                        TestCaseData(enum, question.Replace ("E>", enum + ">"), host, reason)
+                            .SetArgDisplayNames (enum, string<int> i)
         ]
 
     [<TestCaseSource(nameof cases)>]
