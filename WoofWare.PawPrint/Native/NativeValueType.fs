@@ -127,14 +127,11 @@ module NativeValueType =
             // this arm away, with and without swapping the two checks in the value-type arm below,
             // leaves every test green. Kept because it is what CoreCLR does, and because the
             // coincidence rests on that second divergence rather than on anything structural.
-            match enumUnderlyingPrimitive operation typeInfo with
+            match enumUnderlyingPrimitive baseClassTypes state typeInfo with
             | Some primitive -> state, ofPrimitive primitive
             | None ->
-                // An enum declares exactly one instance field, `value__`, of integer type
-                // (ECMA-335 II.14.3); CoreCLR asserts as much before reading it
-                // (`vm/methodtablebuilder.cpp:4320`).
                 failwith
-                    $"%s{operation}: %s{typeInfo.Namespace}.%s{typeInfo.Name} derives from System.Enum but declares no primitive `value__` instance field"
+                    $"BUG: %s{operation}: %s{typeInfo.Namespace}.%s{typeInfo.Name} is an enum by its base type, but not by its definition"
 
     /// CoreCLR's `GetHashCodeStrategy` (`vm/comutilnative.cpp:1696`). Walks the instance fields of
     /// `methodTable` in *metadata declaration* order — which auto layout reorders, so it is not

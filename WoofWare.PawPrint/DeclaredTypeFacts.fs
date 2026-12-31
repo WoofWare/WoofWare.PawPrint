@@ -97,17 +97,25 @@ module DeclaredTypeFacts =
     /// The base walk is the same one `LoadedTypeInfo.isValueType` performs, and every call site
     /// that reaches here was already performing it, so this adds no new failure mode: a base type
     /// naming an assembly that is not loaded fails here exactly as it already failed there.
+    ///
+    /// Fails for an enum whose definition breaks CoreCLR's rules, or is over another enum
+    /// (`EnumDefinition`).
     let ofTypeInfo
         (bct : BaseClassTypes<DumpedAssembly>)
         (assemblies : LoadedAssemblies)
-        (ti : TypeInfo<'generic, 'field>)
+        (ti : TypeInfo<GenericParamFromMetadata, TypeDefn>)
         : DeclaredTypeFacts
         =
         let isValueType = LoadedTypeInfo.isValueType bct assemblies ti
 
+        let isEnum =
+            match EnumDefinition.tryUnderlyingPrimitiveOfValue bct assemblies ti with
+            | Ok underlying -> underlying.IsSome
+            | Error failure -> failwith $"refusing to lay out an enum: %s{TypeBindingFailure.describe failure}"
+
         {
             IsValueType = isValueType
-            IsEnum = LoadedTypeInfo.isEnum bct assemblies ti
+            IsEnum = isEnum
             NominalAlignment = nominalAlignment bct ti
             LayoutKind = TypeLayoutKind.ofTypeAttributes ti.TypeAttributes
             Layout = ti.Layout
@@ -122,7 +130,11 @@ module DeclaredTypeFacts =
     /// one-assembly load context answers every question `ofTypeInfo` asks. The assertion is what
     /// keeps that reasoning true: pass a non-corelib type and this fails loudly rather than
     /// silently walking a base chain it cannot resolve.
-    let ofCorelibType (bct : BaseClassTypes<DumpedAssembly>) (ti : TypeInfo<'generic, 'field>) : DeclaredTypeFacts =
+    let ofCorelibType
+        (bct : BaseClassTypes<DumpedAssembly>)
+        (ti : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        : DeclaredTypeFacts
+        =
         if ti.AssemblyFullName <> bct.Corelib.DefinitionFullName then
             failwith
                 $"DeclaredTypeFacts.ofCorelibType: %s{ti.Namespace}.%s{ti.Name} is defined in %s{ti.AssemblyFullName}, not in corelib (%s{bct.Corelib.DefinitionFullName}); its base chain may leave corelib, so it needs a full load context via ofTypeInfo"
