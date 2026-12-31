@@ -46,7 +46,7 @@ type DeclaredTypeFacts =
         NominalAlignment : int option
         /// Which field-placement algorithm the type's metadata declares, before the promotion
         /// rule that can move a `Sequential` type onto the auto-layout path
-        /// (`CliValueType.AutoLayoutGoverns`). Reference types report their declared kind just as
+        /// (`InstanceFieldPlacement.placeLevel`). Reference types report their declared kind just as
         /// value types do; layout is per-level (issue #994).
         LayoutKind : TypeLayoutKind
         /// The `ClassLayout` table's `Pack`/`Size` for the type, which only `Sequential` and
