@@ -46,6 +46,7 @@ module GcReferences =
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (seenSoFar : ImmutableDictionary<ConcreteTypeHandle, Status>)
+        (position : ByValuePosition)
         (handle : ConcreteTypeHandle)
         : TypeSystemState * Result<ImmutableDictionary<ConcreteTypeHandle, Status> * bool, TypeBindingFailure>
         =
@@ -68,9 +69,9 @@ module GcReferences =
 
         match seenSoFar.TryGetValue handle with
         | true, InProgress ->
-            // We've hit a cycle. Optimistically assume this path does not introduce a reference type.
-            // If another path finds a reference type, its 'true' will override this.
-            state, Ok (seenSoFar, false)
+            // Only a value type's fields are followed, and CoreLib's primitives, which do hold
+            // themselves, never get this far.
+            state, Error (ByValueNesting.refusal (AllConcreteTypes.lookup handle state.ConcreteTypes |> Option.get))
         | true, Completed v ->
             // We've already calculated this; return the memoized result.
             state, Ok (seenSoFar, v)
@@ -98,6 +99,8 @@ module GcReferences =
             if not (LoadedTypeInfo.isValueType baseClassTypes state._LoadedAssemblies td) then
                 // Short-circuit: if the type itself is a reference type, we're done.
                 state, Ok (seenSoFar.Add (handle, Completed true), true)
+            elif ByValueNesting.isEndless concrete position then
+                state, Error (ByValueNesting.refusal concrete)
             else
 
             // It's a value type, so we must check its fields.
@@ -134,7 +137,9 @@ module GcReferences =
                                 ImmutableArray.Empty
                                 field.Signature
                         with
-                        | newState, Ok fieldHandle -> newState, Ok (fieldHandle :: acc)
+                        | newState, Ok fieldHandle ->
+                            let fieldPosition = ByValueNesting.field concrete position field.Signature
+                            newState, Ok ((fieldPosition, fieldHandle) :: acc)
                         | newState, Error failure -> newState, Error failure
                 )
 
@@ -145,7 +150,7 @@ module GcReferences =
             // Recurse through the fields, correctly propagating state.
             let finalState, walked =
                 (stateAfterFieldResolution, (seenSoFarWithInProgress, false), nonStaticFields)
-                |||> StateResult.fold (fun currentState (currentSeenSoFar, currentResult) field ->
+                |||> StateResult.fold (fun currentState (currentSeenSoFar, currentResult) (fieldPosition, field) ->
                     if currentResult then
                         currentState, Ok (currentSeenSoFar, true) // Short-circuit
                     else
@@ -155,6 +160,7 @@ module GcReferences =
                             baseClassTypes
                             currentState
                             currentSeenSoFar
+                            fieldPosition
                             field
                 )
 
@@ -169,9 +175,9 @@ module GcReferences =
 
     /// Whether storage of `handle` holds a managed reference or a byref, walking the fields of
     /// value types transitively: true for a reference type, an array or a byref, false for an
-    /// unmanaged pointer or a function pointer. A field on the way whose type does not bind, or
-    /// that PawPrint refuses (`FieldInfo.IsInstanceLiteral`), is the failure, returned with what loaded
-    /// before it.
+    /// unmanaged pointer or a function pointer. The failure, returned with what loaded before it, is a
+    /// field on the way whose type does not bind or that PawPrint refuses
+    /// (`FieldInfo.IsInstanceLiteral`), or a value type on the way that holds itself.
     let containsReferences
         (loggerFactory : ILoggerFactory)
         (dotnetRuntimeDirs : AssemblySource)
@@ -181,6 +187,13 @@ module GcReferences =
         : TypeSystemState * Result<bool, TypeBindingFailure>
         =
         let state, result =
-            containsReferencesIn loggerFactory dotnetRuntimeDirs baseClassTypes state ImmutableDictionary.Empty handle
+            containsReferencesIn
+                loggerFactory
+                dotnetRuntimeDirs
+                baseClassTypes
+                state
+                ImmutableDictionary.Empty
+                ByValueNesting.start
+                handle
 
         state, result |> Result.map snd
