@@ -1181,7 +1181,7 @@ module EvalStackValue =
 
     /// `visited` carries the declared types already stepped through. The CLI forbids a value type
     /// from containing itself, so a repeat means malformed metadata; crash on it rather than
-    /// unwrap forever. Mirrors `CliType.zeroOfWithVisited`, which guards the same shape of walk.
+    /// unwrap forever. `TypeLayout` guards the same shape of walk.
     and private viewValueTypeAsPrimitiveWithVisited
         (target : CliType)
         (popped : CliValueType)

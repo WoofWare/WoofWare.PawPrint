@@ -124,12 +124,12 @@ module IAssemblyLoad =
     /// field type turned out to live in an assembly the guest never named.
     /// </para>
     /// <para>
-    /// The remaining uses that do rest on an upstream sweep are the handful of layout helpers
-    /// which return a bare value with nowhere to put an updated load context or concrete-type
-    /// registry (<c>MethodState.Empty</c>, <c>IlMachineManagedByref.zeroForConcreteType</c>,
-    /// <c>ManagedPointerByteView.arrayElementSize</c>). Each says so at its call site. They keep
-    /// this loader on purpose: failing loudly beats silently re-reading an assembly and
-    /// discarding the handles minted from it.
+    /// The uses that do rest on something upstream are those which lay a type out and return a bare
+    /// value, with nowhere to put an updated load context or concrete-type registry
+    /// (<c>MethodState.Empty</c>, <c>IlMachineManagedByref.zeroOfHandleWithoutLoading</c>). What they
+    /// rest on is <c>TypeLayout.prepare</c>, which is the same walk with a loader that may load, so
+    /// the two cannot disagree about what a layout needs. They keep this loader on purpose: failing
+    /// loudly beats silently re-reading an assembly and discarding the handles minted from it.
     /// </para>
     /// </remarks>
     let alreadyLoadedOnly : IAssemblyLoad =
