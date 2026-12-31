@@ -929,3 +929,31 @@ module InstanceFieldPlacement =
             }
 
         Ok (placed, next)
+
+    /// The size of an instance of the type whose own level is `instance`, the outermost of its base
+    /// chain, and the alignment it demands of whatever contains it. `describe` names the type if this
+    /// stops the run.
+    let instanceSize (describe : unit -> string) (facts : DeclaredTypeFacts) (instance : ParentLayout) : SizeofResult =
+        match facts.NominalAlignment with
+        | None ->
+            {
+                Size = instance.InstanceSize
+                Alignment = instance.AlignmentRequirement
+            }
+        | Some alignment ->
+            // A stamped alignment replaces the derived one but leaves the size alone: CoreCLR applies
+            // it after sizing and never revisits the size (`CheckForSystemTypes`).
+            //
+            // Every type CoreCLR stamps happens to be a whole number of its stamp wide, so "round the
+            // size to the stamp" and "leave the size alone" agree on all of them and no test could
+            // distinguish the two. Rather than leave that a silent coin-flip, require the coincidence:
+            // where it holds the choice does not matter, and a stamped type that broke it would need
+            // this code to make a decision it has no evidence for.
+            if instance.InstanceSize % alignment <> 0 then
+                failwith
+                    $"InstanceFieldPlacement.instanceSize: %s{describe ()} carries a nominal alignment of %d{alignment} but its fields derive a size of %d{instance.InstanceSize}, which is not a multiple of it"
+
+            {
+                Size = instance.InstanceSize
+                Alignment = alignment
+            }
