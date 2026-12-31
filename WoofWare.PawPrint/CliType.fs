@@ -413,14 +413,15 @@ type CliType =
             | CliType.Char _
             | CliType.Numeric _
             | CliType.RuntimePointer _ -> FieldStorageClass.Primitive false
+            // CoreCLR normalises the element type of an enum to its underlying one, and of
+            // `IntPtr`/`UIntPtr` to `ELEMENT_TYPE_I`. This is not a question about the eval stack, on
+            // which some enums stay wrapped, and some structs that are value classes here flatten.
+            | CliType.ValueType vt when vt.IsEnum ->
+                (CliType.FieldShape (CliValueType.EnumValueField vt).Contents).StorageClass
             | CliType.ValueType vt ->
                 match vt.PrimitiveLikeKind with
-                // These two are exactly the value types whose element type CoreCLR normalises to a
-                // primitive: an enum to its underlying integer, `IntPtr`/`UIntPtr` to `ELEMENT_TYPE_I`.
-                // The remaining primitive-like kinds are ordinary single-field structs to the type
-                // loader, so they are value classes here despite flattening on the eval stack.
-                | Some PrimitiveLikeKind.EnumLike
                 | Some PrimitiveLikeKind.FlattenToNativeInt -> FieldStorageClass.Primitive false
+                | Some PrimitiveLikeKind.EnumLike
                 | Some PrimitiveLikeKind.FlattenToObjectRef
                 | Some PrimitiveLikeKind.FlattenToRuntimePointer
                 | Some PrimitiveLikeKind.FlattenToManagedPointer
@@ -1929,8 +1930,8 @@ and CliValueType =
                         $"CliValueType.LayoutLevel: %O{level.Declared} carries %d{level.OwnFields.Length} inline-array storage slots, but slot %s{odd.Name} has concrete type %O{odd.Type} where the first slot %s{element.Name} has %O{element.Type}; the slots of an inline array are copies of one declared field"
                 | None -> ()
 
-                [ element ], level.OwnFields.Length
-            | fields -> fields, 1
+                [ element ], Some level.OwnFields.Length
+            | fields -> fields, None
 
         let placed =
             InstanceFieldPlacement.placeLevel
@@ -1947,13 +1948,15 @@ and CliValueType =
                                 ConfiguredOffset = field.Offset
                             }
                         )
-                    Repeat = repeat
+                    InlineArrayLength = repeat
                 }
 
         match placed with
         | Error refusal ->
             failwith
-                $"CliValueType.LayoutLevel: refusing to lay out %O{level.Declared}: %s{ExplicitFieldOffsetRefusal.describe (fun (field : CliField) -> field.Name) (string level.Declared) refusal}, which PawPrint does not model"
+                $"CliValueType.LayoutLevel: refusing to lay out %O{level.Declared}: %s{refusal
+                                                                                       |> InstancePlacementRefusal.map (fun (field : CliField) -> field.Name)
+                                                                                       |> InstancePlacementRefusal.describe (string level.Declared)}, which PawPrint does not model"
         | Ok (placed, next) ->
 
         let concrete (field : CliField) (shape : FieldShape) (offset : int) : CliConcreteField =
@@ -1972,7 +1975,7 @@ and CliValueType =
 
         let fields =
             match placed with
-            | [ element ] when repeat > 1 ->
+            | [ element ] when repeat.IsSome ->
                 level.OwnFields
                 |> List.mapi (fun index slot -> concrete slot element.Shape (index * element.Shape.Size.Size))
             | placed -> placed |> List.map (fun field -> concrete field.Field field.Shape field.Offset)
