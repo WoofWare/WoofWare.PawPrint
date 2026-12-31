@@ -2787,60 +2787,36 @@ module Concretization =
 
         go ctx 0
 
-    /// Force-load every assembly needed for CliType.zeroOf to zero-initialise the
-    /// given concrete handle. zeroOf calls LoadedTypeInfo.isValueType on the top
-    /// type to decide between a zeroed value-type layout and a null reference; if
-    /// the type turns out to be a value type, zeroOf recursively zeros each
-    /// non-static field, which repeats the same isValueType decision on the field
-    /// type. Every one of those isValueType walks fails hard if a TypeRef along
-    /// its base chain points at an assembly which has not yet been loaded.
-    ///
-    /// This helper mirrors zeroOf's traversal exactly:
-    ///   * Byref/Pointer/Array/OneDimArrayZero/FunctionPointer wrapper handles
-    ///     terminate in zeroOf without inspecting their component types, so we
-    ///     don't recurse into them here either. Recursing would follow paths
-    ///     zeroOf never takes, and — for recursively constructed but legal types
-    ///     such as `struct S<T> { S<S<T>>[] Items; }` — that expansion would
-    ///     stack-overflow because every synthesised instantiation is a distinct
-    ///     handle the visited-set can't collapse.
-    ///   * A nominal reference type also terminates in zeroOf (as `ObjectRef
-    ///     None`), so once we've loaded its own base chain we stop; we do NOT
-    ///     recurse into its generic arguments or fields.
-    ///   * A nominal value type is the only case where zeroOf recurses into
-    ///     fields. Each non-static field's TypeDefn is concretized under the
-    ///     outer type's generic context (that's how generic-parameter
-    ///     substitution happens) and then walked. Generic arguments only need
-    ///     priming to the extent they surface as field types, so we don't visit
-    ///     them separately.
-    ///
-    /// concretizeMethod calls this on every ConcreteTypeHandle a subsequent
-    /// zeroOf could encounter for a given method — locals, parameter and return
-    /// types, plus the method's own and declaring type's generic arguments,
-    /// which some intrinsics feed directly into cliTypeZeroOfHandle. A single
-    /// `visited` set is shared across the sweep so no handle is walked twice.
-    ///
-    /// Stops at the first type that does not bind, and returns why, with what was loaded and
-    /// registered before it.
-    let rec ensureBaseAssembliesLoadedForConcreteHandle
+    /// `ensureBaseAssembliesLoadedForConcreteHandle`, below, for a type the walk has reached at `position`,
+    /// through fields of the value types `inProgress`.
+    let rec private ensureLoadedAt
         (loadAssembly : IAssemblyLoad)
         (baseTypes : BaseClassTypes<DumpedAssembly>)
         (visited : System.Collections.Generic.HashSet<ConcreteTypeHandle>)
+        (inProgress : Set<ConcreteTypeHandle>)
+        (position : ByValuePosition)
         (assemblies : LoadedAssemblies)
         (concreteTypes : AllConcreteTypes)
         (handle : ConcreteTypeHandle)
         : LoadedAssemblies * AllConcreteTypes * TypeBindingFailure option
         =
-        if not (visited.Add handle) then
+        if inProgress.Contains handle then
+            let ty = AllConcreteTypes.lookup handle concreteTypes |> Option.get
+            assemblies, concreteTypes, Some (ByValueNesting.refusal ty)
+        elif not (visited.Add handle) then
             assemblies, concreteTypes, None
         else
             match handle with
+            // CoreLib defines each of these but `TypedReference` as a struct that holds itself.
+            | ConcretePrimitive concreteTypes primitive when primitive <> PrimitiveType.TypedReference ->
+                assemblies, concreteTypes, None
             | ConcreteTypeHandle.Byref _
             | ConcreteTypeHandle.Pointer _
             | ConcreteTypeHandle.OneDimArrayZero _
             | ConcreteTypeHandle.Array _
             | ConcreteTypeHandle.FunctionPointer _
             | ConcreteTypeHandle.Continuation _ ->
-                // Terminal in zeroOf — see the doc comment above.
+                // Terminal in zeroOf: see `ensureBaseAssembliesLoadedForConcreteHandle`.
                 assemblies, concreteTypes, None
             | ConcreteTypeHandle.Concrete _ ->
                 match AllConcreteTypes.lookup handle concreteTypes with
@@ -2868,6 +2844,8 @@ module Concretization =
                     // `struct S<T> { Box<S<S<T>>> F; }`.
                     if not (LoadedTypeInfo.isValueType baseTypes assemblies outerTypeDef) then
                         assemblies, concreteTypes, None
+                    elif ByValueNesting.isEndless concreteType position then
+                        assemblies, concreteTypes, Some (ByValueNesting.refusal concreteType)
                     else
                         // Value type: zeroOf recurses into every non-static
                         // instance field, so each field type's own base-chain
@@ -2905,10 +2883,12 @@ module Concretization =
                                 | Error failure, ctx -> ctx.LoadedAssemblies, ctx.ConcreteTypes, Some failure
                                 | Ok fieldHandle, ctx ->
                                     match
-                                        ensureBaseAssembliesLoadedForConcreteHandle
+                                        ensureLoadedAt
                                             loadAssembly
                                             baseTypes
                                             visited
+                                            (inProgress.Add handle)
+                                            (ByValueNesting.field concreteType position field.Signature)
                                             ctx.LoadedAssemblies
                                             ctx.ConcreteTypes
                                             fieldHandle
@@ -2921,6 +2901,51 @@ module Concretization =
                         outerTypeDef.Fields
                         |> List.filter (fun field -> not field.IsStatic && not field.IsInstanceLiteral)
                         |> primeFields assemblies concreteTypes
+
+    /// Force-load every assembly needed for CliType.zeroOf to zero-initialise the
+    /// given concrete handle. zeroOf calls LoadedTypeInfo.isValueType on the top
+    /// type to decide between a zeroed value-type layout and a null reference; if
+    /// the type turns out to be a value type, zeroOf recursively zeros each
+    /// non-static field, which repeats the same isValueType decision on the field
+    /// type. Every one of those isValueType walks fails hard if a TypeRef along
+    /// its base chain points at an assembly which has not yet been loaded.
+    ///
+    /// This helper mirrors zeroOf's traversal exactly:
+    ///   * Byref/Pointer/Array/OneDimArrayZero/FunctionPointer wrapper handles
+    ///     terminate in zeroOf without inspecting their component types, so we
+    ///     don't recurse into them here either. Recursing would follow paths
+    ///     zeroOf never takes, and — for recursively constructed but legal types
+    ///     such as `struct S<T> { S<S<T>>[] Items; }` — that expansion would
+    ///     stack-overflow because every synthesised instantiation is a distinct
+    ///     handle the visited-set can't collapse.
+    ///   * A nominal reference type also terminates in zeroOf (as `ObjectRef
+    ///     None`), so once we've loaded its own base chain we stop; we do NOT
+    ///     recurse into its generic arguments or fields.
+    ///   * A nominal value type is the only case where zeroOf recurses into
+    ///     fields. Each non-static field's TypeDefn is concretized under the
+    ///     outer type's generic context (that's how generic-parameter
+    ///     substitution happens) and then walked. Generic arguments only need
+    ///     priming to the extent they surface as field types, so we don't visit
+    ///     them separately.
+    ///
+    /// concretizeMethod calls this on every ConcreteTypeHandle a subsequent
+    /// zeroOf could encounter for a given method — locals, parameter and return
+    /// types, plus the method's own and declaring type's generic arguments,
+    /// which some intrinsics feed directly into cliTypeZeroOfHandle. A single
+    /// `visited` set is shared across the sweep so no handle is walked twice.
+    ///
+    /// Stops at the first type that does not bind, or that holds a value of itself, and returns why, with
+    /// what was loaded and registered before it.
+    let ensureBaseAssembliesLoadedForConcreteHandle
+        (loadAssembly : IAssemblyLoad)
+        (baseTypes : BaseClassTypes<DumpedAssembly>)
+        (visited : System.Collections.Generic.HashSet<ConcreteTypeHandle>)
+        (assemblies : LoadedAssemblies)
+        (concreteTypes : AllConcreteTypes)
+        (handle : ConcreteTypeHandle)
+        : LoadedAssemblies * AllConcreteTypes * TypeBindingFailure option
+        =
+        ensureLoadedAt loadAssembly baseTypes visited Set.empty ByValueNesting.start assemblies concreteTypes handle
 
     /// Concretize a method's declaring type at `typeArgs`, and check the method's instantiation
     /// `methodArgs` as CoreCLR does before it creates the instantiated method: the first half of
