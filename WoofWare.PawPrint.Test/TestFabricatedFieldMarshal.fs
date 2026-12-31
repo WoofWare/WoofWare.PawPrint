@@ -322,12 +322,19 @@ public static class Driver
                 case "CharElementAsNoNativeType" FieldShape.CharArray [| 0x1Euy ; 0x04uy ; 0x7Fuy |] (Some 4)
             ]
 
+    /// The real runtime looks through the modifier. PawPrint refuses the enum, because no compiler writes one like
+    /// it (`TestFabricatedEnumDefinition`).
     [<Test>]
-    let ``a FixedArray of an enum whose value__ carries a custom modifier takes the enum's width`` () : unit =
-        run
+    let ``a FixedArray of an enum whose value__ carries a custom modifier is refused`` () : unit =
+        let cases =
             [
                 case "ModifiedEnumElement" FieldShape.ModifiedEnumArray [| 0x1Euy ; 0x02uy ; 0x03uy |] (Some 8)
             ]
+
+        match FabricatedGuest.runOnBoth "FieldMarshal" (fabricate cases) "FieldMarshalDriver" (driverSource cases) with
+        | RealRuntimeResult.NormalExit 0, FabricatedOutcome.Failed e when e.Message.Contains "not a plain primitive" ->
+            ()
+        | onHost, onPawPrint -> failwith $"the host: %O{onHost}; PawPrint: %O{onPawPrint}"
 
     [<Test>]
     let ``a FixedSysString size is a compressed integer`` () : unit =
