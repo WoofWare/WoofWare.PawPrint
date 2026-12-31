@@ -1,0 +1,173 @@
+namespace WoofWare.PawPrint
+
+open System.Reflection
+open System.Reflection.Metadata
+
+/// The rules CoreCLR holds the definition of an enum to: auto layout, no type parameters of its own, and
+/// one field that is neither static nor a literal, whose signature is one an enum may be over. The field
+/// may have any name, though every compiler calls it `value__`.
+///
+/// These are not all of CoreCLR's rules, so `trySupportedPrimitive` answers only for an enum that a compiler
+/// could have written, which keeps to the others by construction.
+[<RequireQualifiedAccess>]
+module internal EnumDefinition =
+
+    let unmodelled (diagnostic : string) : TypeBindingFailure =
+        TypeBindingFailure.Unmodelled
+            {
+                Diagnostic = diagnostic
+            }
+
+    let isBackingPrimitive (primitive : PrimitiveType) : bool =
+        match primitive with
+        | PrimitiveType.Boolean
+        | PrimitiveType.Char
+        | PrimitiveType.SByte
+        | PrimitiveType.Byte
+        | PrimitiveType.Int16
+        | PrimitiveType.UInt16
+        | PrimitiveType.Int32
+        | PrimitiveType.UInt32
+        | PrimitiveType.Int64
+        | PrimitiveType.UInt64
+        | PrimitiveType.Single
+        | PrimitiveType.Double
+        | PrimitiveType.IntPtr
+        | PrimitiveType.UIntPtr -> true
+        | PrimitiveType.String
+        | PrimitiveType.Object
+        | PrimitiveType.TypedReference -> false
+
+    let rec isNominalValueType (signature : TypeDefn) : bool =
+        match signature with
+        | TypeDefn.FromDefinition (_, SignatureTypeKind.ValueType)
+        | TypeDefn.FromReference (_, SignatureTypeKind.ValueType) -> true
+        | TypeDefn.GenericInstantiation (generic, _) -> isNominalValueType generic
+        | _ -> false
+
+    /// The one instance field of an enum's definition that is not a literal, or why CoreCLR refuses to
+    /// load the enum. `describe` names the enum.
+    let backingField
+        (assemblies : LoadedAssemblies)
+        (describe : string)
+        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        : Result<FieldInfo<GenericParamFromMetadata, TypeDefn>, TypeBindingFailure>
+        =
+        if
+            (typeInfo.TypeAttributes &&& TypeAttributes.LayoutMask)
+            <> TypeAttributes.AutoLayout
+        then
+            Error (unmodelled $"the enum %s{describe} declares layout, which CoreCLR refuses to load")
+        else
+
+        let declaring = assemblies.ByDefinitionName typeInfo.AssemblyFullName
+        // MethodTableBuilder checks the typical definition before any closed instantiation.
+        // An enum may inherit its enclosing type's parameters, but may not introduce its own.
+        let arityMatches =
+            typeInfo.Generics.IsEmpty
+            || (typeInfo.IsNested
+                && declaring.TypeDefs.[typeInfo.DeclaringType].Generics.Length = typeInfo.Generics.Length)
+
+        if not arityMatches then
+            Error (
+                unmodelled
+                    $"the enum %s{describe} introduces generic parameters beyond its enclosing type, which CoreCLR refuses to load"
+            )
+        else
+
+        // EnumerateFields and InitializeFieldDescs omit literals, including non-static ones.
+        match
+            typeInfo.Fields
+            |> List.filter (fun field -> not field.IsStatic && not (field.Attributes.HasFlag FieldAttributes.Literal))
+        with
+        | [ field ] -> Ok field
+        | fields ->
+            Error (
+                unmodelled
+                    $"the enum %s{describe} has %d{fields.Length} non-literal instance fields, not one, which CoreCLR refuses to load"
+            )
+
+    let illegalBackingField (describe : string) (signature : TypeDefn) : TypeBindingFailure =
+        unmodelled
+            $"the enum %s{describe} has an illegal backing-field signature %O{signature}, which CoreCLR refuses to load"
+
+    /// The primitive that backs every instantiation of `typeInfo`, if it is an enum, or why CoreCLR refuses
+    /// to load it; `None` if it is not one. The answer cannot depend on the arguments, because CoreCLR
+    /// refuses an enum whose backing field has the type of a type parameter. A backing field whose
+    /// signature names a value type, as one backed by another enum does, is `Unmodelled`. The
+    /// definition's base-chain assemblies must be loaded.
+    let tryUnderlyingPrimitive
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (assemblies : LoadedAssemblies)
+        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        : Result<PrimitiveType option, TypeBindingFailure>
+        =
+        if not (LoadedTypeInfo.isEnum baseClassTypes assemblies typeInfo) then
+            Ok None
+        else
+
+        let describe = $"%s{typeInfo.Namespace}.%s{typeInfo.Name}"
+
+        match backingField assemblies describe typeInfo with
+        | Error failure -> Error failure
+        | Ok field ->
+
+        match TypeDefn.stripCustomModifiers field.Signature with
+        | TypeDefn.PrimitiveType primitive when isBackingPrimitive primitive -> Ok (Some primitive)
+        | signature when isNominalValueType signature ->
+            Error (
+                unmodelled
+                    $"TODO: the enum %s{describe} has the backing-field signature %O{signature}, which names a value type; PawPrint does not resolve one to see whether it is an enum, as CoreCLR requires, where only the definition is known"
+            )
+        | signature -> Error (illegalBackingField describe signature)
+
+    /// What about the enum `typeInfo` is not as a compiler writes it, if anything is. A compiler writes one
+    /// field called `value__`, whose signature is a primitive without custom modifiers, and otherwise
+    /// only public static literals: no methods, no interfaces, and no `[InlineArray]`.
+    let private oddity (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>) : string option =
+        let isMember (field : FieldInfo<GenericParamFromMetadata, TypeDefn>) : bool =
+            field.IsStatic
+            && field.Attributes.HasFlag FieldAttributes.Literal
+            && not (field.Attributes.HasFlag FieldAttributes.InitOnly)
+            && field.Attributes &&& FieldAttributes.FieldAccessMask = FieldAttributes.Public
+
+        if not typeInfo.Methods.IsEmpty then
+            Some "it declares methods"
+        elif not typeInfo.ImplementedInterfaces.IsEmpty then
+            Some "it implements an interface"
+        elif typeInfo.InlineArrayLength.IsSome then
+            Some "it is an [InlineArray]"
+        else
+
+        match typeInfo.Fields |> List.filter (isMember >> not) with
+        | [ field ] when field.IsStatic -> Some $"its static field %s{field.Name} is not a public literal"
+        | [ field ] when field.Name <> "value__" -> Some $"its field is called %s{field.Name}, not value__"
+        | [ field ] ->
+            match field.Signature with
+            | TypeDefn.PrimitiveType _ -> None
+            | signature -> Some $"the type of its field is %O{signature}, not a plain primitive"
+        | [] -> Some "it has no field value__"
+        | fields ->
+            let names = fields |> List.map _.Name |> String.concat ", "
+            Some $"it has fields that are not public static literals besides value__: %s{names}"
+
+    /// `tryUnderlyingPrimitive`, for a type of which the guest has a closed instantiation. It is also an
+    /// error if a compiler could not have written the enum, though CoreCLR may load it: PawPrint makes no
+    /// values of one, and answers nothing about it.
+    let trySupportedPrimitive
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (assemblies : LoadedAssemblies)
+        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        : Result<PrimitiveType option, TypeBindingFailure>
+        =
+        if not (LoadedTypeInfo.isEnum baseClassTypes assemblies typeInfo) then
+            Ok None
+        else
+
+        match oddity typeInfo with
+        | Some oddity ->
+            Error (
+                unmodelled
+                    $"PawPrint does not support the enum %s{typeInfo.Namespace}.%s{typeInfo.Name}, because no compiler writes one like it: %s{oddity}"
+            )
+        | None -> tryUnderlyingPrimitive baseClassTypes assemblies typeInfo
