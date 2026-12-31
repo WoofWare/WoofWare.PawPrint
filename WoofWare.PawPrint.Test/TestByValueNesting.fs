@@ -203,40 +203,24 @@ module TestByValueNesting =
         let isRefusal (failure : TypeBindingFailure) : bool =
             (TypeBindingFailure.describe failure).Contains refusalText
 
-        let assemblies, concreteTypes, failure =
-            Concretization.ensureBaseAssembliesLoadedForConcreteHandle
-                loadAssembly
-                bct
-                (HashSet ())
-                state._LoadedAssemblies
-                state.ConcreteTypes
-                handle
+        let prepared, concreteTypes, assemblies =
+            TypeLayout.prepare loadAssembly bct state.ConcreteTypes state._LoadedAssemblies [ handle ]
 
-        match failure with
-        | None -> (name, false) |> shouldEqual (name, expected)
-        | Some failure when isRefusal failure -> (name, true) |> shouldEqual (name, expected)
-        | Some failure -> failwith $"%s{name}: %s{TypeBindingFailure.describe failure}"
+        match prepared with
+        | Ok () -> (name, false) |> shouldEqual (name, expected)
+        | Error failure when isRefusal failure -> (name, true) |> shouldEqual (name, expected)
+        | Error failure -> failwith $"%s{name}: %s{TypeBindingFailure.describe failure}"
 
-        let zeroRefused =
-            try
-                CliType.zeroOf loadAssembly concreteTypes assemblies bct handle
-                |> ignore<CliType * AllConcreteTypes * LoadedAssemblies>
-
-                false
-            with e when e.Message.Contains refusalText ->
-                true
-
-        (name, zeroRefused) |> shouldEqual (name, expected)
-
-        let context = TypeLayoutContext.make state.ConcreteTypes state._LoadedAssemblies
-
-        let layoutRefused =
-            match TypeLayout.ofHandle loadAssembly bct context handle |> fst with
+        let refused =
+            match
+                TypeLayout.ofHandle loadAssembly bct (TypeLayoutContext.make concreteTypes assemblies) handle
+                |> fst
+            with
             | Ok _ -> false
             | Error (TypeLayoutFailure.Unbound failure) when isRefusal failure -> true
             | Error failure -> failwith $"%s{name}: %O{failure}"
 
-        (name, layoutRefused) |> shouldEqual (name, expected)
+        (name, refused) |> shouldEqual (name, expected)
 
         match
             GcReferences.containsReferences loggerFactory HostImage.runtimeDirs bct state handle

@@ -353,44 +353,54 @@ module TestTypeLayoutGenerated =
         let property (cover : string -> unit) (declarations : Declaration list) : unit =
             modules <- modules + 1
             let image = emit $"Generated%d{modules}" declarations
-            let host = Assembly.Load image
-            use stream = new MemoryStream (image)
-            use image = AssemblyApi.read loggerFactory None stream
+            // Collectible, or every generated assembly would last as long as the test host.
+            let loadContext =
+                System.Runtime.Loader.AssemblyLoadContext ($"Generated%d{modules}", isCollectible = true)
 
-            let mutable context =
-                TypeLayoutContext.make baseTypes (baseAssemblies.WithLoadedAssembly image)
+            try
+                let host =
+                    use stream = new MemoryStream (image)
+                    loadContext.LoadFromStream stream
 
-            for i, declaration in List.indexed declarations do
-                let expected = onHost host i declaration
-                let actual, after = ours image i context
-                context <- after
+                use stream = new MemoryStream (image)
+                use image = AssemblyApi.read loggerFactory None stream
 
-                match expected, actual with
-                | Ok expected, Ok (TypeLayout.ValueType layout) ->
-                    cover "laid out"
+                let mutable context =
+                    TypeLayoutContext.make baseTypes (baseAssemblies.WithLoadedAssembly image)
 
-                    match declaration.Kind with
-                    | Kind.InlineArray _ -> cover "inline array"
-                    | kind -> cover (string<Kind> kind)
+                for i, declaration in List.indexed declarations do
+                    let expected = onHost host i declaration
+                    let actual, after = ours image i context
+                    context <- after
 
-                    if declaration.IsByRefLike then
-                        cover "byref-like"
+                    match expected, actual with
+                    | Ok expected, Ok (TypeLayout.ValueType layout) ->
+                        cover "laid out"
 
-                    if layout.Shape.ContainsReferences then
-                        cover "holds references"
+                        match declaration.Kind with
+                        | Kind.InlineArray _ -> cover "inline array"
+                        | kind -> cover (string<Kind> kind)
 
-                    if layout.Shape.Size.Alignment > 8 then
-                        cover "aligned to more than a pointer"
+                        if declaration.IsByRefLike then
+                            cover "byref-like"
 
-                    let actual = layout.Shape.Size.Size, layout.Fields |> List.map _.Offset
+                        if layout.Shape.ContainsReferences then
+                            cover "holds references"
 
-                    if actual <> expected then
-                        failwith $"%s{nameOf i}: the host has %O{expected}, PawPrint %O{actual}"
-                | Error _, Error (TypeLayoutFailure.Refused _) -> cover "refused"
-                | Ok expected, Error (TypeLayoutFailure.Refused refusal) ->
-                    failwith
-                        $"%s{nameOf i}: the host has %O{expected}, but PawPrint refuses it: %s{TypeLayoutRefusal.describe context refusal}"
-                | expected, actual -> failwith $"%s{nameOf i}: the host has %O{expected}, PawPrint %O{actual}"
+                        if layout.Shape.Size.Alignment > 8 then
+                            cover "aligned to more than a pointer"
+
+                        let actual = layout.Shape.Size.Size, layout.Fields |> List.map _.Offset
+
+                        if actual <> expected then
+                            failwith $"%s{nameOf i}: the host has %O{expected}, PawPrint %O{actual}"
+                    | Error _, Error (TypeLayoutFailure.Refused _) -> cover "refused"
+                    | Ok expected, Error (TypeLayoutFailure.Refused refusal) ->
+                        failwith
+                            $"%s{nameOf i}: the host has %O{expected}, but PawPrint refuses it: %s{TypeLayoutRefusal.describe context refusal}"
+                    | expected, actual -> failwith $"%s{nameOf i}: the host has %O{expected}, PawPrint %O{actual}"
+            finally
+                loadContext.Unload ()
 
         let coverage =
             CoverageSample.check
