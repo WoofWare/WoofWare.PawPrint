@@ -1726,7 +1726,7 @@ over `byte` is 2 bytes and 2-aligned, and anything reaching 8 bytes or more is c
 pointer size. Only a total of 3, 5, 6 or 7 bytes can trip it, and only on the auto route — a
 sequential type has layout metadata, so `GetFieldAlignmentRequirement` never reaches the fallback.
 
-**Where this lives in code**: `CliValueType.InlineArraySize` in `CliType.fs` transcribes both
+**Where this lives in code**: `inlineArraySize` in `InstanceFieldPlacement.fs` transcribes both
 halves of the rule. `TestInlineArrayLayout.unrunnableCases` holds the two shapes the differential
 sweep therefore cannot check, and asserts that the host runtime still refuses them — so a runtime
 that fixed the upstream bug would fail that test rather than leave a stale carve-out in place.
