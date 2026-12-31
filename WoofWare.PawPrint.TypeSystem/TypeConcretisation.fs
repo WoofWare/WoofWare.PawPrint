@@ -2916,8 +2916,10 @@ module Concretization =
                                     | assemblies, concreteTypes, None -> primeFields assemblies concreteTypes rest
                                     | stopped -> stopped
 
+                        // CoreCLR never looks at the type of a literal. If one is not static, zeroOf
+                        // refuses the type that declares it.
                         outerTypeDef.Fields
-                        |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
+                        |> List.filter (fun field -> not field.IsStatic && not field.IsInstanceLiteral)
                         |> primeFields assemblies concreteTypes
 
     /// Concretize a method's declaring type at `typeArgs`, and check the method's instantiation
