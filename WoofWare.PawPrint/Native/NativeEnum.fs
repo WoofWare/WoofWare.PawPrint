@@ -85,8 +85,7 @@ module NativeEnum =
         (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
         : PrimitiveType
         =
-        let instanceFields =
-            typeInfo.Fields |> List.filter (fun field -> not field.IsStatic)
+        let instanceFields = typeInfo.Fields |> List.filter _.IsStoredPerInstance
 
         match instanceFields with
         | [ field ] when field.Name = "value__" ->
