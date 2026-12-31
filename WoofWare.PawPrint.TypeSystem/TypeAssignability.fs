@@ -7,6 +7,32 @@ open Microsoft.Extensions.Logging
 /// `CanCastTo` over closed types, with interfaces, variance and the array rules.
 [<RequireQualifiedAccess>]
 module TypeAssignability =
+
+    /// Whether arrays of these two primitives, or of enums over them, are arrays of each other: whether they
+    /// are the same but for the sign of an integer (`GetNormalizedIntegralArrayElementType`, array.cpp).
+    let storedAlike (first : PrimitiveType) (second : PrimitiveType) : bool =
+        let ignoringSign (primitive : PrimitiveType) : PrimitiveType =
+            match primitive with
+            | PrimitiveType.Byte -> PrimitiveType.SByte
+            | PrimitiveType.UInt16 -> PrimitiveType.Int16
+            | PrimitiveType.UInt32 -> PrimitiveType.Int32
+            | PrimitiveType.UInt64 -> PrimitiveType.Int64
+            | PrimitiveType.UIntPtr -> PrimitiveType.IntPtr
+            | PrimitiveType.SByte
+            | PrimitiveType.Int16
+            | PrimitiveType.Int32
+            | PrimitiveType.Int64
+            | PrimitiveType.IntPtr
+            | PrimitiveType.Boolean
+            | PrimitiveType.Char
+            | PrimitiveType.Single
+            | PrimitiveType.Double
+            | PrimitiveType.String
+            | PrimitiveType.Object
+            | PrimitiveType.TypedReference -> primitive
+
+        ignoringSign first = ignoringSign second
+
     /// `isConcreteTypeAssignableTo`, as asked from inside a variance comparison that is already
     /// comparing the pairs in `visited` further up the same path: CoreCLR's `TypeHandlePairList`.
     /// A variance comparison that comes back to one of those pairs answers false, exactly as
@@ -253,63 +279,25 @@ module TypeAssignability =
 
             loop state 0
 
-        // ECMA-335 III.8.7 / CoreCLR `GetNormalizedIntegralArrayElementType`:
-        // signed and unsigned primitive integers of equal width are interchangeable
-        // as array element types (`int[]` ↔ `uint[]`, `short[]` ↔ `ushort[]`, etc.).
-        // Returns `Some normalizedIdentity` when `handle` is one of those primitive
-        // integers; otherwise `None`. Floating-point, Boolean, and Char have no
-        // normalization partners.
-        let normalizedPrimitiveIntegerIdentity (handle : ConcreteTypeHandle) : ResolvedTypeIdentity option =
-            match TypeSystemState.tryGetConcreteTypeInfo state handle with
-            | Some (ct, _) when ct.Generics.IsEmpty ->
-                let id = ct.Identity
-
-                if id = baseClassTypes.SByte.Identity || id = baseClassTypes.Byte.Identity then
-                    Some baseClassTypes.SByte.Identity
-                elif id = baseClassTypes.Int16.Identity || id = baseClassTypes.UInt16.Identity then
-                    Some baseClassTypes.Int16.Identity
-                elif id = baseClassTypes.Int32.Identity || id = baseClassTypes.UInt32.Identity then
-                    Some baseClassTypes.Int32.Identity
-                elif id = baseClassTypes.Int64.Identity || id = baseClassTypes.UInt64.Identity then
-                    Some baseClassTypes.Int64.Identity
-                elif id = baseClassTypes.IntPtr.Identity || id = baseClassTypes.UIntPtr.Identity then
-                    Some baseClassTypes.IntPtr.Identity
-                else
-                    None
-            | _ -> None
-
-        // ECMA-335 III.4.3 / CoreCLR `CanCastParam`: for value-typed array elements the
-        // assignment-compatibility relation reduces to "the normalised integer identity
-        // of each element matches". The normalised identity of a primitive integer is
-        // the signed canonical (see `normalizedPrimitiveIntegerIdentity`); the normalised
-        // identity of an enum is the normalised identity of its underlying integer.
-        // Anything else (`float`, `double`, `bool`, `char`, non-integer struct) has no
-        // normalised identity. Returns `None` when the input has no equivalence partner;
-        // returns `Some id` otherwise.
-        let valueElementNormalisedIdentity
+        // The primitive a value-typed array element is stored as, looking through an enum; `None` for any
+        // other type.
+        let storedPrimitive
             (state : TypeSystemState)
             (handle : ConcreteTypeHandle)
-            : TypeSystemState * Result<ResolvedTypeIdentity option, TypeBindingFailure>
+            : TypeSystemState * Result<PrimitiveType option, TypeBindingFailure>
             =
-            match TypeSystemState.isEnumValueType loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
-            | state, Error failure -> state, Error failure
-            | state, Ok true ->
-                match
-                    TypeSystemState.enumUnderlyingHandle loggerFactory dotnetRuntimeDirs baseClassTypes state handle
-                with
-                | None -> state, Ok None
-                | Some (state, underlying) -> state, Ok (normalizedPrimitiveIntegerIdentity underlying)
-            | state, Ok false -> state, Ok (normalizedPrimitiveIntegerIdentity handle)
+            match handle with
+            | ConcretePrimitive state.ConcreteTypes primitive -> state, Ok (Some primitive)
+            | _ -> EnumBackingType.trySupported loggerFactory dotnetRuntimeDirs baseClassTypes state handle
 
         // ECMA-335 III.4.3 / CoreCLR `TypeDesc::CanCastParam`: element-compatibility
         // for parameterised array slots (whether array-to-array or SZ-array-to-
         // implicit-generic-interface) reduces to one of three cases.
         //   1. Identical elements — always compatible.
         //   2. Both reference-typed — recursive assignability (covariance).
-        //   3. Both value-typed — same normalised integer identity, applying both
-        //      ECMA-335 III.8.7 primitive-width equivalence and enum-underlying-
-        //      type equivalence (see `valueElementNormalisedIdentity`).
-        // Anything else (ref/value mismatch, non-integer value types, generic
+        //   3. Both value-typed — stored as the same primitive but for its sign, looking
+        //      through enums (`storedAlike`, `storedPrimitive`).
+        // Anything else (ref/value mismatch, other value types, generic
         // type variables) answers definitively false.
         let elementCovariantlyCompatible
             (state : TypeSystemState)
@@ -335,16 +323,16 @@ module TypeAssignability =
                 elif objIsRef <> targetIsRef then
                     state, Ok false
                 else
-                    match valueElementNormalisedIdentity state objElement with
+                    match storedPrimitive state objElement with
                     | state, Error failure -> state, Error failure
-                    | state, Ok objNormalised ->
+                    | state, Ok objStored ->
 
-                    match valueElementNormalisedIdentity state targetElement with
+                    match storedPrimitive state targetElement with
                     | state, Error failure -> state, Error failure
-                    | state, Ok targetNormalised ->
+                    | state, Ok targetStored ->
 
-                    match objNormalised, targetNormalised with
-                    | Some a, Some b when a = b -> state, Ok true
+                    match objStored, targetStored with
+                    | Some a, Some b when storedAlike a b -> state, Ok true
                     | _, _ -> state, Ok false
 
         let checkArraySpecificRules
