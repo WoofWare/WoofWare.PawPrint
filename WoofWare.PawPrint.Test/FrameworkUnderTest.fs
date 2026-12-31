@@ -511,13 +511,13 @@ module FrameworkUnderTest =
     /// asserts a shape of the runtime's CoreLib reads this image, not `HostImage`'s.
     let coreLibPath () : string = (selected ()).CoreLibPath
 
-    /// The `System.Private.CoreLib` that `state`'s run has loaded. Fails unless there is exactly
-    /// one.
+    /// The `System.Private.CoreLib` that `state`'s run has loaded from a file. Fails unless there is exactly
+    /// one. An assembly that the guest emits may have the same name, and is not counted.
     let loadedCoreLib (state : IlMachineState) : DumpedAssembly =
         let corelibs =
             state.TypeSystem._LoadedAssemblies.DefinitionNames
             |> Seq.choose state.TypeSystem._LoadedAssemblies.TryByDefinitionName
-            |> Seq.filter (fun loaded -> loaded.Name.Name = "System.Private.CoreLib")
+            |> Seq.filter (fun loaded -> loaded.Name.Name = "System.Private.CoreLib" && loaded.OriginalPath.IsSome)
             |> Seq.toList
 
         match corelibs with
