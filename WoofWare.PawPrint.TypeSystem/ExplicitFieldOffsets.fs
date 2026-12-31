@@ -22,6 +22,17 @@ type ExplicitFieldOffsetRefusal<'field> =
 [<RequireQualifiedAccess>]
 module ExplicitFieldOffsetRefusal =
 
+    /// The same refusal, naming the field differently.
+    let map (f : 'field -> 'other) (refusal : ExplicitFieldOffsetRefusal<'field>) : ExplicitFieldOffsetRefusal<'other> =
+        match refusal with
+        | ExplicitFieldOffsetRefusal.OffsetOverflows (field, offset) ->
+            ExplicitFieldOffsetRefusal.OffsetOverflows (f field, offset)
+        | ExplicitFieldOffsetRefusal.NoOffset field -> ExplicitFieldOffsetRefusal.NoOffset (f field)
+        | ExplicitFieldOffsetRefusal.NegativeOffset (field, offset) ->
+            ExplicitFieldOffsetRefusal.NegativeOffset (f field, offset)
+        | ExplicitFieldOffsetRefusal.BeyondFieldDescOffsetLimit (field, offset) ->
+            ExplicitFieldOffsetRefusal.BeyondFieldDescOffsetLimit (f field, offset)
+
     /// What CoreCLR does, for a refusal message naming the type as `typeName`.
     let describe
         (fieldName : 'field -> string)
