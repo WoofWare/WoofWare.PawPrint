@@ -112,7 +112,7 @@ module GcReferences =
             let stateAfterFieldResolution, nonStaticFields =
                 (state, [], td.Fields)
                 |||> StateResult.fold (fun currentState acc field ->
-                    if field.IsStatic then
+                    if not field.IsStoredPerInstance then
                         currentState, Ok acc
                     else
                         match
