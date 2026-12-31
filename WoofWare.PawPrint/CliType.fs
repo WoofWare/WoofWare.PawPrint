@@ -5486,6 +5486,9 @@ module CliType =
             |> CliType.ValueType
         | PrimitiveType.Object -> CliType.ObjectRef None
 
+    let private refuseHoldingItself (ty : ConcreteType<ConcreteTypeHandle>) : 'a =
+        failwith (TypeBindingFailure.describe (ByValueNesting.refusal ty))
+
     /// The zero value of the given type, as `initobj`/`newarr`/a fresh local sees it.
     ///
     /// This is PawPrint's type-layout builder, and like CoreCLR's MethodTable builder it needs
@@ -5505,13 +5508,14 @@ module CliType =
         (handle : ConcreteTypeHandle)
         : CliType * AllConcreteTypes * LoadedAssemblies
         =
-        zeroOfWithVisited loadAssembly concreteTypes assemblies corelib handle Set.empty
+        zeroOfWithVisited loadAssembly concreteTypes assemblies corelib ByValueNesting.start handle Set.empty
 
-    and zeroOfWithVisited
+    and private zeroOfWithVisited
         (loadAssembly : IAssemblyLoad)
         (concreteTypes : AllConcreteTypes)
         (assemblies : LoadedAssemblies)
         (corelib : BaseClassTypes<DumpedAssembly>)
+        (position : ByValuePosition)
         (handle : ConcreteTypeHandle)
         (visited : Set<ConcreteTypeHandle>)
         : CliType * AllConcreteTypes * LoadedAssemblies
@@ -5592,15 +5596,10 @@ module CliType =
                     // Arrays are reference types
                     CliType.ObjectRef None, concreteTypes, assemblies
 
-                // Not a known primitive, now check for cycles
-                // We're in a cycle - return a default zero value for the type
-                // Value types can't be self-referential unless they are specifically known to the
-                // runtime - for example, System.Byte is a value type with a single field,
-                // of type System.Byte.
-                // Since we check for (nominal) equality against all such types in the first branch,
-                // this code path is only hit with reference types.
+                // Not a known primitive. Only a value type's fields are followed, so a type met again
+                // on the way down holds itself.
                 else if Set.contains handle visited then
-                    CliType.ObjectRef None, concreteTypes, assemblies
+                    refuseHoldingItself concreteType
                 else
                     let visited = Set.add handle visited
                     // Not a known primitive, check if it's a value type or reference type
@@ -5609,6 +5608,7 @@ module CliType =
                         concreteTypes
                         assemblies
                         corelib
+                        position
                         handle
                         concreteType
                         typeDef
@@ -5623,15 +5623,9 @@ module CliType =
             then
                 CliType.ObjectRef None, concreteTypes, assemblies
 
-            // Custom type - now check for cycles
-            // We're in a cycle - return a default zero value for the type.
-            // Value types can't be self-referential unless they are specifically known to the
-            // runtime - for example, System.Byte is a value type with a single field,
-            // of type System.Byte.
-            // Since we check for (nominal) equality against all such types in the first branch,
-            // this code path is only hit with reference types.
+            // Custom type. As above, one met again on the way down holds itself.
             else if Set.contains handle visited then
-                CliType.ObjectRef None, concreteTypes, assemblies
+                refuseHoldingItself concreteType
             else
                 let visited = Set.add handle visited
                 // Custom type - need to determine if it's a value type or reference type
@@ -5640,6 +5634,7 @@ module CliType =
                     concreteTypes
                     assemblies
                     corelib
+                    position
                     handle
                     concreteType
                     typeDef
@@ -5650,6 +5645,7 @@ module CliType =
         (concreteTypes : AllConcreteTypes)
         (assemblies : LoadedAssemblies)
         (corelib : BaseClassTypes<DumpedAssembly>)
+        (position : ByValuePosition)
         (handle : ConcreteTypeHandle)
         (concreteType : ConcreteType<ConcreteTypeHandle>)
         (typeDef : WoofWare.PawPrint.TypeInfo<GenericParamFromMetadata, TypeDefn>)
@@ -5674,7 +5670,9 @@ module CliType =
 
         let isValueType = LoadedTypeInfo.isValueType corelib assemblies typeDef
 
-        if isValueType then
+        if isValueType && ByValueNesting.isEndless concreteType position then
+            refuseHoldingItself concreteType
+        elif isValueType then
             // It's a value type - need to create zero values for all non-static fields
             let mutable currentConcreteTypes = concreteTypes
             let mutable currentAssemblies = assemblies
@@ -5704,6 +5702,7 @@ module CliType =
                             currentConcreteTypes
                             currentAssemblies
                             corelib
+                            (ByValueNesting.field concreteType position field.Signature)
                             fieldHandle
                             visited
 

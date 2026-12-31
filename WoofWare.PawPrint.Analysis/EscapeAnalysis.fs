@@ -7692,20 +7692,26 @@ module EscapeAnalysis =
     /// walks, with the types it derives from, and the type of each instance field of each value type
     /// among them, transitively? Loads the assemblies they need, which the walk itself does not.
     /// Where one does not load, CoreCLR cannot load `handle`, so no instance whose arguments name it
-    /// runs.
+    /// runs. A value type that holds a value of itself is one that does not load.
     let private containsReferencesLoads
         (state : EscapeAnalysisState)
         (handle : ConcreteTypeHandle)
         : EscapeAnalysisState * bool
         =
-        // Each type is checked once, however many fields reach it, and a type already being checked
-        // is not checked again from within itself.
+        // Each type is checked once, however many fields reach it. `inProgress` holds the value types whose
+        // fields lead to `handle`, which is at `position` on the walk.
         let rec walk
+            (inProgress : Set<ConcreteTypeHandle>)
+            (position : ByValuePosition)
             (state : EscapeAnalysisState, checkedSoFar : Set<ConcreteTypeHandle>)
             (handle : ConcreteTypeHandle)
             : EscapeAnalysisState * Set<ConcreteTypeHandle> * bool
             =
             match handle with
+            // CoreLib defines each of these but `TypedReference` as a struct that holds itself.
+            | ConcretePrimitive state.TypeSystem.ConcreteTypes primitive when primitive <> PrimitiveType.TypedReference ->
+                state, checkedSoFar, true
+            | _ when inProgress.Contains handle -> state, checkedSoFar, false
             | ConcreteTypeHandle.Concrete _ when not (checkedSoFar.Contains handle) ->
                 let checkedSoFar = checkedSoFar.Add handle
 
@@ -7719,12 +7725,13 @@ module EscapeAnalysis =
                     not (LoadedTypeInfo.isValueType state.BaseTypes state.TypeSystem._LoadedAssemblies ty)
                     ->
                     state, checkedSoFar, true
+                | state, true when ByValueNesting.isEndless concrete position -> state, checkedSoFar, false
                 | state, true ->
                     let assembly = assemblyOf state concrete.AssemblyFullName
 
                     ((state, checkedSoFar, true), ty.Fields)
                     ||> List.fold (fun (state, checkedSoFar, soFar) field ->
-                        if not soFar || field.IsStatic then
+                        if not soFar || not field.HasInstanceStorage then
                             state, checkedSoFar, soFar
                         else
                             match concretizable state assembly field.Signature with
@@ -7738,12 +7745,16 @@ module EscapeAnalysis =
                                         []
                                         field.Signature
 
-                                walk (state, checkedSoFar) fieldType
+                                walk
+                                    (inProgress.Add handle)
+                                    (ByValueNesting.field concrete position field.Signature)
+                                    (state, checkedSoFar)
+                                    fieldType
                     )
             // The walk reads nothing of an array, a byref or a pointer.
             | _ -> state, checkedSoFar, true
 
-        let state, _, loads = walk (state, Set.empty) handle
+        let state, _, loads = walk Set.empty ByValueNesting.start (state, Set.empty) handle
         state, loads
 
     /// The answer to `query` in `instance`; `None` where the instance does not decide its types,
