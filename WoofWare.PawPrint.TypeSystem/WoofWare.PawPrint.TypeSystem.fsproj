@@ -25,6 +25,7 @@
         <Compile Include="StateResult.fs" />
         <Compile Include="VtableGap.fs" />
         <Compile Include="EnumDefinition.fs" />
+        <Compile Include="ByValueNesting.fs" />
         <Compile Include="TypeConcretisation.fs" />
         <Compile Include="ContinuationSlots.fs" />
         <Compile Include="ConcreteTypeVisibility.fs" />
