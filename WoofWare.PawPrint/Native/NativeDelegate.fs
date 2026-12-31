@@ -251,9 +251,7 @@ module NativeDelegate =
             | RuntimeTypeHandleTarget.FunctionPointer _ -> false
 
         // Whether `handle` is an enum, and if so its underlying primitive, which is what makes the
-        // enum arm below able to see through it. An open enum -- one nested in a generic class,
-        // such as `G<T>.E`, is generic over `G`'s variables -- has a `value__` of a primitive type
-        // all the same (ECMA-335 II.14.3), so it is read off the field's signature.
+        // enum arm below able to see through it.
         let enumUnderlying (state : IlMachineState) (handle : RuntimeTypeHandleTarget) : IlMachineState * int32 option =
             match handle with
             | RuntimeTypeHandleTarget.Closed closed ->
@@ -264,47 +262,24 @@ module NativeDelegate =
                     state, None
                 else
 
-                match IlMachineState.enumUnderlyingHandle loggerFactory baseClassTypes state closed with
-                | Some (state, underlying) ->
-                    state,
-                    Some (
-                        NativeRuntimeTypeHelpers.corElementType
-                            operation
-                            baseClassTypes
-                            state
-                            (RuntimeTypeHandleTarget.Closed underlying)
-                    )
-                | None ->
-                    failwith
-                        $"%s{operation}: %O{closed} derives from System.Enum but has no single `value__` instance field to take an underlying type from"
+                let state, underlying =
+                    IlMachineState.enumUnderlyingHandle loggerFactory baseClassTypes state closed
+
+                state,
+                Some (
+                    NativeRuntimeTypeHelpers.corElementType
+                        operation
+                        baseClassTypes
+                        state
+                        (RuntimeTypeHandleTarget.Closed underlying)
+                )
             | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
             | RuntimeTypeHandleTarget.OpenConstructed (identity, _) ->
-                let typeInfo =
-                    state.TypeSystem._LoadedAssemblies
-                        .ByDefinitionName(identity.AssemblyFullName)
-                        .TypeDefs.[identity.TypeDefinition.Get]
-
-                if not (LoadedTypeInfo.isEnum baseClassTypes state.TypeSystem._LoadedAssemblies typeInfo) then
-                    state, None
-                else
-
-                let instanceFields =
-                    typeInfo.Fields
-                    |> List.filter (fun field ->
-                        not (field.Attributes.HasFlag System.Reflection.FieldAttributes.Static)
-                    )
-
-                match instanceFields with
-                | [ field ] ->
-                    match TypeDefn.stripCustomModifiers field.Signature with
-                    | TypeDefn.PrimitiveType primitive ->
-                        state, Some (NativeRuntimeTypeHelpers.primitiveCorElementType primitive)
-                    | other ->
-                        failwith
-                            $"%s{operation}: the open enum %O{identity}'s instance field has signature %O{other}, not a primitive type"
-                | fields ->
-                    failwith
-                        $"%s{operation}: the open enum %O{identity} has %d{fields.Length} instance fields rather than the single `value__` that ECMA-335 II.14.3 requires"
+                state,
+                (state.TypeSystem._LoadedAssemblies.ByDefinitionName identity.AssemblyFullName)
+                    .TypeDefs.[identity.TypeDefinition.Get]
+                |> NativeRuntimeTypeHelpers.enumUnderlyingPrimitive baseClassTypes state
+                |> Option.map NativeRuntimeTypeHelpers.primitiveCorElementType
             | RuntimeTypeHandleTarget.GenericParameter _
             | RuntimeTypeHandleTarget.MethodGenericParameter _
             | RuntimeTypeHandleTarget.DynamicMethodsClass _

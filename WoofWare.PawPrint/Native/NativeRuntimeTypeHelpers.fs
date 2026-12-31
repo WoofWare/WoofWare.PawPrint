@@ -337,16 +337,16 @@ module NativeRuntimeTypeHelpers =
                 let typeInfo = assembly.TypeDefs.[concreteType.Definition.Get]
                 nominalCorElementType baseClassTypes state typeInfo
 
-    let enumUnderlyingPrimitive (operation : string) (typeInfo : TypeInfo<_, TypeDefn>) : PrimitiveType option =
-        let instanceFields =
-            typeInfo.Fields |> List.filter (fun field -> not field.IsStatic)
-
-        match instanceFields with
-        | [ field ] when field.Name = "value__" ->
-            match field.Signature with
-            | TypeDefn.PrimitiveType primitive -> Some primitive
-            | other -> failwith $"%s{operation}: enum value__ field had non-primitive signature %O{other}"
-        | _ -> None
+    /// The primitive behind `typeInfo`, by CoreCLR's rules for an enum (`EnumDefinition`), or `None` if
+    /// `typeInfo` is not an enum.
+    let enumUnderlyingPrimitive
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        : PrimitiveType option
+        =
+        EnumDefinition.tryUnderlyingPrimitive baseClassTypes state.TypeSystem._LoadedAssemblies typeInfo
+        |> BindingStop.bound
 
     let primitiveMethodTableCorElementType
         (operation : string)
@@ -373,7 +373,7 @@ module NativeRuntimeTypeHelpers =
 
             let typeInfo = assembly.TypeDefs.[concreteType.Definition.Get]
 
-            match enumUnderlyingPrimitive operation typeInfo with
+            match enumUnderlyingPrimitive baseClassTypes state typeInfo with
             // CoreCLR debug-builds assert IsPrimitive for GetPrimitiveCorElementType, which excludes
             // enums. Release builds still fall through to the underlying primitive element type; match
             // that observable behaviour because managed enum code can reach this helper.
