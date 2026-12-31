@@ -4059,9 +4059,7 @@ and CliValueType =
         match AllConcreteTypes.tryTypeInfo assemblies concreteTypes handle with
         | None -> failwith $"CliValueType.EnumUnderlyingPrimitive: %O{handle} is not a registered concrete type"
         | Some (_, typeDef) ->
-            let instanceFields =
-                typeDef.Fields
-                |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
+            let instanceFields = typeDef.Fields |> List.filter _.IsStoredPerInstance
 
             match instanceFields with
             | [ field ] ->
@@ -5681,7 +5679,7 @@ module CliType =
 
             let vt =
                 typeDef.Fields
-                |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
+                |> List.filter _.IsStoredPerInstance
                 |> List.map (fun field ->
                     // Need to concretize the field type with the concrete type's generics
                     let fieldTypeDefn = field.Signature
