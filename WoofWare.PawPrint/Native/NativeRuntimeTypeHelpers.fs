@@ -338,8 +338,7 @@ module NativeRuntimeTypeHelpers =
                 nominalCorElementType baseClassTypes state typeInfo
 
     let enumUnderlyingPrimitive (operation : string) (typeInfo : TypeInfo<_, TypeDefn>) : PrimitiveType option =
-        let instanceFields =
-            typeInfo.Fields |> List.filter (fun field -> not field.IsStatic)
+        let instanceFields = typeInfo.Fields |> List.filter _.IsStoredPerInstance
 
         match instanceFields with
         | [ field ] when field.Name = "value__" ->
