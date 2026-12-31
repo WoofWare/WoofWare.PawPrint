@@ -58,6 +58,8 @@ module TestBaseChainLayout =
     ///    not managed-sequential. The only non-GC route into that arm.
     ///  * `ED` -- auto over an explicit parent.
     ///  * `D10` -- a value-class field, placed after every primitive bucket.
+    ///  * `RD`/`ZSD` -- an explicit-layout *class* is sized by its fields alone, so neither rounding nor
+    ///    a declared `Size` moves what derives from it.
     ///  * `D11` -- an empty base contributes 0, not 1.
     ///  * `ZD` -- a zero-sized sequential base contributes 0, not the 1 byte it was padded to.
     ///  * `ExpD2`/`NExpD2` -- a *parent's* GC-ness routes an intermediate level onto the auto
@@ -105,6 +107,13 @@ public class ED : EB { public byte ED_C; public long ED_L; }
 
 [StructLayout(LayoutKind.Explicit)] public class XB { [FieldOffset(0)] public int XB_A; [FieldOffset(4)] public int XB_B; }
 [StructLayout(LayoutKind.Sequential)] public class XD : XB { public byte XD_C; public long XD_L; }
+
+// A class with explicit layout is as large as its fields reach: 9 bytes for each of these, neither rounded up to
+// 16 nor raised to the declared `Size`.
+[StructLayout(LayoutKind.Explicit)] public class RB { [FieldOffset(0)] public long RB_A; [FieldOffset(8)] public byte RB_B; }
+public class RD : RB { public byte RD_C; }
+[StructLayout(LayoutKind.Explicit, Size = 32)] public class ZSB { [FieldOffset(0)] public long ZSB_A; [FieldOffset(8)] public byte ZSB_B; }
+public class ZSD : ZSB { public byte ZSD_C; }
 
 public struct S3 { public byte S3_A; public byte S3_B; public byte S3_C; }
 public class B10 { public byte B10_X; }
@@ -164,6 +173,8 @@ public static class LayoutProbe
     public static int[] P_GD() { var x = new GD(); return new[] { Off(x, ref B(ref x.GB_A)), Off(x, ref B(ref x.GB_O)), Off(x, ref B(ref x.GD_C)), Off(x, ref B(ref x.GD_I)) }; }
     public static int[] P_ED() { var x = new ED(); return new[] { Off(x, ref B(ref x.EB_A)), Off(x, ref B(ref x.EB_B)), Off(x, ref B(ref x.ED_C)), Off(x, ref B(ref x.ED_L)) }; }
     public static int[] P_XD() { var x = new XD(); return new[] { Off(x, ref B(ref x.XB_A)), Off(x, ref B(ref x.XB_B)), Off(x, ref B(ref x.XD_C)), Off(x, ref B(ref x.XD_L)) }; }
+    public static int[] P_RD() { var x = new RD(); return new[] { Off(x, ref B(ref x.RB_A)), Off(x, ref B(ref x.RB_B)), Off(x, ref B(ref x.RD_C)) }; }
+    public static int[] P_ZSD() { var x = new ZSD(); return new[] { Off(x, ref B(ref x.ZSB_A)), Off(x, ref B(ref x.ZSB_B)), Off(x, ref B(ref x.ZSD_C)) }; }
     public static int[] P_D10() { var x = new D10(); return new[] { Off(x, ref B(ref x.B10_X)), Off(x, ref B(ref x.D10_V)), Off(x, ref B(ref x.D10_I)) }; }
     public static int[] P_D11() { var x = new D11(); return new[] { Off(x, ref B(ref x.D11_A)), Off(x, ref B(ref x.D11_L)) }; }
     public static int[] P_ZD() { var x = new ZD(); return new[] { Off(x, ref B(ref x.ZD_A)), Off(x, ref B(ref x.ZD_B)) }; }
@@ -187,6 +198,8 @@ public static class LayoutProbe
             "GD", [ "GB_A" ; "GB_O" ; "GD_C" ; "GD_I" ]
             "ED", [ "EB_A" ; "EB_B" ; "ED_C" ; "ED_L" ]
             "XD", [ "XB_A" ; "XB_B" ; "XD_C" ; "XD_L" ]
+            "RD", [ "RB_A" ; "RB_B" ; "RD_C" ]
+            "ZSD", [ "ZSB_A" ; "ZSB_B" ; "ZSD_C" ]
             "D10", [ "B10_X" ; "D10_V" ; "D10_I" ]
             "D11", [ "D11_A" ; "D11_L" ]
             "ZD", [ "ZD_A" ; "ZD_B" ]
