@@ -4587,56 +4587,16 @@ module InlineArrayStorage =
         | None -> fields
         | Some repeat ->
 
-        if repeat <= 0 then
-            failwith
-                $"[InlineArray(%d{repeat})] on %s{describeType ()}: the repeat count must be positive (CoreCLR's IDS_CLASSLOAD_INLINE_ARRAY_LENGTH)"
-
-        // CoreCLR asks whether the type declares explicit layout (`HasExplicitFieldOffsetLayout`),
-        // not whether its field has a FieldLayout row, which a sequential type may carry and ignore.
-        match layoutKind with
-        | TypeLayoutKind.Explicit ->
-            failwith
-                $"[InlineArray(%d{repeat})] on %s{describeType ()}: the type declares explicit layout, but an inline array may not (CoreCLR's IDS_CLASSLOAD_INLINE_ARRAY_EXPLICIT)"
-        | TypeLayoutKind.Auto
-        | TypeLayoutKind.Sequential -> ()
-
-        match layout with
-        | Layout.Custom (size = size) when size > 0 ->
-            failwith
-                $"[InlineArray(%d{repeat})] on %s{describeType ()}: the type declares an explicit size of %d{size} bytes, but an inline array may not declare one (CoreCLR's IDS_CLASSLOAD_INLINE_ARRAY_EXPLICIT_SIZE)"
-        | Layout.Custom _
-        | Layout.Default -> ()
+        match
+            fields
+            |> List.map (fun field -> CliType.SizeOf field.Contents)
+            |> InlineArrayRule.checkBeforePlacing layoutKind layout repeat
+        with
+        | Some refusal -> failwith (InlineArrayRule.describe (describeType ()) repeat refusal)
+        | None ->
 
         match fields with
         | [ single ] ->
-            // CoreCLR rejects the type when the multiplied instance size overflows a field offset
-            // (`extendedSize > FIELD_OFFSET_LAST_REAL_OFFSET`, methodtablebuilder.cpp:8616 and
-            // :8669; the limit is `(1 <<< 27) - 8`, field.h:16 and :27). Check it here, *before*
-            // materialising the slots: `[InlineArray(1_000_000_000)]` would otherwise ask for a
-            // billion `CliField` records and take the interpreter down with an OOM — a silent kill
-            // in place of the loud type-load rejection the guest should have seen.
-            //
-            // CoreCLR multiplies the element's size as rounded up to its alignment. (Auto layout can also round a
-            // small one up to a power of two; laying the slots out sees to that.) It is computed in
-            // `int64` because the `int` product is exactly what would overflow.
-            let elementSize =
-                let element = CliType.SizeOf single.Contents
-
-                let packing =
-                    match layout with
-                    | Layout.Custom (packingSize = packing) when packing > 0 -> packing
-                    | Layout.Custom _
-                    | Layout.Default -> DEFAULT_PACKING_SIZE
-
-                let alignment = int64<int> (min element.Alignment packing)
-                (int64<int> element.Size + alignment - 1L) / alignment * alignment
-
-            let extendedSize = int64 repeat * elementSize
-
-            if extendedSize > FIELD_OFFSET_LAST_REAL_OFFSET then
-                failwith
-                    $"[InlineArray(%d{repeat})] on %s{describeType ()}: %d{repeat} slots of %d{elementSize} bytes is %d{extendedSize} bytes, which exceeds the %d{FIELD_OFFSET_LAST_REAL_OFFSET}-byte limit on a field offset (CoreCLR's IDS_CLASSLOAD_FIELDTOOLARGE)"
-
             match single.Id with
             | FieldId.Metadata (declaringType, fieldHandle, name) ->
                 List.init
@@ -4655,7 +4615,7 @@ module InlineArrayStorage =
                     $"[InlineArray(%d{repeat})] on %s{describeType ()}: its single instance field has non-metadata identity %O{other}, so its storage repeats cannot be identified"
         | fields ->
             failwith
-                $"[InlineArray(%d{repeat})] on %s{describeType ()}: declares %d{List.length fields} instance fields, but an inline array must declare exactly one (CoreCLR's IDS_CLASSLOAD_INLINE_ARRAY_FIELD_COUNT)"
+                $"BUG: InlineArrayRule.checkBeforePlacing passed %s{describeType ()}, an inline array of %d{fields.Length} instance fields"
 
 [<RequireQualifiedAccess>]
 module CliType =
