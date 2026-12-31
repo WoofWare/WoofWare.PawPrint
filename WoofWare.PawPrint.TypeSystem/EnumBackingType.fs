@@ -1,8 +1,6 @@
 namespace WoofWare.PawPrint
 
 open System.Collections.Immutable
-open System.Reflection
-open System.Reflection.Metadata
 open Microsoft.Extensions.Logging
 
 /// Checked normalization of an enum's backing field, preserving its declared signature until
@@ -12,85 +10,6 @@ module internal EnumBackingType =
 
     [<Literal>]
     let private MaxNesting = 64
-
-    let private unmodelled (diagnostic : string) : TypeBindingFailure =
-        TypeBindingFailure.Unmodelled
-            {
-                Diagnostic = diagnostic
-            }
-
-    let private isBackingPrimitive (primitive : PrimitiveType) : bool =
-        match primitive with
-        | PrimitiveType.Boolean
-        | PrimitiveType.Char
-        | PrimitiveType.SByte
-        | PrimitiveType.Byte
-        | PrimitiveType.Int16
-        | PrimitiveType.UInt16
-        | PrimitiveType.Int32
-        | PrimitiveType.UInt32
-        | PrimitiveType.Int64
-        | PrimitiveType.UInt64
-        | PrimitiveType.Single
-        | PrimitiveType.Double
-        | PrimitiveType.IntPtr
-        | PrimitiveType.UIntPtr -> true
-        | PrimitiveType.String
-        | PrimitiveType.Object
-        | PrimitiveType.TypedReference -> false
-
-    let rec private isNominalValueType (signature : TypeDefn) : bool =
-        match signature with
-        | TypeDefn.FromDefinition (_, SignatureTypeKind.ValueType)
-        | TypeDefn.FromReference (_, SignatureTypeKind.ValueType) -> true
-        | TypeDefn.GenericInstantiation (generic, _) -> isNominalValueType generic
-        | _ -> false
-
-    /// The one instance field of an enum's definition that is not a literal, or why CoreCLR refuses to
-    /// load the enum. `describe` names the enum.
-    let private backingField
-        (state : TypeSystemState)
-        (describe : string)
-        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
-        : Result<FieldInfo<GenericParamFromMetadata, TypeDefn>, TypeBindingFailure>
-        =
-        if
-            (typeInfo.TypeAttributes &&& TypeAttributes.LayoutMask)
-            <> TypeAttributes.AutoLayout
-        then
-            Error (unmodelled $"the enum %s{describe} declares layout, which CoreCLR refuses to load")
-        else
-
-        let declaring = state._LoadedAssemblies.ByDefinitionName typeInfo.AssemblyFullName
-        // MethodTableBuilder checks the typical definition before any closed instantiation.
-        // An enum may inherit its enclosing type's parameters, but may not introduce its own.
-        let arityMatches =
-            typeInfo.Generics.IsEmpty
-            || (typeInfo.IsNested
-                && declaring.TypeDefs.[typeInfo.DeclaringType].Generics.Length = typeInfo.Generics.Length)
-
-        if not arityMatches then
-            Error (
-                unmodelled
-                    $"the enum %s{describe} introduces generic parameters beyond its enclosing type, which CoreCLR refuses to load"
-            )
-        else
-
-        // EnumerateFields and InitializeFieldDescs omit literals, including non-static ones.
-        match
-            typeInfo.Fields
-            |> List.filter (fun field -> not field.IsStatic && not (field.Attributes.HasFlag FieldAttributes.Literal))
-        with
-        | [ field ] -> Ok field
-        | fields ->
-            Error (
-                unmodelled
-                    $"the enum %s{describe} has %d{fields.Length} non-literal instance fields, not one, which CoreCLR refuses to load"
-            )
-
-    let private illegalBackingField (describe : string) (signature : TypeDefn) : TypeBindingFailure =
-        unmodelled
-            $"the enum %s{describe} has an illegal backing-field signature %O{signature}, which CoreCLR refuses to load"
 
     let rec private resolveEnum
         (loggerFactory : ILoggerFactory)
@@ -102,31 +21,35 @@ module internal EnumBackingType =
         : TypeSystemState * Result<PrimitiveType, TypeBindingFailure>
         =
         match TypeSystemState.tryGetConcreteTypeInfo state handle with
-        | None -> state, Error (unmodelled $"the enum handle %O{handle} has no nominal type definition")
+        | None -> state, Error (EnumDefinition.unmodelled $"the enum handle %O{handle} has no nominal type definition")
         | Some (concrete, typeInfo) ->
 
         if stripping.Contains handle then
             state,
-            Error (unmodelled $"the enum %O{concrete} has a cycle in its backing fields, which CoreCLR refuses to load")
+            Error (
+                EnumDefinition.unmodelled
+                    $"the enum %O{concrete} has a cycle in its backing fields, which CoreCLR refuses to load"
+            )
         elif stripping.Count >= MaxNesting then
             state,
             Error (
-                unmodelled
+                EnumDefinition.unmodelled
                     $"the enum %O{concrete} is nested %d{MaxNesting} backing fields deep; PawPrint does not follow enum backing fields beyond this limit"
             )
         else
 
-        match backingField state (string concrete) typeInfo with
+        match EnumDefinition.backingField state._LoadedAssemblies (string concrete) typeInfo with
         | Error failure -> state, Error failure
         | Ok field ->
             let refused (state : TypeSystemState) : TypeSystemState * Result<PrimitiveType, TypeBindingFailure> =
-                state, Error (illegalBackingField (string concrete) field.Signature)
+                state, Error (EnumDefinition.illegalBackingField (string concrete) field.Signature)
 
             let rec fieldType (signature : TypeDefn) : TypeSystemState * Result<PrimitiveType, TypeBindingFailure> =
                 match signature with
                 | TypeDefn.Modified modifier -> fieldType modifier.Unmodified
-                | TypeDefn.PrimitiveType primitive when isBackingPrimitive primitive -> state, Ok primitive
-                | signature when isNominalValueType signature ->
+                | TypeDefn.PrimitiveType primitive when EnumDefinition.isBackingPrimitive primitive ->
+                    state, Ok primitive
+                | signature when EnumDefinition.isNominalValueType signature ->
                     match
                         TypeSystemState.concretizeType
                             loggerFactory
@@ -166,38 +89,6 @@ module internal EnumBackingType =
 
             fieldType field.Signature
 
-    /// The primitive that backs every instantiation of the definition `identity`, if it is an enum, by the
-    /// rules `tryResolve` applies; `None` if it is not one. The answer cannot depend on the arguments,
-    /// because CoreCLR refuses an enum whose backing field has the type of a type parameter. A backing
-    /// field whose signature names a value type, as one backed by another enum does, is `Unmodelled`. The definition's base-chain assemblies must be loaded.
-    let tryResolveDefinition
-        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
-        (state : TypeSystemState)
-        (identity : ResolvedTypeIdentity)
-        : Result<PrimitiveType option, TypeBindingFailure>
-        =
-        let typeInfo =
-            (state._LoadedAssemblies.ByDefinitionName identity.AssemblyFullName).TypeDefs.[identity.TypeDefinition.Get]
-
-        if not (LoadedTypeInfo.isEnum baseClassTypes state._LoadedAssemblies typeInfo) then
-            Ok None
-        else
-
-        let describe = $"%s{typeInfo.Namespace}.%s{typeInfo.Name}"
-
-        match backingField state describe typeInfo with
-        | Error failure -> Error failure
-        | Ok field ->
-
-        match TypeDefn.stripCustomModifiers field.Signature with
-        | TypeDefn.PrimitiveType primitive when isBackingPrimitive primitive -> Ok (Some primitive)
-        | signature when isNominalValueType signature ->
-            Error (
-                unmodelled
-                    $"TODO: the enum %s{describe} has the backing-field signature %O{signature}, which names a value type; PawPrint does not resolve one to see whether it is an enum, as CoreCLR requires, where the enum it backs is open"
-            )
-        | signature -> Error (illegalBackingField describe signature)
-
     /// The exact primitive backing type of a concrete enum, stripping enum-typed backing fields;
     /// `None` for a handle whose immediate base is not CoreLib's System.Enum.
     /// Checks the rules CoreCLR applies to an enum as such: backing-field shape and spelling, enum
@@ -222,3 +113,46 @@ module internal EnumBackingType =
                 resolveEnum loggerFactory dotnetRuntimeDirs baseClassTypes state Set.empty handle
 
             state, result |> Result.map Some
+
+    /// The primitive behind a closed enum that PawPrint supports (`EnumDefinition.trySupportedPrimitive`), or
+    /// `None` for a type that is not an enum.
+    let trySupported
+        (loggerFactory : ILoggerFactory)
+        (dotnetRuntimeDirs : AssemblySource)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : TypeSystemState)
+        (handle : ConcreteTypeHandle)
+        : TypeSystemState * Result<PrimitiveType option, TypeBindingFailure>
+        =
+        match TypeSystemState.isEnumValueType loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
+        | state, Error failure -> state, Error failure
+        | state, Ok false -> state, Ok None
+        | state, Ok true ->
+
+        match TypeSystemState.tryGetConcreteTypeInfo state handle with
+        | None -> failwith $"BUG: the enum %O{handle} has no type definition"
+        | Some (_, typeInfo) ->
+            state, EnumDefinition.trySupportedPrimitive baseClassTypes state._LoadedAssemblies typeInfo
+
+    /// The handle of the primitive that `trySupported` finds behind `handle`, which must be an enum.
+    let underlyingHandle
+        (loggerFactory : ILoggerFactory)
+        (dotnetRuntimeDirs : AssemblySource)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : TypeSystemState)
+        (handle : ConcreteTypeHandle)
+        : TypeSystemState * Result<ConcreteTypeHandle, TypeBindingFailure>
+        =
+        match trySupported loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
+        | state, Error failure -> state, Error failure
+        | _, Ok None -> failwith $"BUG: asked for the underlying type of %O{handle}, which is not an enum"
+        | state, Ok (Some primitive) ->
+            TypeSystemState.concretizeType
+                loggerFactory
+                dotnetRuntimeDirs
+                baseClassTypes
+                state
+                baseClassTypes.Corelib.DefinitionFullName
+                ImmutableArray.Empty
+                ImmutableArray.Empty
+                (TypeDefn.PrimitiveType primitive)
