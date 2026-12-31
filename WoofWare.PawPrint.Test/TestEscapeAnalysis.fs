@@ -6076,8 +6076,9 @@ public static class Cases
     /// An assembly whose `Probe.Cases` branches on a call of a generic intrinsic of `RuntimeHelpers`
     /// straight away, throwing `NotSupportedException` where the answer is false and
     /// `InvalidOperationException` where it is true: `OnReferences`, of
-    /// `IsReferenceOrContainsReferences<int>()`, and `OnBitwiseEquatable`, of CoreLib's internal
-    /// `IsBitwiseEquatable<int>()`, which C# cannot call.
+    /// `IsReferenceOrContainsReferences<int>()`; `OnReferencesOfSelf` and `OnReferencesOfExpanding`, of
+    /// the same method at `Self` and at `Expanding<int>`, structs that hold values of themselves; and
+    /// `OnBitwiseEquatable`, of CoreLib's internal `IsBitwiseEquatable<int>()`, which C# cannot call.
     let private emitRuntimeHelpersBranches () : byte[] =
         let builder =
             Emit.PersistedAssemblyBuilder (AssemblyName "RuntimeHelpersBranches", typeof<obj>.Assembly)
@@ -6095,18 +6096,42 @@ public static class Cases
 
         let runtimeHelpers = typeof<Runtime.CompilerServices.RuntimeHelpers>
 
-        for name, query in
+        let defineStruct (name : string) : Emit.TypeBuilder =
+            modul.DefineType (name, TypeAttributes.Public ||| TypeAttributes.Sealed, typeof<ValueType>)
+
+        let self = defineStruct "Probe.Self"
+
+        self.DefineField ("Next", self, FieldAttributes.Public)
+        |> ignore<Emit.FieldBuilder>
+
+        // `struct Expanding<T> { Expanding<Expanding<T>> Next; }`
+        let expanding = defineStruct "Probe.Expanding"
+        let parameter = (expanding.DefineGenericParameters "T").[0]
+
+        expanding.DefineField (
+            "Next",
+            expanding.MakeGenericType (expanding.MakeGenericType (parameter :> Type)),
+            FieldAttributes.Public
+        )
+        |> ignore<Emit.FieldBuilder>
+
+        let onReferences = runtimeHelpers.GetMethod "IsReferenceOrContainsReferences"
+
+        for name, query, argument in
             [
-                "OnReferences", runtimeHelpers.GetMethod "IsReferenceOrContainsReferences"
+                "OnReferences", onReferences, typeof<int>
+                "OnReferencesOfSelf", onReferences, (self :> Type)
+                "OnReferencesOfExpanding", onReferences, expanding.MakeGenericType typeof<int>
                 "OnBitwiseEquatable",
-                runtimeHelpers.GetMethod ("IsBitwiseEquatable", BindingFlags.NonPublic ||| BindingFlags.Static)
+                runtimeHelpers.GetMethod ("IsBitwiseEquatable", BindingFlags.NonPublic ||| BindingFlags.Static),
+                typeof<int>
             ] do
             let method =
                 cases.DefineMethod (name, MethodAttributes.Public ||| MethodAttributes.Static, typeof<Void>, [||])
 
             let il = method.GetILGenerator ()
             let holds = il.DefineLabel ()
-            il.Emit (Emit.OpCodes.Call, query.MakeGenericMethod [| typeof<int> |])
+            il.Emit (Emit.OpCodes.Call, query.MakeGenericMethod [| argument |])
             il.Emit (Emit.OpCodes.Brtrue, holds)
             il.Emit (Emit.OpCodes.Newobj, typeof<NotSupportedException>.GetConstructor Type.EmptyTypes)
             il.Emit Emit.OpCodes.Throw
@@ -6114,7 +6139,9 @@ public static class Cases
             il.Emit (Emit.OpCodes.Newobj, typeof<InvalidOperationException>.GetConstructor Type.EmptyTypes)
             il.Emit Emit.OpCodes.Throw
 
-        cases.CreateType () |> ignore<Type>
+        for t in [ self ; expanding ; cases ] do
+            t.CreateType () |> ignore<Type>
+
         use stream = new MemoryStream ()
         builder.Save stream
         stream.ToArray ()
@@ -6142,11 +6169,162 @@ public static class Cases
                         Contains = [ notSupported ]
                         Excludes = [ invalidOperation ]
                     }
+                    // Nor does it decide the question of a type CoreCLR cannot load.
+                    for name in [ "OnReferencesOfSelf" ; "OnReferencesOfExpanding" ] do
+                        { expect "Probe.Cases" name with
+                            Contains = [ notSupported ; invalidOperation ]
+                        }
                     // The analysis does not decide whether a type is bitwise equatable, so it follows
                     // both ways, though `int` holds no references.
                     { expect "Probe.Cases" "OnBitwiseEquatable" with
                         Contains = [ notSupported ; invalidOperation ]
                     }
+                ]
+
+        if not failures.IsEmpty then
+            failures |> String.concat Environment.NewLine |> failwith
+
+    /// An assembly whose `Probe.Cases` calls each virtual method that `Probe.Receiver` declares, on a new
+    /// `Probe.Derived`, from a method named for it. Neither class is sealed, or the calls would not be
+    /// dispatched. `Returned`, `Passed` and `Argument` name a struct that holds a value of itself: in the return
+    /// type, a parameter, or the type argument. `Plain` does not. `Local` has a local of that struct, but
+    /// `Probe.Derived` overrides it with a method that has none. The type argument of `Literal` is a struct whose
+    /// only field is a literal, not static, which it does not store.
+    let private emitVirtualCallsNamingSelfNesting () : byte[] =
+        let builder =
+            Emit.PersistedAssemblyBuilder (AssemblyName "SelfNestingCalls", typeof<obj>.Assembly)
+
+        let modul = builder.DefineDynamicModule "SelfNestingCalls"
+
+        let self =
+            modul.DefineType ("Probe.Self", TypeAttributes.Public ||| TypeAttributes.Sealed, typeof<ValueType>)
+
+        self.DefineField ("Next", self, FieldAttributes.Public)
+        |> ignore<Emit.FieldBuilder>
+
+        let withLiteral =
+            modul.DefineType ("Probe.WithLiteral", TypeAttributes.Public ||| TypeAttributes.Sealed, typeof<ValueType>)
+
+        withLiteral
+            .DefineField("Literal", typeof<int>, FieldAttributes.Public ||| FieldAttributes.Literal)
+            .SetConstant (box 1)
+
+        let receiver = modul.DefineType ("Probe.Receiver", TypeAttributes.Public)
+
+        let baseConstructor = receiver.DefineDefaultConstructor MethodAttributes.Public
+
+        let derived = modul.DefineType ("Probe.Derived", TypeAttributes.Public, receiver)
+
+        let constructor =
+            derived.DefineConstructor (MethodAttributes.Public, CallingConventions.HasThis, [||])
+
+        let il = constructor.GetILGenerator ()
+        il.Emit Emit.OpCodes.Ldarg_0
+        il.Emit (Emit.OpCodes.Call, baseConstructor)
+        il.Emit Emit.OpCodes.Ret
+
+        let cases =
+            modul.DefineType (
+                "Probe.Cases",
+                TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed
+            )
+
+        // `local`, if any, is the type of the callee's one local.
+        let define
+            (name : string)
+            (returns : Type)
+            (parameters : Type list)
+            (local : Type option)
+            (argument : Type option)
+            =
+            let callee =
+                receiver.DefineMethod (
+                    name,
+                    MethodAttributes.Public
+                    ||| MethodAttributes.Virtual
+                    ||| MethodAttributes.NewSlot,
+                    returns,
+                    Array.ofList parameters
+                )
+
+            if argument.IsSome then
+                callee.DefineGenericParameters "T" |> ignore<Emit.GenericTypeParameterBuilder[]>
+
+            let il = callee.GetILGenerator ()
+            local |> Option.iter (il.DeclareLocal >> ignore<Emit.LocalBuilder>)
+            il.Emit Emit.OpCodes.Ldnull
+            il.Emit Emit.OpCodes.Throw
+
+            let caller =
+                cases.DefineMethod (
+                    name,
+                    MethodAttributes.Public ||| MethodAttributes.Static,
+                    typeof<Void>,
+                    Array.ofList parameters
+                )
+
+            let il = caller.GetILGenerator ()
+            il.Emit (Emit.OpCodes.Newobj, constructor)
+
+            for i in 0 .. parameters.Length - 1 do
+                il.Emit (Emit.OpCodes.Ldarg, int16<int> i)
+
+            let called : MethodInfo =
+                match argument with
+                | Some argument -> callee.MakeGenericMethod argument
+                | None -> (callee :> MethodInfo)
+
+            il.Emit (Emit.OpCodes.Callvirt, called)
+
+            if returns <> typeof<Void> then
+                il.Emit Emit.OpCodes.Pop
+
+            il.Emit Emit.OpCodes.Ret
+
+        define "Plain" typeof<int> [] None None
+        define "Returned" self [] None None
+        define "Passed" typeof<Void> [ self ] None None
+        define "Local" typeof<Void> [] (Some (self :> Type)) None
+        define "Argument" typeof<Void> [] None (Some (self :> Type))
+        define "Literal" typeof<Void> [] None (Some (withLiteral :> Type))
+
+        derived
+            .DefineMethod("Local", MethodAttributes.Public ||| MethodAttributes.Virtual, typeof<Void>, [||])
+            .GetILGenerator()
+            .Emit
+            Emit.OpCodes.Ret
+
+        for t in [ self ; withLiteral ; receiver ; derived ; cases ] do
+            t.CreateType () |> ignore<Type>
+
+        use stream = new MemoryStream ()
+        builder.Save stream
+        stream.ToArray ()
+
+    [<Test>]
+    let ``a virtual call whose signature names a struct holding a value of itself is not decided`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let fixture =
+            Assembly.read
+                loggerFactory
+                (Some "SelfNestingCalls.dll")
+                (new MemoryStream (emitVirtualCallsNamingSelfNesting ()))
+
+        let _, failures =
+            unmet
+                (analysisOver [ fixture ] id)
+                fixture
+                [
+                    // CoreCLR loads the locals of the method that runs, not of the one the call names.
+                    for name in [ "Plain" ; "Local" ; "Literal" ] do
+                        { expect "Probe.Cases" name with
+                            Unknown = Some false
+                        }
+                    for name in [ "Returned" ; "Passed" ; "Argument" ] do
+                        { expect "Probe.Cases" name with
+                            Unknown = Some true
+                        }
                 ]
 
         if not failures.IsEmpty then
