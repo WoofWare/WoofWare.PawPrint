@@ -525,9 +525,7 @@ module NativeMarshal =
 
             let state, typeHandle =
                 if isEnum then
-                    match IlMachineState.enumUnderlyingHandle ctx.LoggerFactory ctx.BaseClassTypes state typeHandle with
-                    | Some (state, underlying) -> state, underlying
-                    | None -> failwith $"%s{operation}: the enum %s{describe state typeHandle} has no underlying type"
+                    IlMachineState.enumUnderlyingHandle ctx.LoggerFactory ctx.BaseClassTypes state typeHandle
                 else
                     state, typeHandle
 
