@@ -7692,7 +7692,7 @@ module EscapeAnalysis =
     /// walks, with the types it derives from, and the type of each instance field of each value type
     /// among them, transitively? Loads the assemblies they need, which the walk itself does not.
     /// Where one does not load, CoreCLR cannot load `handle`, so no instance whose arguments name it
-    /// runs.
+    /// runs. The answer is also no where one of those fields is a literal, which the walk refuses.
     let private containsReferencesLoads
         (state : EscapeAnalysisState)
         (handle : ConcreteTypeHandle)
@@ -7726,6 +7726,8 @@ module EscapeAnalysis =
                     ||> List.fold (fun (state, checkedSoFar, soFar) field ->
                         if not soFar || field.IsStatic then
                             state, checkedSoFar, soFar
+                        elif field.IsInstanceLiteral then
+                            state, checkedSoFar, false
                         else
                             match concretizable state assembly field.Signature with
                             | state, false -> state, checkedSoFar, false
