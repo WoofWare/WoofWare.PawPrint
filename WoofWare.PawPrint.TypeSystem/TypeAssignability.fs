@@ -256,50 +256,48 @@ module TypeAssignability =
         // ECMA-335 III.8.7 / CoreCLR `GetNormalizedIntegralArrayElementType`:
         // signed and unsigned primitive integers of equal width are interchangeable
         // as array element types (`int[]` ↔ `uint[]`, `short[]` ↔ `ushort[]`, etc.).
-        // Returns `Some normalizedIdentity` when `handle` is one of those primitive
+        // Returns the signed one when `primitive` is one of those primitive
         // integers; otherwise `None`. Floating-point, Boolean, and Char have no
         // normalization partners.
-        let normalizedPrimitiveIntegerIdentity (handle : ConcreteTypeHandle) : ResolvedTypeIdentity option =
-            match TypeSystemState.tryGetConcreteTypeInfo state handle with
-            | Some (ct, _) when ct.Generics.IsEmpty ->
-                let id = ct.Identity
-
-                if id = baseClassTypes.SByte.Identity || id = baseClassTypes.Byte.Identity then
-                    Some baseClassTypes.SByte.Identity
-                elif id = baseClassTypes.Int16.Identity || id = baseClassTypes.UInt16.Identity then
-                    Some baseClassTypes.Int16.Identity
-                elif id = baseClassTypes.Int32.Identity || id = baseClassTypes.UInt32.Identity then
-                    Some baseClassTypes.Int32.Identity
-                elif id = baseClassTypes.Int64.Identity || id = baseClassTypes.UInt64.Identity then
-                    Some baseClassTypes.Int64.Identity
-                elif id = baseClassTypes.IntPtr.Identity || id = baseClassTypes.UIntPtr.Identity then
-                    Some baseClassTypes.IntPtr.Identity
-                else
-                    None
-            | _ -> None
+        let normalizedPrimitiveInteger (primitive : PrimitiveType) : PrimitiveType option =
+            match primitive with
+            | PrimitiveType.SByte
+            | PrimitiveType.Byte -> Some PrimitiveType.SByte
+            | PrimitiveType.Int16
+            | PrimitiveType.UInt16 -> Some PrimitiveType.Int16
+            | PrimitiveType.Int32
+            | PrimitiveType.UInt32 -> Some PrimitiveType.Int32
+            | PrimitiveType.Int64
+            | PrimitiveType.UInt64 -> Some PrimitiveType.Int64
+            | PrimitiveType.IntPtr
+            | PrimitiveType.UIntPtr -> Some PrimitiveType.IntPtr
+            | PrimitiveType.Boolean
+            | PrimitiveType.Char
+            | PrimitiveType.Single
+            | PrimitiveType.Double
+            | PrimitiveType.String
+            | PrimitiveType.Object
+            | PrimitiveType.TypedReference -> None
 
         // ECMA-335 III.4.3 / CoreCLR `CanCastParam`: for value-typed array elements the
         // assignment-compatibility relation reduces to "the normalised integer identity
         // of each element matches". The normalised identity of a primitive integer is
-        // the signed canonical (see `normalizedPrimitiveIntegerIdentity`); the normalised
+        // the signed canonical (see `normalizedPrimitiveInteger`); the normalised
         // identity of an enum is the normalised identity of its underlying integer.
         // Anything else (`float`, `double`, `bool`, `char`, non-integer struct) has no
         // normalised identity. Returns `None` when the input has no equivalence partner;
         // returns `Some id` otherwise.
-        let valueElementNormalisedIdentity
+        let valueElementNormalisedInteger
             (state : TypeSystemState)
             (handle : ConcreteTypeHandle)
-            : TypeSystemState * Result<ResolvedTypeIdentity option, TypeBindingFailure>
+            : TypeSystemState * Result<PrimitiveType option, TypeBindingFailure>
             =
-            match TypeSystemState.isEnumValueType loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
-            | state, Error failure -> state, Error failure
-            | state, Ok true ->
-                match
-                    TypeSystemState.enumUnderlyingHandle loggerFactory dotnetRuntimeDirs baseClassTypes state handle
-                with
-                | None -> state, Ok None
-                | Some (state, underlying) -> state, Ok (normalizedPrimitiveIntegerIdentity underlying)
-            | state, Ok false -> state, Ok (normalizedPrimitiveIntegerIdentity handle)
+            match handle with
+            | ConcretePrimitive state.ConcreteTypes primitive -> state, Ok (normalizedPrimitiveInteger primitive)
+            | _ ->
+                match EnumBackingType.tryResolve loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
+                | state, Error failure -> state, Error failure
+                | state, Ok underlying -> state, Ok (Option.bind normalizedPrimitiveInteger underlying)
 
         // ECMA-335 III.4.3 / CoreCLR `TypeDesc::CanCastParam`: element-compatibility
         // for parameterised array slots (whether array-to-array or SZ-array-to-
@@ -308,7 +306,7 @@ module TypeAssignability =
         //   2. Both reference-typed — recursive assignability (covariance).
         //   3. Both value-typed — same normalised integer identity, applying both
         //      ECMA-335 III.8.7 primitive-width equivalence and enum-underlying-
-        //      type equivalence (see `valueElementNormalisedIdentity`).
+        //      type equivalence (see `valueElementNormalisedInteger`).
         // Anything else (ref/value mismatch, non-integer value types, generic
         // type variables) answers definitively false.
         let elementCovariantlyCompatible
@@ -335,11 +333,11 @@ module TypeAssignability =
                 elif objIsRef <> targetIsRef then
                     state, Ok false
                 else
-                    match valueElementNormalisedIdentity state objElement with
+                    match valueElementNormalisedInteger state objElement with
                     | state, Error failure -> state, Error failure
                     | state, Ok objNormalised ->
 
-                    match valueElementNormalisedIdentity state targetElement with
+                    match valueElementNormalisedInteger state targetElement with
                     | state, Error failure -> state, Error failure
                     | state, Ok targetNormalised ->
 

@@ -180,30 +180,13 @@ module MethodTableLayout =
             | MethodReturnType.Void -> true
             | MethodReturnType.Returns ty -> TypeDefn.stripCustomModifiers ty = TypeDefn.Void
 
-        // `_VtblGap`, then the optional-number/count grammar upstream parses.
-        let isWellFormedGapName (name : string) : bool =
-            let suffix = name.Substring "_VtblGap".Length
-            let afterLeadingDigits = suffix.TrimStart [| '0' .. '9' |]
-
-            if afterLeadingDigits = "" then
-                // "_VtblGap" or "_VtblGap<n>": a single empty slot, or the count-less form.
-                true
-            elif afterLeadingDigits.[0] <> '_' then
-                false
-            else
-                let count = afterLeadingDigits.Substring 1
-                count <> "" && count |> Seq.forall System.Char.IsAsciiDigit
-
         typeInfo.Methods
         |> List.choose (fun method ->
             match method.TryMetadata with
             | None -> None
             | Some facts ->
-                if
-                    facts.MethodAttributes.HasFlag MethodAttributes.RTSpecialName
-                    && method.Name.StartsWith ("_VtblGap", System.StringComparison.Ordinal)
-                then
-                    if not (isWellFormedGapName method.Name) then
+                if VtableGap.isMarker facts.MethodAttributes method.Name then
+                    if not (VtableGap.isWellFormed method.Name) then
                         failwith
                             $"%s{operation}: method %s{method.Name} on %s{owner.Description} is marked RTSpecialName and begins `_VtblGap`, but the rest of the name is not the vtable-gap count grammar; CoreCLR rejects the type at load time (methodtablebuilder.cpp:2865-2907) rather than laying out a method table for it"
 
