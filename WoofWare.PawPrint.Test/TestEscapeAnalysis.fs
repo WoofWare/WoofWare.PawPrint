@@ -6076,8 +6076,9 @@ public static class Cases
     /// An assembly whose `Probe.Cases` branches on a call of a generic intrinsic of `RuntimeHelpers`
     /// straight away, throwing `NotSupportedException` where the answer is false and
     /// `InvalidOperationException` where it is true: `OnReferences`, of
-    /// `IsReferenceOrContainsReferences<int>()`, and `OnBitwiseEquatable`, of CoreLib's internal
-    /// `IsBitwiseEquatable<int>()`, which C# cannot call.
+    /// `IsReferenceOrContainsReferences<int>()`; `OnReferencesOfSelf` and `OnReferencesOfExpanding`, of
+    /// the same method at `Self` and at `Expanding<int>`, structs that hold values of themselves; and
+    /// `OnBitwiseEquatable`, of CoreLib's internal `IsBitwiseEquatable<int>()`, which C# cannot call.
     let private emitRuntimeHelpersBranches () : byte[] =
         let builder =
             Emit.PersistedAssemblyBuilder (AssemblyName "RuntimeHelpersBranches", typeof<obj>.Assembly)
@@ -6095,18 +6096,42 @@ public static class Cases
 
         let runtimeHelpers = typeof<Runtime.CompilerServices.RuntimeHelpers>
 
-        for name, query in
+        let defineStruct (name : string) : Emit.TypeBuilder =
+            modul.DefineType (name, TypeAttributes.Public ||| TypeAttributes.Sealed, typeof<ValueType>)
+
+        let self = defineStruct "Probe.Self"
+
+        self.DefineField ("Next", self, FieldAttributes.Public)
+        |> ignore<Emit.FieldBuilder>
+
+        // `struct Expanding<T> { Expanding<Expanding<T>> Next; }`
+        let expanding = defineStruct "Probe.Expanding"
+        let parameter = (expanding.DefineGenericParameters "T").[0]
+
+        expanding.DefineField (
+            "Next",
+            expanding.MakeGenericType (expanding.MakeGenericType (parameter :> Type)),
+            FieldAttributes.Public
+        )
+        |> ignore<Emit.FieldBuilder>
+
+        let onReferences = runtimeHelpers.GetMethod "IsReferenceOrContainsReferences"
+
+        for name, query, argument in
             [
-                "OnReferences", runtimeHelpers.GetMethod "IsReferenceOrContainsReferences"
+                "OnReferences", onReferences, typeof<int>
+                "OnReferencesOfSelf", onReferences, (self :> Type)
+                "OnReferencesOfExpanding", onReferences, expanding.MakeGenericType typeof<int>
                 "OnBitwiseEquatable",
-                runtimeHelpers.GetMethod ("IsBitwiseEquatable", BindingFlags.NonPublic ||| BindingFlags.Static)
+                runtimeHelpers.GetMethod ("IsBitwiseEquatable", BindingFlags.NonPublic ||| BindingFlags.Static),
+                typeof<int>
             ] do
             let method =
                 cases.DefineMethod (name, MethodAttributes.Public ||| MethodAttributes.Static, typeof<Void>, [||])
 
             let il = method.GetILGenerator ()
             let holds = il.DefineLabel ()
-            il.Emit (Emit.OpCodes.Call, query.MakeGenericMethod [| typeof<int> |])
+            il.Emit (Emit.OpCodes.Call, query.MakeGenericMethod [| argument |])
             il.Emit (Emit.OpCodes.Brtrue, holds)
             il.Emit (Emit.OpCodes.Newobj, typeof<NotSupportedException>.GetConstructor Type.EmptyTypes)
             il.Emit Emit.OpCodes.Throw
@@ -6114,7 +6139,9 @@ public static class Cases
             il.Emit (Emit.OpCodes.Newobj, typeof<InvalidOperationException>.GetConstructor Type.EmptyTypes)
             il.Emit Emit.OpCodes.Throw
 
-        cases.CreateType () |> ignore<Type>
+        for t in [ self ; expanding ; cases ] do
+            t.CreateType () |> ignore<Type>
+
         use stream = new MemoryStream ()
         builder.Save stream
         stream.ToArray ()
@@ -6142,6 +6169,11 @@ public static class Cases
                         Contains = [ notSupported ]
                         Excludes = [ invalidOperation ]
                     }
+                    // Nor does it decide the question of a type CoreCLR cannot load.
+                    for name in [ "OnReferencesOfSelf" ; "OnReferencesOfExpanding" ] do
+                        { expect "Probe.Cases" name with
+                            Contains = [ notSupported ; invalidOperation ]
+                        }
                     // The analysis does not decide whether a type is bitwise equatable, so it follows
                     // both ways, though `int` holds no references.
                     { expect "Probe.Cases" "OnBitwiseEquatable" with
