@@ -1,6 +1,7 @@
 namespace WoofWare.PawPrint
 
 open System
+open System.Collections.Generic
 open System.Collections.Immutable
 open System.Reflection
 open System.Runtime.InteropServices
@@ -2716,29 +2717,8 @@ and CliValueType =
                 failwith
                     $"CliValueType.OfFields: %O{declared} is described as an enum, but its %d{fields.Length} instance field(s) are [%s{described}] rather than the single one at offset 0 that ECMA-335 II.14.3 requires of one"
 
-        // A stamped alignment replaces the derived one but leaves the size alone: CoreCLR applies
-        // it after sizing and never revisits the size (`CheckForSystemTypes`).
         let size =
-            match facts.NominalAlignment with
-            | None ->
-                {
-                    Size = instanceSize.InstanceSize
-                    Alignment = instanceSize.AlignmentRequirement
-                }
-            | Some alignment ->
-                // Every type CoreCLR stamps happens to be a whole number of its stamp wide, so
-                // "round the size to the stamp" and "leave the size alone" agree on all of them and
-                // no test could distinguish the two. Rather than leave that a silent coin-flip,
-                // require the coincidence: where it holds the choice does not matter, and a stamped
-                // type that broke it would need this code to make a decision it has no evidence for.
-                if instanceSize.InstanceSize % alignment <> 0 then
-                    failwith
-                        $"CliValueType.OfFieldChain: %O{declared} carries a nominal alignment of %d{alignment} but its fields derive a size of %d{instanceSize.InstanceSize}, which is not a multiple of it"
-
-                {
-                    Size = instanceSize.InstanceSize
-                    Alignment = alignment
-                }
+            InstanceFieldPlacement.instanceSize (fun () -> string<ConcreteTypeHandle> declared) facts instanceSize
 
         {
             _Declared = declared
@@ -2775,6 +2755,72 @@ and CliValueType =
                     IsTrivialParent = false
                 }
             ]
+
+    /// The zeroed value of a value type which has been laid out, given the zero of each declared
+    /// field's type.
+    static member internal ZeroOfLayout
+        (bct : BaseClassTypes<DumpedAssembly>)
+        (allCt : AllConcreteTypes)
+        (layout : ValueTypeLayout)
+        (zeroOfField : ValueTypeField -> CliType)
+        : CliValueType
+        =
+        let declared = layout.Declared
+        let facts = layout.Facts
+
+        let fields =
+            layout.Fields
+            |> List.collect (fun field ->
+                let definition = field.Definition
+                let size = field.Layout.Shape.Size
+
+                let first =
+                    {
+                        Id = FieldId.metadata declared definition.Handle definition.Name
+                        Name = definition.Name
+                        Contents = zeroOfField field
+                        Offset = field.Offset
+                        Size = size.Size
+                        Alignment = size.Alignment
+                        ConfiguredOffset = definition.Offset
+                        EditedAtTime = 0UL
+                        Type = field.Type
+                        MarshallingDescriptor = definition.MarshallingDescriptor
+                    }
+
+                // Storage is made of field cells, so each element of an inline array needs one. The
+                // first is the declared field itself; see `FieldId.InlineArrayElement`.
+                List.init
+                    layout.Repeat
+                    (fun index ->
+                        if index = 0 then
+                            first
+                        else
+                            { first with
+                                Id =
+                                    FieldId.inlineArrayElement
+                                        declared
+                                        (ComparableFieldDefinitionHandle.Make definition.Handle)
+                                        definition.Name
+                                        index
+                                Name = FieldId.inlineArrayElementName definition.Name index
+                                Offset = field.Offset + index * size.Size
+                            }
+                    )
+            )
+
+        {
+            _Declared = declared
+            _PrimitiveLikeKind = CliValueType.ClassifyPrimitiveLike bct allCt declared facts.IsEnum fields
+            _IsEnum = facts.IsEnum
+            _NominalAlignment = facts.NominalAlignment
+            _InstanceSize = layout.Shape.Size
+            _Storage = CliValueType.StorageFromFields facts.LayoutKind facts.Layout layout.Shape.Size.Size fields
+            LayoutKind = facts.LayoutKind
+            Layout = facts.Layout
+            CharSet = facts.CharSet
+            NextTimestamp = 1UL
+        }
 
     /// Rebuild with the same declared type and primitive-like classification as `source`. Used by
     /// the eval-stack rewrap path, which pops an already-classified value and reconstructs its
@@ -4671,6 +4717,30 @@ module CliType =
     /// Delegates to `CliType.OfBytesLike`; see the static member for details.
     let ofBytesLike (template : CliType) (bytes : byte[]) : CliType = CliType.OfBytesLike template bytes
 
+    /// The zero of a location which layout treats as a single unit.
+    let zeroOfCell (cell : StorageCell) : CliType =
+        match cell with
+        | StorageCell.Boolean -> CliType.Bool 0uy
+        | StorageCell.Char -> CliType.Char (0uy, 0uy)
+        | StorageCell.SByte -> CliType.Numeric (CliNumericType.Int8 0y)
+        | StorageCell.Byte -> CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy))
+        | StorageCell.Int16 -> CliType.Numeric (CliNumericType.Int16 0s)
+        | StorageCell.UInt16 -> CliType.Numeric (CliNumericType.UInt16 0us)
+        | StorageCell.Int32
+        // uint32 doesn't exist; the spec has them stored on the stack as if signed, with two's complement wraparound
+        | StorageCell.UInt32 -> CliType.Numeric (CliNumericType.Int32 0)
+        | StorageCell.Int64
+        // Likewise uint64.
+        | StorageCell.UInt64 -> CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L))
+        | StorageCell.Single -> CliType.Numeric (CliNumericType.Float32 0.0f)
+        | StorageCell.Double -> CliType.Numeric (CliNumericType.Float64 0.0)
+        // A function pointer is stored in a native-int slot: a non-null one is
+        // `NativeIntSource.FunctionPointer` carrying a `MethodInfo`, and a null one is the same shape
+        // with the canonical zero source.
+        | StorageCell.NativeInteger -> CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
+        | StorageCell.Pointer -> CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null)
+        | StorageCell.ObjectReference -> CliType.ObjectRef None
+
     let zeroOfPrimitive
         (concreteTypes : AllConcreteTypes)
         (corelib : BaseClassTypes<DumpedAssembly>)
@@ -4678,23 +4748,19 @@ module CliType =
         : CliType
         =
         match primitiveType with
-        | PrimitiveType.Boolean -> CliType.Bool 0uy
-        | PrimitiveType.Char -> CliType.Char (0uy, 0uy)
-        | PrimitiveType.SByte -> CliType.Numeric (CliNumericType.Int8 0y)
-        | PrimitiveType.Byte -> CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy))
-        | PrimitiveType.Int16 -> CliType.Numeric (CliNumericType.Int16 0s)
-        | PrimitiveType.UInt16 -> CliType.Numeric (CliNumericType.UInt16 0us)
-        | PrimitiveType.Int32 -> CliType.Numeric (CliNumericType.Int32 0)
-        | PrimitiveType.UInt32 ->
-            // uint32 doesn't exist; the spec has them stored on the stack as if signed, with two's complement wraparound
-            CliType.Numeric (CliNumericType.Int32 0)
-        | PrimitiveType.Int64 -> CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L))
-        | PrimitiveType.UInt64 ->
-            // uint64 doesn't exist; the spec has them stored on the stack as if signed, with two's complement wraparound
-            CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L))
-        | PrimitiveType.Single -> CliType.Numeric (CliNumericType.Float32 0.0f)
-        | PrimitiveType.Double -> CliType.Numeric (CliNumericType.Float64 0.0)
-        | PrimitiveType.String -> CliType.ObjectRef None
+        | PrimitiveType.Boolean -> zeroOfCell StorageCell.Boolean
+        | PrimitiveType.Char -> zeroOfCell StorageCell.Char
+        | PrimitiveType.SByte -> zeroOfCell StorageCell.SByte
+        | PrimitiveType.Byte -> zeroOfCell StorageCell.Byte
+        | PrimitiveType.Int16 -> zeroOfCell StorageCell.Int16
+        | PrimitiveType.UInt16 -> zeroOfCell StorageCell.UInt16
+        | PrimitiveType.Int32 -> zeroOfCell StorageCell.Int32
+        | PrimitiveType.UInt32 -> zeroOfCell StorageCell.UInt32
+        | PrimitiveType.Int64 -> zeroOfCell StorageCell.Int64
+        | PrimitiveType.UInt64 -> zeroOfCell StorageCell.UInt64
+        | PrimitiveType.Single -> zeroOfCell StorageCell.Single
+        | PrimitiveType.Double -> zeroOfCell StorageCell.Double
+        | PrimitiveType.String -> zeroOfCell StorageCell.ObjectReference
         | PrimitiveType.TypedReference -> failwith "todo"
         | PrimitiveType.IntPtr ->
             let intPtrHandle =
@@ -4746,23 +4812,45 @@ module CliType =
                 uintPtrHandle
                 (DeclaredTypeFacts.ofCorelibType corelib corelib.UIntPtr)
             |> CliType.ValueType
-        | PrimitiveType.Object -> CliType.ObjectRef None
+        | PrimitiveType.Object -> zeroOfCell StorageCell.ObjectReference
 
-    let private refuseHoldingItself (ty : ConcreteType<ConcreteTypeHandle>) : 'a =
-        failwith (TypeBindingFailure.describe (ByValueNesting.refusal ty))
+    /// The zero value of a type laid out as `layout`, as `initobj`/`newarr`/a fresh local sees it.
+    /// `concreteTypes` must be the registry returned with the layout, or one grown from it.
+    let zeroOfLayout
+        (corelib : BaseClassTypes<DumpedAssembly>)
+        (concreteTypes : AllConcreteTypes)
+        (layout : TypeLayout)
+        : CliType
+        =
+        // A layout shares one node between every occurrence of a type, and the values are immutable, so
+        // building each type's zero once keeps this linear in the types where walking the fields as a
+        // tree would be exponential in how deep they nest.
+        let zeros = Dictionary<ConcreteTypeHandle, CliType> ()
 
-    /// The zero value of the given type, as `initobj`/`newarr`/a fresh local sees it.
+        let rec go (layout : TypeLayout) : CliType =
+            match layout with
+            | TypeLayout.Cell cell -> zeroOfCell cell
+            | TypeLayout.ValueType layout ->
+                match zeros.TryGetValue layout.Declared with
+                | true, zero -> zero
+                | false, _ ->
+                    let zero =
+                        CliValueType.ZeroOfLayout corelib concreteTypes layout (fun field -> go field.Layout)
+                        |> CliType.ValueType
+
+                    zeros.Add (layout.Declared, zero)
+                    zero
+
+        go layout
+
+    /// `TypeLayout.ofHandle` and then `zeroOfLayout`: the zero value of the given type.
     ///
-    /// This is PawPrint's type-layout builder, and like CoreCLR's MethodTable builder it needs
-    /// the transitive closure of the type's *field* types, not just the type itself: laying out
-    /// `struct S { Dep.External E; }` requires reading `Dep`, however the guest arrived at `S`.
-    /// Hence the loader: the assembly holding a field's type is routinely one that nothing has
-    /// yet had a reason to name, so a walk that could only read already-loaded assemblies would
-    /// fail on perfectly ordinary programs (issue #868). The updated `LoadedAssemblies` comes
-    /// back out alongside the updated `AllConcreteTypes`, and callers must thread *both*: the
-    /// returned `CliType` embeds `ConcreteTypeHandle`s minted during the walk, which dangle if
-    /// the registry is dropped.
-    let rec zeroOf
+    /// Callers must keep both of the returned `AllConcreteTypes` and `LoadedAssemblies`: laying the
+    /// type out can load assemblies and register types, and the returned `CliType` embeds handles
+    /// that dangle if the registry is dropped.
+    ///
+    /// Stops the run if a type the layout needs does not bind, or the type has no layout.
+    let zeroOf
         (loadAssembly : IAssemblyLoad)
         (concreteTypes : AllConcreteTypes)
         (assemblies : LoadedAssemblies)
@@ -4770,265 +4858,13 @@ module CliType =
         (handle : ConcreteTypeHandle)
         : CliType * AllConcreteTypes * LoadedAssemblies
         =
-        zeroOfWithVisited loadAssembly concreteTypes assemblies corelib ByValueNesting.start handle Set.empty
+        let context = TypeLayoutContext.make concreteTypes assemblies
 
-    and private zeroOfWithVisited
-        (loadAssembly : IAssemblyLoad)
-        (concreteTypes : AllConcreteTypes)
-        (assemblies : LoadedAssemblies)
-        (corelib : BaseClassTypes<DumpedAssembly>)
-        (position : ByValuePosition)
-        (handle : ConcreteTypeHandle)
-        (visited : Set<ConcreteTypeHandle>)
-        : CliType * AllConcreteTypes * LoadedAssemblies
-        =
-
-        // Handle constructed types first
-        match handle with
-        | ConcreteTypeHandle.Byref _ ->
-            // Byref types are managed references - the zero value is a null reference
-            CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null), concreteTypes, assemblies
-
-        | ConcreteTypeHandle.Pointer _ ->
-            // Pointer types are unmanaged pointers - the zero value is a null pointer
-            CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null), concreteTypes, assemblies
-
-        | ConcreteTypeHandle.Continuation _
-        | ConcreteTypeHandle.OneDimArrayZero _
-        | ConcreteTypeHandle.Array _ ->
-            // Array types are reference types - the zero value is null
-            CliType.ObjectRef None, concreteTypes, assemblies
-
-        | ConcreteTypeHandle.FunctionPointer _ ->
-            // Function pointers are stored in a native-int slot: a non-null fnptr
-            // is NativeIntSource.FunctionPointer carrying a MethodInfo, and the
-            // null fnptr is the same shape with the canonical zero source.
-            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L)), concreteTypes, assemblies
-
-        | ConcreteTypeHandle.Concrete _ ->
-            // This is a concrete type - look it up in the mapping
-            let concreteType =
-                match AllConcreteTypes.lookup handle concreteTypes with
-                | Some ct -> ct
-                | None -> failwithf "ConcreteTypeHandle %A not found in AllConcreteTypes" handle
-
-            // Get the type definition from the assembly
-            let assembly = assemblies.ByDefinitionName concreteType.AssemblyFullName
-            let typeDef = assembly.TypeDefs.[concreteType.Definition.Get]
-
-            // Check if it's a primitive type by comparing with corelib types FIRST
-            if
-                concreteType.AssemblyFullName = corelib.Corelib.DefinitionFullName
-                && concreteType.Generics.IsEmpty
-            then
-                // Check against known primitive types
-                if TypeInfo.NominallyEqual typeDef corelib.Boolean then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.Boolean, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.Char then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.Char, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.SByte then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.SByte, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.Byte then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.Byte, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.Int16 then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.Int16, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.UInt16 then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.UInt16, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.Int32 then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.Int32, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.UInt32 then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.UInt32, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.Int64 then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.Int64, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.UInt64 then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.UInt64, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.Single then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.Single, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.Double then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.Double, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.String then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.String, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.Object then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.Object, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.IntPtr then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.IntPtr, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.UIntPtr then
-                    zeroOfPrimitive concreteTypes corelib PrimitiveType.UIntPtr, concreteTypes, assemblies
-                elif TypeInfo.NominallyEqual typeDef corelib.Array then
-                    // Arrays are reference types
-                    CliType.ObjectRef None, concreteTypes, assemblies
-
-                // Not a known primitive. Only a value type's fields are followed, so a type met again
-                // on the way down holds itself.
-                else if Set.contains handle visited then
-                    refuseHoldingItself concreteType
-                else
-                    let visited = Set.add handle visited
-                    // Not a known primitive, check if it's a value type or reference type
-                    determineZeroForCustomType
-                        loadAssembly
-                        concreteTypes
-                        assemblies
-                        corelib
-                        position
-                        handle
-                        concreteType
-                        typeDef
-                        visited
-
-            // Not from corelib or has generics
-            // This is an array type, so null is appropriate
-            else if
-                concreteType.AssemblyFullName = corelib.Corelib.DefinitionFullName
-                && TypeInfo.NominallyEqual typeDef corelib.Array
-                && concreteType.Generics.Length = 1
-            then
-                CliType.ObjectRef None, concreteTypes, assemblies
-
-            // Custom type. As above, one met again on the way down holds itself.
-            else if Set.contains handle visited then
-                refuseHoldingItself concreteType
-            else
-                let visited = Set.add handle visited
-                // Custom type - need to determine if it's a value type or reference type
-                determineZeroForCustomType
-                    loadAssembly
-                    concreteTypes
-                    assemblies
-                    corelib
-                    position
-                    handle
-                    concreteType
-                    typeDef
-                    visited
-
-    and private determineZeroForCustomType
-        (loadAssembly : IAssemblyLoad)
-        (concreteTypes : AllConcreteTypes)
-        (assemblies : LoadedAssemblies)
-        (corelib : BaseClassTypes<DumpedAssembly>)
-        (position : ByValuePosition)
-        (handle : ConcreteTypeHandle)
-        (concreteType : ConcreteType<ConcreteTypeHandle>)
-        (typeDef : WoofWare.PawPrint.TypeInfo<GenericParamFromMetadata, TypeDefn>)
-        (visited : Set<ConcreteTypeHandle>)
-        : CliType * AllConcreteTypes * LoadedAssemblies
-        =
-
-        // `isValueType` walks the base-type chain and cannot load, so discharge its precondition
-        // first. This matters precisely on the paths that made this function need a loader at
-        // all: a field type we have only just read in may itself derive from a class in a third
-        // assembly, and nothing before this point had any reason to bind that reference.
-        let assemblies =
-            match
-                BaseChainLoading.tryEnsureTypeDefinitionBaseAssembliesLoaded
-                    loadAssembly
-                    assemblies
-                    (assemblies.ByDefinitionName concreteType.AssemblyFullName)
-                    concreteType.Definition.Get
-            with
-            | assemblies, None -> assemblies
-            | _, Some failure -> failwith (string<BaseChainFailure> failure)
-
-        let isValueType = LoadedTypeInfo.isValueType corelib assemblies typeDef
-
-        if isValueType && ByValueNesting.isEndless concreteType position then
-            refuseHoldingItself concreteType
-        elif isValueType then
-            // It's a value type - need to create zero values for all non-static fields
-            let mutable currentConcreteTypes = concreteTypes
-            let mutable currentAssemblies = assemblies
-
-            let vt =
-                typeDef.Fields
-                |> List.filter _.IsStoredPerInstance
-                |> List.map (fun field ->
-                    // Need to concretize the field type with the concrete type's generics
-                    let fieldTypeDefn = field.Signature
-
-                    let fieldHandle, updatedConcreteTypes, updatedAssemblies =
-                        concretizeFieldType
-                            loadAssembly
-                            currentConcreteTypes
-                            currentAssemblies
-                            corelib
-                            concreteType
-                            fieldTypeDefn
-
-                    currentConcreteTypes <- updatedConcreteTypes
-                    currentAssemblies <- updatedAssemblies
-
-                    let fieldZero, updatedConcreteTypes2, updatedAssemblies2 =
-                        zeroOfWithVisited
-                            loadAssembly
-                            currentConcreteTypes
-                            currentAssemblies
-                            corelib
-                            (ByValueNesting.field concreteType position field.Signature)
-                            fieldHandle
-                            visited
-
-                    currentConcreteTypes <- updatedConcreteTypes2
-                    currentAssemblies <- updatedAssemblies2
-
-                    {
-                        Id = FieldId.metadata handle field.Handle field.Name
-                        Name = field.Name
-                        Contents = fieldZero
-                        Offset = field.Offset
-                        Type = fieldHandle
-                        MarshallingDescriptor = field.MarshallingDescriptor
-                    }
-                )
-                |> InlineArrayStorage.expand
-                    (fun () -> $"%s{typeDef.Namespace}.%s{typeDef.Name}")
-                    (TypeLayoutKind.ofTypeAttributes typeDef.TypeAttributes)
-                    typeDef.Layout
-                    (InlineArrayStorage.effectiveLength isValueType typeDef.InlineArrayLength)
-                |> CliValueType.OfFields
-                    corelib
-                    currentConcreteTypes
-                    handle
-                    (DeclaredTypeFacts.ofTypeInfo corelib currentAssemblies typeDef)
-
-            CliType.ValueType vt, currentConcreteTypes, currentAssemblies
-        else
-            // It's a reference type
-            CliType.ObjectRef None, concreteTypes, assemblies
-
-    and private concretizeFieldType
-        (loadAssembly : IAssemblyLoad)
-        (concreteTypes : AllConcreteTypes)
-        (assemblies : LoadedAssemblies)
-        (corelib : BaseClassTypes<DumpedAssembly>)
-        (declaringType : ConcreteType<ConcreteTypeHandle>)
-        (fieldType : TypeDefn)
-        : ConcreteTypeHandle * AllConcreteTypes * LoadedAssemblies
-        =
-
-        // Create a concretization context
-        let ctx =
-            {
-                TypeConcretization.ConcretizationContext.ConcreteTypes = concreteTypes
-                TypeConcretization.ConcretizationContext.LoadedAssemblies = assemblies
-                TypeConcretization.ConcretizationContext.BaseTypes = corelib
-            }
-
-        // The field type might reference generic parameters of the declaring type
-        let methodGenerics = ImmutableArray.Empty // Fields don't have method generics
-
-        let handle, newCtx =
-            TypeConcretization.concretizeType
-                ctx
-                loadAssembly
-                declaringType.AssemblyFullName
-                declaringType.Generics
-                methodGenerics
-                fieldType
-
-        let handle = BindingStop.bound handle
-
-        handle, newCtx.ConcreteTypes, newCtx.LoadedAssemblies
+        match TypeLayout.ofHandle loadAssembly corelib context handle with
+        | Ok layout, context ->
+            zeroOfLayout corelib context.ConcreteTypes layout, context.ConcreteTypes, context.LoadedAssemblies
+        | Error (TypeLayoutFailure.Unbound failure), _ -> failwith (TypeBindingFailure.describe failure)
+        | Error (TypeLayoutFailure.Refused refusal), context -> failwith (TypeLayoutRefusal.describe context refusal)
 
     let withFieldSet (field : string) (value : CliType) (c : CliType) : CliType =
         match c with
