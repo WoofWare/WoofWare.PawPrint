@@ -159,7 +159,6 @@ public static class Driver
         [
             // Asked without a value of the type, which would be refused as it was zeroed.
             "Reference", "", [ "!RuntimeHelpers.IsReferenceOrContainsReferences<Reference>()" ]
-            "Enumeration", "", [ "Enum.GetUnderlyingType(typeof(Enumeration)) == typeof(int)" ]
             // The auto-layout struct is included for its fields, not its placement: both fields are `int`s.
             for name in [ "Sequential" ; "Auto" ; "Explicit" ] do
                 name,
@@ -216,4 +215,14 @@ public static class Driver
             image.Value
             "HoldsClassDriver"
             (driver "var c = new HoldsClass { A = 1 };" [ "c.A == 1" ])
+            0
+
+    /// The rules for an enum's one field do not count a literal, static or not.
+    [<Test>]
+    let ``an enum with a literal field that is not static has its underlying type`` () : unit =
+        FabricatedGuest.run
+            "Literals"
+            image.Value
+            "UnderlyingTypeDriver"
+            (driver "" [ "Enum.GetUnderlyingType(typeof(Enumeration)) == typeof(int)" ])
             0

@@ -61,7 +61,7 @@ module TestEnumClassification =
                 IsValueType = true
                 IsEnum = isEnum
                 NominalAlignment = None
-                LayoutKind = TypeLayoutKind.Sequential
+                LayoutKind = TypeLayoutKind.Auto
                 Layout = Layout.Default
                 CharSet = CharSet.Ansi
             }
@@ -280,7 +280,7 @@ module TestEnumClassification =
                 IsValueType = true
                 IsEnum = true
                 NominalAlignment = None
-                LayoutKind = TypeLayoutKind.Sequential
+                LayoutKind = TypeLayoutKind.Auto
                 Layout = Layout.Default
                 CharSet = CharSet.Ansi
             }
@@ -301,4 +301,4 @@ module TestEnumClassification =
                 |> ignore<CliValueType>
             )
 
-        exc.Message |> shouldContainText "ECMA-335 II.14.3"
+        exc.Message |> shouldContainText "it is an enum with"

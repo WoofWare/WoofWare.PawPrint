@@ -294,11 +294,9 @@ module TypeAssignability =
             match TypeSystemState.isEnumValueType loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
             | state, Error failure -> state, Error failure
             | state, Ok true ->
-                match
-                    TypeSystemState.enumUnderlyingHandle loggerFactory dotnetRuntimeDirs baseClassTypes state handle
-                with
-                | None -> state, Ok None
-                | Some (state, underlying) -> state, Ok (normalizedPrimitiveIntegerIdentity underlying)
+                match EnumBackingType.underlyingHandle loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
+                | state, Error failure -> state, Error failure
+                | state, Ok underlying -> state, Ok (normalizedPrimitiveIntegerIdentity underlying)
             | state, Ok false -> state, Ok (normalizedPrimitiveIntegerIdentity handle)
 
         // ECMA-335 III.4.3 / CoreCLR `TypeDesc::CanCastParam`: element-compatibility

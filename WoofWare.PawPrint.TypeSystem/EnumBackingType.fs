@@ -222,3 +222,27 @@ module internal EnumBackingType =
                 resolveEnum loggerFactory dotnetRuntimeDirs baseClassTypes state Set.empty handle
 
             state, result |> Result.map Some
+
+    /// The handle of the primitive that `tryResolve` finds behind `handle`, which must be an enum
+    /// (`TypeSystemState.isEnumValueType`).
+    let underlyingHandle
+        (loggerFactory : ILoggerFactory)
+        (dotnetRuntimeDirs : AssemblySource)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : TypeSystemState)
+        (handle : ConcreteTypeHandle)
+        : TypeSystemState * Result<ConcreteTypeHandle, TypeBindingFailure>
+        =
+        match tryResolve loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
+        | state, Error failure -> state, Error failure
+        | _, Ok None -> failwith $"BUG: asked for the underlying type of %O{handle}, which is not an enum"
+        | state, Ok (Some primitive) ->
+            TypeSystemState.concretizeType
+                loggerFactory
+                dotnetRuntimeDirs
+                baseClassTypes
+                state
+                baseClassTypes.Corelib.DefinitionFullName
+                ImmutableArray.Empty
+                ImmutableArray.Empty
+                (TypeDefn.PrimitiveType primitive)

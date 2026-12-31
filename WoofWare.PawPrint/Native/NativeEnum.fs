@@ -80,21 +80,6 @@ module NativeEnum =
 
         state, assembly, typeInfo
 
-    let private enumUnderlyingPrimitive
-        (operation : string)
-        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
-        : PrimitiveType
-        =
-        let instanceFields = typeInfo.Fields |> List.filter _.IsStoredPerInstance
-
-        match instanceFields with
-        | [ field ] when field.Name = "value__" ->
-            match field.Signature with
-            | TypeDefn.PrimitiveType primitive -> primitive
-            | other -> failwith $"%s{operation}: enum value__ field had non-primitive signature %O{other}"
-        | _ ->
-            failwith $"%s{operation}: enum %s{typeDisplayName typeInfo} did not have exactly one instance value__ field"
-
     let private storageElementHandle
         (operation : string)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -280,7 +265,12 @@ module NativeEnum =
 
             let getNames = boolArgument operation instruction.Arguments.[3]
 
-            let underlying = enumUnderlyingPrimitive operation typeInfo
+            let underlying =
+                NativeRuntimeTypeHelpers.enumUnderlyingPrimitive ctx.BaseClassTypes state typeInfo
+                |> Option.defaultWith (fun () ->
+                    failwith
+                        $"BUG: %s{operation}: %s{typeDisplayName typeInfo} is an enum by its base type, but not by its definition"
+                )
 
             let storageElement =
                 storageElementHandle operation ctx.BaseClassTypes state underlying
