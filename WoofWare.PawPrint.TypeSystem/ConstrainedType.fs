@@ -29,10 +29,10 @@ type ConstrainedType =
     /// The comparison is of slot numbers alone, each in the table of the method's own declaring
     /// type, so a method of an unrelated interface in that slot is retargeted too.
     | EnumUnderlying of enum : ConcreteTypeHandle * underlying : ConcreteTypeHandle * dispatches : RetargetedCall
-    /// The prefix names an enum, and whether CoreCLR retargets the call is not known: the method
-    /// holds no slot PawPrint places (a method the runtime synthesises), or the enum has no single
-    /// instance field `value__` to read its underlying type from.
-    | Undecided of enum : ConcreteTypeHandle
+    /// The prefix names an enum, and whether CoreCLR retargets the call is not known, for this reason: the
+    /// method holds no slot PawPrint places (a method the runtime synthesises), or the enum is not one
+    /// whose underlying type PawPrint can work out, as one CoreCLR refuses to load is not.
+    | Undecided of enum : ConcreteTypeHandle * reason : string
 
 /// What CoreCLR's `MethodTable::TryResolveConstraintMethodApprox` (methodtable.cpp) resolves a
 /// `constrained.` call of a class's instance method to, on a value type
@@ -130,12 +130,15 @@ module ConstrainedType =
 
         match slotOf operation loggerFactory dotnetRuntimeDirs baseClassTypes state called with
         | state, Error failure -> state, Error failure
-        | state, Ok None -> state, Ok (ConstrainedType.Undecided named)
+        | state, Ok None ->
+            state, Ok (ConstrainedType.Undecided (named, "PawPrint places no slot for the method called"))
         | state, Ok (Some slot) when slot <> hashCodeSlot -> state, Ok (ConstrainedType.AsNamed named)
         | state, Ok (Some _) ->
-            match TypeSystemState.enumUnderlyingHandle loggerFactory dotnetRuntimeDirs baseClassTypes state named with
-            | None -> state, Ok (ConstrainedType.Undecided named)
-            | Some (state, underlying) ->
+            match EnumBackingType.underlyingHandle loggerFactory dotnetRuntimeDirs baseClassTypes state named with
+            | state, Error (TypeBindingFailure.Unmodelled unmodelled) ->
+                state, Ok (ConstrainedType.Undecided (named, unmodelled.Diagnostic))
+            | state, Error failure -> state, Error failure
+            | state, Ok underlying ->
                 // `slotOf` found a slot, so the method has a declaring type.
                 let _, declaring =
                     MethodTableLayout.definitionMetadata

@@ -307,12 +307,12 @@ module internal CallSiteBinding =
                 UnboundToken.unmodelled
                     $"%s{opName}: expected a static interface method, got %s{MethodOwner.describe fromMetadata.Owner}::%s{fromMetadata.Name}, a class's method"
                 |> Error
-            | Ok (ConstrainedType.Undecided enum) ->
+            | Ok (ConstrainedType.Undecided (enum, reason)) ->
                 let described =
                     AllConcreteTypes.describe state.TypeSystem._LoadedAssemblies state.TypeSystem.ConcreteTypes enum
 
                 UnboundToken.unmodelled
-                    $"TODO: %s{opName} of %s{MethodOwner.describe fromMetadata.Owner}::%s{fromMetadata.Name} on the enum %s{described}: CoreCLR resolves it against the enum's underlying primitive if the method holds Object.GetHashCode's slot number, but PawPrint places no slot for this method, or reads no single instance field `value__` off the enum"
+                    $"TODO: %s{opName} of %s{MethodOwner.describe fromMetadata.Owner}::%s{fromMetadata.Name} on the enum %s{described}: CoreCLR resolves it against the enum's underlying primitive if the method holds Object.GetHashCode's slot number, but PawPrint cannot tell: %s{reason}"
                 |> Error
 
         match resolvedAgainst with
