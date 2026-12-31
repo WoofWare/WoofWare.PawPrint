@@ -238,6 +238,7 @@
     <Compile Include="TestDispatchReadsNoBody.fs" />
     <Compile Include="TestAsyncVariantDispatch.fs" />
     <Compile Include="TestGcReferences.fs" />
+    <Compile Include="TestByValueNesting.fs" />
     <Compile Include="TestFieldBlittability.fs" />
     <Compile Include="TestStructLayoutFacts.fs" />
     <Compile Include="TestEnumBackingType.fs" />
