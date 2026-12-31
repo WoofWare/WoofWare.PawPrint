@@ -436,6 +436,7 @@ module internal UnaryMetadataCallOps =
         (opName : string)
         (state : IlMachineState)
         (enum : ConcreteTypeHandle)
+        (reason : string)
         (called : WoofWare.PawPrint.MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars>)
         : 'a
         =
@@ -443,7 +444,7 @@ module internal UnaryMetadataCallOps =
             AllConcreteTypes.describe state.TypeSystem._LoadedAssemblies state.TypeSystem.ConcreteTypes enum
 
         failwith
-            $"TODO: %s{opName} of %s{MethodOwner.describe called.Owner}::%s{called.Name} on the enum %s{described}: CoreCLR resolves it against the enum's underlying primitive if the method holds Object.GetHashCode's slot number, but PawPrint places no slot for this method, or reads no single instance field `value__` off the enum"
+            $"TODO: %s{opName} of %s{MethodOwner.describe called.Owner}::%s{called.Name} on the enum %s{described}: CoreCLR resolves it against the enum's underlying primitive if the method holds Object.GetHashCode's slot number, but PawPrint cannot tell: %s{reason}"
 
     /// Refuse a `call`/`callvirt` whose arguments violate ECMA-335 III.3.19: each argument must be
     /// assignable to its declared parameter type. Returns `state` unchanged when every argument
@@ -1582,8 +1583,8 @@ module internal UnaryMetadataCallOps =
                         let concreteGetHashCode, objectHandle = BindingStop.bound concreteGetHashCodeResult
 
                         state, underlying, getHashCode, concreteGetHashCode, objectHandle, true
-                    | state, ConstrainedType.Undecided enum ->
-                        refuseUndecidedRetarget "constrained.callvirt" state enum methodToCall
+                    | state, ConstrainedType.Undecided (enum, reason) ->
+                        refuseUndecidedRetarget "constrained.callvirt" state enum reason methodToCall
 
                 let tConcrete, tDefn =
                     AllConcreteTypes.tryTypeInfo
