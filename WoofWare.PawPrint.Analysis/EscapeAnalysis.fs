@@ -7131,6 +7131,117 @@ module EscapeAnalysis =
 
             state, Some handle
 
+    /// Do the classes `identity` derives from, transitively, bind, which `LoadedTypeInfo.isValueType`
+    /// reads? Loads the assemblies they need. Where one does not bind, CoreCLR cannot load the type
+    /// `identity` names.
+    let private basesBind (state : EscapeAnalysisState) (identity : ResolvedTypeIdentity) : EscapeAnalysisState * bool =
+        let rec go
+            (state : EscapeAnalysisState)
+            (seen : Set<ResolvedTypeIdentity>)
+            (identity : ResolvedTypeIdentity)
+            : EscapeAnalysisState * bool
+            =
+            if seen.Contains identity then
+                state, true
+            else
+                let assembly, ty = definitionOf state identity
+
+                let state, binds =
+                    match ty.BaseType with
+                    | None
+                    | Some (BaseTypeInfo.TypeDef _) -> state, true
+                    | Some (BaseTypeInfo.TypeRef handle) ->
+                        let state, failure =
+                            spellingBindFailure
+                                state
+                                assembly
+                                (TypeDefn.FromReference (assembly.TypeRefs.[handle], SignatureTypeKind.Unknown))
+
+                        state, failure.IsNone
+                    | Some (BaseTypeInfo.TypeSpec handle) ->
+                        concretizable state assembly assembly.TypeSpecs.[handle].Signature
+
+                if not binds then
+                    state, false
+                else
+                    match baseOf state identity with
+                    | state, Some parent -> go state (seen.Add identity) parent
+                    | state, None -> state, true
+
+        go state Set.empty identity
+
+    /// Does every type that `GcReferences.containsReferences` reads for `handle` load: each type it
+    /// walks, with the types it derives from, and the type of each instance field of each value type
+    /// among them, transitively? Loads the assemblies they need, which the walk itself does not.
+    /// Where one does not load, CoreCLR cannot load `handle`, so no instance whose arguments name it
+    /// runs. A value type that holds a value of itself is one that does not load. The answer is also no
+    /// where one of those fields is a literal, which the walk refuses.
+    let private containsReferencesLoads
+        (state : EscapeAnalysisState)
+        (handle : ConcreteTypeHandle)
+        : EscapeAnalysisState * bool
+        =
+        // Each type is checked once, however many fields reach it. `inProgress` holds the value types whose
+        // fields lead to `handle`, which is at `position` on the walk.
+        let rec walk
+            (inProgress : Set<ConcreteTypeHandle>)
+            (position : ByValuePosition)
+            (state : EscapeAnalysisState, checkedSoFar : Set<ConcreteTypeHandle>)
+            (handle : ConcreteTypeHandle)
+            : EscapeAnalysisState * Set<ConcreteTypeHandle> * bool
+            =
+            match handle with
+            // CoreLib defines each of these but `TypedReference` as a struct that holds itself.
+            | ConcretePrimitive state.TypeSystem.ConcreteTypes primitive when primitive <> PrimitiveType.TypedReference ->
+                state, checkedSoFar, true
+            | _ when inProgress.Contains handle -> state, checkedSoFar, false
+            | ConcreteTypeHandle.Concrete _ when not (checkedSoFar.Contains handle) ->
+                let checkedSoFar = checkedSoFar.Add handle
+
+                match TypeSystemState.tryGetConcreteTypeInfo state.TypeSystem handle with
+                | None -> failwith $"Concrete type handle %O{handle} is not registered"
+                | Some (concrete, ty) ->
+
+                match basesBind state ty.Identity with
+                | state, false -> state, checkedSoFar, false
+                | state, true when
+                    not (LoadedTypeInfo.isValueType state.BaseTypes state.TypeSystem._LoadedAssemblies ty)
+                    ->
+                    state, checkedSoFar, true
+                | state, true when ByValueNesting.isEndless concrete position -> state, checkedSoFar, false
+                | state, true ->
+                    let assembly = assemblyOf state concrete.AssemblyFullName
+
+                    ((state, checkedSoFar, true), ty.Fields)
+                    ||> List.fold (fun (state, checkedSoFar, soFar) field ->
+                        if not soFar || field.IsStatic then
+                            state, checkedSoFar, soFar
+                        elif field.IsInstanceLiteral then
+                            state, checkedSoFar, false
+                        else
+                            match concretizable state assembly field.Signature with
+                            | state, false -> state, checkedSoFar, false
+                            | state, true ->
+                                let state, fieldType =
+                                    concretize
+                                        state
+                                        concrete.AssemblyFullName
+                                        (List.ofSeq concrete.Generics)
+                                        []
+                                        field.Signature
+
+                                walk
+                                    (inProgress.Add handle)
+                                    (ByValueNesting.field concrete position field.Signature)
+                                    (state, checkedSoFar)
+                                    fieldType
+                    )
+            // The walk reads nothing of an array, a byref or a pointer.
+            | _ -> state, checkedSoFar, true
+
+        let state, _, loads = walk Set.empty ByValueNesting.start (state, Set.empty) handle
+        state, loads
+
     /// What a call of `callee` does, named by a body of `assembly` running as `caller`, dispatched
     /// on a receiver of the type `receiver`. The type decides it where the receiver's class is
     /// exactly that type (`exact`), and otherwise for a value type and for a sealed class, as for a
@@ -7224,6 +7335,32 @@ module EscapeAnalysis =
                      | ConstraintVerdict.Satisfied -> true
                      | ConstraintVerdict.Violated _
                      | ConstraintVerdict.Undecided _ -> false)
+            else
+                state, false
+
+        // Instantiating the method follows the fields of each value type that a call of it could make a value of:
+        // those of its signature, its locals and its arguments. It fails if one holds a value of itself, which
+        // CoreCLR does not load.
+        let state, binds =
+            if binds then
+                let declaringAssembly = definition.DeclaringAssemblyFullName
+
+                let state, spelled =
+                    ((state, []), signatureTypes definition.Signature @ namedLocals)
+                    ||> List.fold (fun (state, handles) spelling ->
+                        let state, handle =
+                            concretize state declaringAssembly namedTypeArguments namedMethodArguments spelling
+
+                        state, handle :: handles
+                    )
+
+                ((state, true), namedTypeArguments @ namedMethodArguments @ spelled)
+                ||> List.fold (fun (state, soFar) handle ->
+                    if soFar then
+                        containsReferencesLoads state handle
+                    else
+                        state, false
+                )
             else
                 state, false
 
@@ -7648,105 +7785,6 @@ module EscapeAnalysis =
                 Facts = state.Facts.Add (key, facts)
             },
             facts
-
-    /// Do the classes `identity` derives from, transitively, bind, which `LoadedTypeInfo.isValueType`
-    /// reads? Loads the assemblies they need. Where one does not bind, CoreCLR cannot load the type
-    /// `identity` names.
-    let private basesBind (state : EscapeAnalysisState) (identity : ResolvedTypeIdentity) : EscapeAnalysisState * bool =
-        let rec go
-            (state : EscapeAnalysisState)
-            (seen : Set<ResolvedTypeIdentity>)
-            (identity : ResolvedTypeIdentity)
-            : EscapeAnalysisState * bool
-            =
-            if seen.Contains identity then
-                state, true
-            else
-                let assembly, ty = definitionOf state identity
-
-                let state, binds =
-                    match ty.BaseType with
-                    | None
-                    | Some (BaseTypeInfo.TypeDef _) -> state, true
-                    | Some (BaseTypeInfo.TypeRef handle) ->
-                        let state, failure =
-                            spellingBindFailure
-                                state
-                                assembly
-                                (TypeDefn.FromReference (assembly.TypeRefs.[handle], SignatureTypeKind.Unknown))
-
-                        state, failure.IsNone
-                    | Some (BaseTypeInfo.TypeSpec handle) ->
-                        concretizable state assembly assembly.TypeSpecs.[handle].Signature
-
-                if not binds then
-                    state, false
-                else
-                    match baseOf state identity with
-                    | state, Some parent -> go state (seen.Add identity) parent
-                    | state, None -> state, true
-
-        go state Set.empty identity
-
-    /// Does every type that `GcReferences.containsReferences` reads for `handle` load: each type it
-    /// walks, with the types it derives from, and the type of each instance field of each value type
-    /// among them, transitively? Loads the assemblies they need, which the walk itself does not.
-    /// Where one does not load, CoreCLR cannot load `handle`, so no instance whose arguments name it
-    /// runs. The answer is also no where one of those fields is a literal, which the walk refuses.
-    let private containsReferencesLoads
-        (state : EscapeAnalysisState)
-        (handle : ConcreteTypeHandle)
-        : EscapeAnalysisState * bool
-        =
-        // Each type is checked once, however many fields reach it, and a type already being checked
-        // is not checked again from within itself.
-        let rec walk
-            (state : EscapeAnalysisState, checkedSoFar : Set<ConcreteTypeHandle>)
-            (handle : ConcreteTypeHandle)
-            : EscapeAnalysisState * Set<ConcreteTypeHandle> * bool
-            =
-            match handle with
-            | ConcreteTypeHandle.Concrete _ when not (checkedSoFar.Contains handle) ->
-                let checkedSoFar = checkedSoFar.Add handle
-
-                match TypeSystemState.tryGetConcreteTypeInfo state.TypeSystem handle with
-                | None -> failwith $"Concrete type handle %O{handle} is not registered"
-                | Some (concrete, ty) ->
-
-                match basesBind state ty.Identity with
-                | state, false -> state, checkedSoFar, false
-                | state, true when
-                    not (LoadedTypeInfo.isValueType state.BaseTypes state.TypeSystem._LoadedAssemblies ty)
-                    ->
-                    state, checkedSoFar, true
-                | state, true ->
-                    let assembly = assemblyOf state concrete.AssemblyFullName
-
-                    ((state, checkedSoFar, true), ty.Fields)
-                    ||> List.fold (fun (state, checkedSoFar, soFar) field ->
-                        if not soFar || field.IsStatic then
-                            state, checkedSoFar, soFar
-                        elif field.IsInstanceLiteral then
-                            state, checkedSoFar, false
-                        else
-                            match concretizable state assembly field.Signature with
-                            | state, false -> state, checkedSoFar, false
-                            | state, true ->
-                                let state, fieldType =
-                                    concretize
-                                        state
-                                        concrete.AssemblyFullName
-                                        (List.ofSeq concrete.Generics)
-                                        []
-                                        field.Signature
-
-                                walk (state, checkedSoFar) fieldType
-                    )
-            // The walk reads nothing of an array, a byref or a pointer.
-            | _ -> state, checkedSoFar, true
-
-        let state, _, loads = walk (state, Set.empty) handle
-        state, loads
 
     /// The answer to `query` in `instance`; `None` where the instance does not decide its types,
     /// where whether a type is a value type is asked of one that is not a class or struct, or of one
