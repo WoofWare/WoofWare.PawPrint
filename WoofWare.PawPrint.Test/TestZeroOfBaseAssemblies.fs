@@ -112,7 +112,7 @@ module TestZeroOfBaseAssemblies =
         |> shouldEqual true
 
     [<Test>]
-    let ``helper is idempotent and cycle-safe against repeated calls on the same handle`` () : unit =
+    let ``preparing a layout twice loads nothing the second time`` () : unit =
         let corelib = readAssembly corelibPath
         let fsharpCore = readAssembly fsharpCoreNetstandard21Path.Value
         let baseTypes = BaseClassTypes.ofCorelib corelib
@@ -149,39 +149,29 @@ module TestZeroOfBaseAssemblies =
 
         let handle = BindingResult.value handle
 
-        // Two back-to-back calls (fresh visited each time) must both return
-        // assembly dicts containing netstandard, and the second must not throw
-        // or attempt any redundant work that would break with a "already loaded"
-        // condition. Sharing visited across a single call is required only to
-        // bound work within one call; between calls, the dict itself is the
-        // idempotence guarantee.
-        let firstRun, firstCtx, firstRunFailure =
-            Concretization.ensureBaseAssembliesLoadedForConcreteHandle
+        // Two back-to-back calls must both return assembly dicts containing netstandard, and the
+        // second must not attempt any redundant work that would break with an "already loaded"
+        // condition.
+        let firstOutcome, firstCtx, firstRun =
+            TypeLayout.prepare
                 loadAssembly
                 baseTypes
-                (System.Collections.Generic.HashSet ())
-                concretizeCtx.LoadedAssemblies
                 concretizeCtx.ConcreteTypes
-                handle
+                concretizeCtx.LoadedAssemblies
+                [ handle ]
 
-        BindingResult.completed firstRunFailure
+        BindingResult.value firstOutcome
 
-        let secondRun, _, secondRunFailure =
-            Concretization.ensureBaseAssembliesLoadedForConcreteHandle
-                loadAssembly
-                baseTypes
-                (System.Collections.Generic.HashSet ())
-                firstRun
-                firstCtx
-                handle
+        let secondOutcome, _, secondRun =
+            TypeLayout.prepare loadAssembly baseTypes firstCtx firstRun [ handle ]
 
-        BindingResult.completed secondRunFailure
+        BindingResult.value secondOutcome
 
         (secondRun.DefinitionNames |> Seq.length)
         |> shouldEqual (firstRun.DefinitionNames |> Seq.length)
 
     [<Test>]
-    let ``helper recurses into instance fields of value types`` () : unit =
+    let ``preparing a layout loads what the instance fields of a value type need`` () : unit =
         // Nested-struct regression: the outer struct's own base chain resolves
         // against System.Runtime (already loaded via corelib references), so
         // loading the outer's base chain does NOT drag in netstandard. netstandard
@@ -250,7 +240,7 @@ public struct Outer
         let outerHandle = BindingResult.value outerHandle
 
         // Sanity: Outer's own base-chain load does not need netstandard.
-        // We measure the state before running the helper, by explicitly
+        // We measure the state before preparing its layout, by explicitly
         // loading only the outer's base chain and confirming netstandard is
         // still absent.
         let assembliesAfterOuterBaseChain =
@@ -268,28 +258,27 @@ public struct Outer
         |> Seq.exists (fun (n : string) -> n.StartsWith ("netstandard,", StringComparison.OrdinalIgnoreCase))
         |> shouldEqual false
 
-        // Now run the full helper. It must descend into Outer's instance
+        // Now prepare the whole layout. That must descend into Outer's instance
         // field (FSharpValueOption<int>) and, through that field's base chain,
         // finally load netstandard.
-        let loadedAfterHelper, _, loadedAfterHelperFailure =
-            Concretization.ensureBaseAssembliesLoadedForConcreteHandle
+        let outcome, _, loadedAfter =
+            TypeLayout.prepare
                 loadAssembly
                 baseTypes
-                (System.Collections.Generic.HashSet ())
-                assembliesAfterOuterBaseChain
                 concretizeCtx.ConcreteTypes
-                outerHandle
+                assembliesAfterOuterBaseChain
+                [ outerHandle ]
 
-        BindingResult.completed loadedAfterHelperFailure
+        BindingResult.value outcome
 
-        loadedAfterHelper.DefinitionNames
+        loadedAfter.DefinitionNames
         |> Seq.exists (fun (n : string) -> n.StartsWith ("netstandard,", StringComparison.OrdinalIgnoreCase))
         |> shouldEqual true
 
         // And isValueType on the nested field type succeeds too.
         let valueOptionTypeDef = getValueOptionTypeDef fsharpCore
 
-        LoadedTypeInfo.isValueType baseTypes loadedAfterHelper valueOptionTypeDef
+        LoadedTypeInfo.isValueType baseTypes loadedAfter valueOptionTypeDef
         |> shouldEqual true
 
     /// Shared setup for the recursively-constructed-type regressions: compile
@@ -303,16 +292,14 @@ public struct Outer
         AssemblyApi.read loggerFactory None stream
 
     [<Test>]
-    let ``priming terminates for recursively-nested struct with array-of-recursive field`` () : unit =
+    let ``preparing a layout terminates for a struct with an array of a deeper instantiation of itself`` () : unit =
         // ECMA-335 forbids a struct that directly contains itself by value
         // (infinite size), but it is perfectly legal for a struct's field to
-        // be an *array* of a deeper instantiation of itself. Arrays are
-        // terminal in CliType.zeroOf (returned as `ObjectRef None` without
-        // inspecting their element type), so the helper must also treat them
-        // as terminal — otherwise priming `S<int>` would synthesise
+        // be an *array* of a deeper instantiation of itself. A location of
+        // array type is laid out as a reference, without a look at the element
+        // type — otherwise laying out `S<int>` would synthesise
         // `S<S<int>>`, then `S<S<S<int>>>`, and so on forever, because every
-        // synthesised instantiation is a distinct ConcreteTypeHandle the
-        // visited-set cannot collapse.
+        // synthesised instantiation is a distinct ConcreteTypeHandle.
         let corelib = readAssembly corelibPath
         let baseTypes = BaseClassTypes.ofCorelib corelib
 
@@ -359,21 +346,14 @@ public struct S<T>
 
         let handle = BindingResult.value handle
 
-        // The helper must terminate (i.e. not blow the stack or run forever).
-        Concretization.ensureBaseAssembliesLoadedForConcreteHandle
-            loadAssembly
-            baseTypes
-            (System.Collections.Generic.HashSet ())
-            concretizeCtx.LoadedAssemblies
-            concretizeCtx.ConcreteTypes
-            handle
-        |> fun (_, _, failure) -> BindingResult.completed failure
+        // Must terminate (i.e. not blow the stack or run forever).
+        TypeLayout.prepare loadAssembly baseTypes concretizeCtx.ConcreteTypes concretizeCtx.LoadedAssemblies [ handle ]
+        |> fun (outcome, _, _) -> BindingResult.value outcome
 
     [<Test>]
-    let ``priming does not descend into generic arguments of reference types`` () : unit =
-        // A reference type is terminal in CliType.zeroOf — it becomes
-        // `ObjectRef None` without inspecting either its fields or its
-        // generic arguments. The helper must respect that, or it will loop
+    let ``preparing a layout does not look at the generic arguments of reference types`` () : unit =
+        // A location of a reference type is laid out as a reference, without a
+        // look at the type's fields or its generic arguments, or it would loop
         // forever on a legal shape like `struct S<T> { Box<S<S<T>>> F; }`,
         // where the recursion goes S<int> → Box<S<S<int>>> → S<S<int>> →
         // Box<S<S<S<int>>>> → ...
@@ -425,14 +405,8 @@ public struct S<T>
         let handle = BindingResult.value handle
 
         // Must terminate.
-        Concretization.ensureBaseAssembliesLoadedForConcreteHandle
-            loadAssembly
-            baseTypes
-            (System.Collections.Generic.HashSet ())
-            concretizeCtx.LoadedAssemblies
-            concretizeCtx.ConcreteTypes
-            handle
-        |> fun (_, _, failure) -> BindingResult.completed failure
+        TypeLayout.prepare loadAssembly baseTypes concretizeCtx.ConcreteTypes concretizeCtx.LoadedAssemblies [ handle ]
+        |> fun (outcome, _, _) -> BindingResult.value outcome
 
     [<Test>]
     let ``concretizeMethod primes method-level generic arguments used only by intrinsics`` () : unit =
