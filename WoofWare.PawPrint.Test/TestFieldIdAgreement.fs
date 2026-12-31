@@ -247,16 +247,15 @@ public class Outer<A>
                 ImmutableArray.Empty
                 ty
 
-        let loaded, concreteTypes, failure =
-            Concretization.ensureBaseAssembliesLoadedForConcreteHandle
+        let outcome, concreteTypes, loaded =
+            TypeLayout.prepare
                 (IlMachineState.loader loggerFactory state)
                 bct
-                (System.Collections.Generic.HashSet ())
-                state.TypeSystem._LoadedAssemblies
                 state.TypeSystem.ConcreteTypes
-                handle
+                state.TypeSystem._LoadedAssemblies
+                [ handle ]
 
-        BindingResult.completed failure
+        BindingResult.value outcome
 
         let state =
             absorbLoads
