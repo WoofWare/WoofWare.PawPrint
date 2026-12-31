@@ -938,9 +938,7 @@ module TypeSystemState =
         match tryGetConcreteTypeInfo state handle with
         | None -> None
         | Some (ct, typeInfo) ->
-            let instanceFields =
-                typeInfo.Fields
-                |> List.filter (fun f -> not (f.Attributes.HasFlag FieldAttributes.Static))
+            let instanceFields = typeInfo.Fields |> List.filter _.IsStoredPerInstance
 
             match instanceFields with
             | [ valueField ] when valueField.Name = "value__" ->
