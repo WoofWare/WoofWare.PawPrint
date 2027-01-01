@@ -6,7 +6,6 @@
          its file's modification time (or, given `true`, the time of packing), and two packs of
          one commit differ. -->
     <DeterministicTimestamp>2000-01-01T00:00:00Z</DeterministicTimestamp>
-    <NetCoreTargetingPackRoot>[UNDEFINED]</NetCoreTargetingPackRoot>
     <DisableImplicitLibraryPacksFolder>true</DisableImplicitLibraryPacksFolder>
     <DisableImplicitNuGetFallbackFolder>true</DisableImplicitNuGetFallbackFolder>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
