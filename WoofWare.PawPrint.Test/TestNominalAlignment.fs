@@ -10,16 +10,12 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// `Int128` and `UInt128` demand 16-byte alignment of whatever contains them. CoreCLR does not
-/// derive that from their fields — they are two `ulong`s, which would give 8 — but stamps it onto
-/// the type by name in `MethodTableBuilder::CheckForSystemTypes` (methodtablebuilder.cpp:10576),
-/// which runs only for corelib (`GetModule()->IsSystem()`, :11181).
+/// A few corelib types, such as `Int128` and `Vector128<T>`, demand a wider alignment of whatever
+/// contains them than their fields imply. CoreCLR stamps it onto the type by name in
+/// `MethodTableBuilder::CheckForSystemTypes` (methodtablebuilder.cpp), which runs only for corelib.
 ///
-/// Issue #992. The `Vector` family is stamped by the same mechanism and is deliberately *not*
-/// modelled here: `Vector256`/`Vector512` are 32/64 on x64 but 16 on arm64, so they need a
-/// target-architecture decision that nothing yet forces. `Int128`/`UInt128` are 16 on every
-/// 64-bit target, which is what lets the guest `StructLayoutInt128Alignment.cs` be an ordinary
-/// differential test rather than a host-conditional one.
+/// The sweep below compares with the host's own CoreCLR, so it checks only the host's architecture.
+/// The guest `StructLayoutVectorAlignment.cs` states what both demand.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestNominalAlignment =
@@ -61,6 +57,24 @@ module TestNominalAlignment =
             facts.NominalAlignment |> shouldEqual (Some 16)
 
     [<Test>]
+    let ``the vectors carry the alignment of the architecture CoreLib was compiled for`` () : unit =
+        let expected (architecture : NativeArchitecture) : (string * int) list =
+            match architecture with
+            | NativeArchitecture.X64 -> [ "Vector64`1", 8 ; "Vector128`1", 16 ; "Vector256`1", 32 ; "Vector512`1", 64 ]
+            | NativeArchitecture.Arm64 ->
+                [ "Vector64`1", 8 ; "Vector128`1", 16 ; "Vector256`1", 16 ; "Vector512`1", 16 ]
+
+        for architecture in [ NativeArchitecture.X64 ; NativeArchitecture.Arm64 ] do
+            for name, alignment in expected architecture do
+                typeDef "System.Runtime.Intrinsics" name
+                |> DeclaredTypeFacts.nominalAlignment architecture bct
+                |> shouldEqual (Some alignment)
+
+        for name, alignment in expected loaded.NativeRuntime.Architecture do
+            (DeclaredTypeFacts.ofTypeInfo bct loaded (typeDef "System.Runtime.Intrinsics" name)).NominalAlignment
+            |> shouldEqual (Some alignment)
+
+    [<Test>]
     let ``an ordinary corelib value type carries no nominal alignment`` () : unit =
         // `Decimal` is the sharpest control available: it is 16 bytes like `Int128`, and is
         // likewise a corelib struct of fixed-width integers, but CoreCLR stamps nothing on it, so
@@ -85,10 +99,12 @@ module TestNominalAlignment =
                 AssemblyFullName = "SomeGuestAssembly"
             }
 
-        DeclaredTypeFacts.nominalAlignment bct foreign |> shouldEqual None
+        DeclaredTypeFacts.nominalAlignment NativeArchitecture.X64 bct foreign
+        |> shouldEqual None
         // The positive control: same name, same namespace, same everything but the assembly. Without
         // it, a `nominalAlignment` that returned `None` unconditionally would pass the line above.
-        DeclaredTypeFacts.nominalAlignment bct int128 |> shouldEqual (Some 16)
+        DeclaredTypeFacts.nominalAlignment NativeArchitecture.X64 bct int128
+        |> shouldEqual (Some 16)
 
     // ------------------------------------------------------------------
     // That the stamp actually reaches `SizeOf`, through the production pipeline.
@@ -283,25 +299,6 @@ module TestNominalAlignment =
 
         (CliValueType.SizeOf probe).Size
 
-    /// Types the sweep must skip, each with its reason. Deliberately a hard-coded list rather than a
-    /// computed predicate ("skip anything containing a vector"): a predicate would silently absorb
-    /// the next divergence, where a name that no longer diverges — or a new one that does — should
-    /// make this test go red and be looked at.
-    ///
-    /// The one entry is the deferred half of issue #992, and is the evidence that the `Vector`
-    /// rows are target-dependent rather
-    /// than merely untested: `AhoCorasick` holds an `AsciiState`, which holds a `Vector256<byte>`.
-    /// On this arm64 host that vector demands 16, making `AhoCorasick` 80 bytes; on x64 it demands
-    /// 32, making the very same type 96. PawPrint derives 8 and gets 72 on both. Adding a
-    /// `Vector256` row therefore cannot be done without first deciding which target PawPrint's
-    /// layout claims to be — the row would be wrong on one of the two machines this suite runs on.
-    let private excludedFromSweep : Map<string, string> =
-        [
-            "System.Buffers.AhoCorasick",
-            "transitively contains a Vector256<byte>, whose nominal alignment is target-dependent and deferred (#992)"
-        ]
-        |> Map.ofList
-
     /// The outside oracle. Reading the expected layout out of PawPrint's own metadata graph would
     /// only show it is self-consistent; this asks real CoreCLR — which laid these very types out in
     /// this very process — for both the size of each corelib value type and the size of a struct
@@ -331,7 +328,7 @@ module TestNominalAlignment =
                     $"%s{ti.Namespace}.%s{ti.Name}"
 
             let hostType =
-                if not ti.Generics.IsEmpty || excludedFromSweep.ContainsKey key then
+                if not ti.Generics.IsEmpty then
                     None
                 else
                     Map.tryFind

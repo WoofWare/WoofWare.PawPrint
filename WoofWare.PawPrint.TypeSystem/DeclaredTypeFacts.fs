@@ -59,37 +59,44 @@ type DeclaredTypeFacts =
 [<RequireQualifiedAccess>]
 module DeclaredTypeFacts =
 
-    /// The alignment CoreCLR stamps on a type by name, if any.
+    /// The alignment CoreCLR stamps on a type by name, if any, when it is compiled for `architecture`.
     ///
     /// Almost every type's alignment demand is derived from its fields, but
-    /// `MethodTableBuilder::CheckForSystemTypes` (methodtablebuilder.cpp:10368) overwrites the
-    /// derived answer for a handful of corelib types that correspond to fundamental ABI data
-    /// types. `Int128`/`UInt128` are `__int128`/`unsigned __int128` (:10576), whose two `ulong`s
-    /// would otherwise imply 8.
+    /// `MethodTableBuilder::CheckForSystemTypes` (methodtablebuilder.cpp) overwrites the derived
+    /// answer for a handful of corelib types that correspond to fundamental ABI data types, such as
+    /// `Int128` (`__int128`) and `Vector128<T>` (`__m128`). Their fields are `ulong`s, which would
+    /// imply 8.
     ///
     /// Two things about that function matter:
     ///
-    /// * it runs only when `GetModule()->IsSystem()` (:11181), so a guest assembly defining its
-    ///   own `System.Int128` gets an ordinary struct — hence the corelib gate below;
-    /// * it runs *after* the type's own size has been computed and does not recompute it
-    ///   (`InitializeSequentialFieldLayout` sizes with the derived alignment,
-    ///   classlayoutinfo.cpp:548), so this changes what a *container* must do, not the type's own
-    ///   size. `CliValueType.SizeOf` applies it that way round.
-    ///
-    /// The `Vector64`/`Vector128`/`Vector256`/`Vector512` family is stamped by the same code and
-    /// is absent here: `Vector256` and `Vector512` demand 32/64 on x64 but 16 on arm64
-    /// (:10416, :10440), so modelling them means first deciding which target PawPrint's *layout*
-    /// claims to be — a question `SimulatedUnixPlatform` answers for the guest's view of the OS
-    /// but not for the type loader, and which nothing yet forces. `Int128`/`UInt128` are 16 on
-    /// every 64-bit target, so they need no such decision. Adding a row is pure data once that
-    /// question is settled (issue #992).
-    let nominalAlignment (bct : BaseClassTypes<DumpedAssembly>) (ti : TypeInfo<'generic, 'field>) : int option =
+    /// * it runs only when `GetModule()->IsSystem()`, so a guest assembly defining its own
+    ///   `System.Int128` gets an ordinary struct;
+    /// * it runs *after* the type's own size has been computed and does not recompute it, so this
+    ///   changes what a *container* must do, not the type's own size.
+    let nominalAlignment
+        (architecture : NativeArchitecture)
+        (bct : BaseClassTypes<DumpedAssembly>)
+        (ti : TypeInfo<'generic, 'field>)
+        : int option
+        =
         if ti.AssemblyFullName <> bct.Corelib.DefinitionFullName then
             None
         else
 
         match ti.Namespace, ti.Name with
         | "System", ("Int128" | "UInt128") -> Some 16
+        // .NET 11 and later.
+        | "System.Numerics", "Decimal128" -> Some 16
+        | "System.Runtime.Intrinsics", "Vector64`1" -> Some 8
+        | "System.Runtime.Intrinsics", "Vector128`1" -> Some 16
+        | "System.Runtime.Intrinsics", "Vector256`1" ->
+            match architecture with
+            | NativeArchitecture.X64 -> Some 32
+            | NativeArchitecture.Arm64 -> Some 16
+        | "System.Runtime.Intrinsics", "Vector512`1" ->
+            match architecture with
+            | NativeArchitecture.X64 -> Some 64
+            | NativeArchitecture.Arm64 -> Some 16
         | _ -> None
 
     /// Derive every fact from one `TypeInfo`, given a load context that can resolve its base chain.
@@ -115,7 +122,7 @@ module DeclaredTypeFacts =
         {
             IsValueType = isValueType
             IsEnum = isEnum
-            NominalAlignment = nominalAlignment bct ti
+            NominalAlignment = nominalAlignment assemblies.NativeRuntime.Architecture bct ti
             LayoutKind = TypeLayoutKind.ofTypeAttributes ti.TypeAttributes
             Layout = ti.Layout
             CharSet = CharSetMetadata.ofTypeAttributes ti.TypeAttributes
