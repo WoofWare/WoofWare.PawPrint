@@ -64,25 +64,43 @@ module TestConcretePrimitivePattern =
         | ConcretePrimitive baseConcreteTypes matched -> matched |> shouldEqual primitive
         | _ -> failwith $"corelib's %s{ti.Namespace}.%s{ti.Name} did not match ConcretePrimitive"
 
+    /// An assembly that declares a type with the namespace and name of every primitive.
+    let private guest : Lazy<DumpedAssembly> =
+        lazy
+            let declarations =
+                primitives
+                |> List.map (fun (_, ti) ->
+                    let kind =
+                        if LoadedTypeInfo.isValueType bct assemblies ti then
+                            "struct"
+                        else
+                            "class"
+
+                    $"public %s{kind} %s{ti.Name} {{ }}"
+                )
+                |> String.concat " "
+
+            TypeIdentityTestHelpers.compileLibrary "Guest" [] [ $"namespace System {{ %s{declarations} }}" ]
+            |> TypeIdentityTestHelpers.dumpedAssembly None
+
     /// A lookalike is a type declared by some other assembly under corelib's namespace and name.
-    /// Its TypeDef handle is corelib's for convenience: the identity differs in its assembly, which
-    /// is the only part of it the pattern is allowed to consult.
     [<TestCaseSource(nameof primitiveCases)>]
     let ``a lookalike declared by another assembly does not match``
         (_ : PrimitiveType)
         (ti : TypeInfo<GenericParamFromMetadata, TypeDefn>)
         : unit
         =
-        let guestIdentity =
-            ResolvedTypeIdentity.ofDefinitionInAssembly
-                "Guest, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null"
-                ti.Identity.TypeDefinition.Get
+        let guest = guest.Force ()
 
         let lookalike =
-            ConcreteType.makeFromIdentity guestIdentity ti.Namespace ti.Name ImmutableArray.Empty
+            guest.TryGetTopLevelTypeDef ti.Namespace ti.Name
+            |> Option.defaultWith (fun () -> failwith $"the guest declares no %s{ti.Namespace}.%s{ti.Name}")
 
         let handle, concreteTypes =
-            AllConcreteTypes.addNonGeneric assemblies lookalike baseConcreteTypes
+            AllConcreteTypes.addNonGeneric
+                (assemblies.WithLoadedAssembly guest)
+                (ConcreteType.makeFromIdentity lookalike.Identity ti.Namespace ti.Name ImmutableArray.Empty)
+                baseConcreteTypes
 
         match handle with
         | ConcretePrimitive concreteTypes matched ->

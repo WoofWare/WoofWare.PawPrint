@@ -49,9 +49,6 @@ module IlMachineState =
 
     let cliTypeZeroOfHandle = IlMachineTypeResolution.cliTypeZeroOfHandle
 
-    let concretizeFieldDeclaringType =
-        IlMachineTypeResolution.concretizeFieldDeclaringType
-
     let cliTypeZeroOf = IlMachineTypeResolution.cliTypeZeroOf
 
 

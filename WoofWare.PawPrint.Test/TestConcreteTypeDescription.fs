@@ -39,9 +39,10 @@ module TestConcreteTypeDescription =
             | [] -> failwith $"corelib has no TypeDef %s{ns}.%s{name}"
             | tis -> failwith $"corelib has %d{List.length tis} TypeDefs named %s{ns}.%s{name}"
 
-    /// Register `ti` instantiated at `args`, so a test can hand the renderer exactly the argument
-    /// list it means to, including nestings the corelib graph does not itself contain.
-    let private instantiate
+    /// Register `ti`, a type of one of `assemblies`, instantiated at `args`, so a test can hand the renderer
+    /// exactly the argument list it means to, including nestings the corelib graph does not itself contain.
+    let private instantiateIn
+        (assemblies : LoadedAssemblies)
         (concreteTypes : AllConcreteTypes)
         (ti : TypeInfo<GenericParamFromMetadata, TypeDefn>)
         (args : ConcreteTypeHandle list)
@@ -52,6 +53,15 @@ module TestConcreteTypeDescription =
         |> function
             | Ok added -> added
             | Error refusal -> failwith (TypeLoadRefusal.describe refusal)
+
+    /// `instantiateIn` for a type of corelib.
+    let private instantiate
+        (concreteTypes : AllConcreteTypes)
+        (ti : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        (args : ConcreteTypeHandle list)
+        : ConcreteTypeHandle * AllConcreteTypes
+        =
+        instantiateIn assemblies concreteTypes ti args
 
     /// The nested type `leaf` declared inside the corelib type named `parent`. A nested type's own
     /// `Namespace` is empty, so `typeDefNamed` cannot find one.
@@ -196,7 +206,8 @@ module TestConcreteTypeDescription =
             |> Seq.filter (fun ti -> ti.Namespace = "System" && ti.Name = "String")
             |> Seq.exactlyOne
 
-        let guestHandle, concreteTypes = instantiate baseConcreteTypes guestString []
+        let guestHandle, concreteTypes =
+            instantiateIn assemblies baseConcreteTypes guestString []
 
         let listOfGuest, concreteTypes =
             instantiate concreteTypes (typeDefNamed "System.Collections.Generic" "List`1") [ guestHandle ]
@@ -308,7 +319,7 @@ module TestConcreteTypeDescription =
             |> Seq.filter (fun ti -> ti.Name = "Leaf")
             |> Seq.exactlyOne
 
-        let handle, concreteTypes = instantiate baseConcreteTypes leaf []
+        let handle, concreteTypes = instantiateIn assemblies baseConcreteTypes leaf []
 
         let rendered = AllConcreteTypes.describe assemblies concreteTypes handle
         rendered |> shouldContainText "Leaf"

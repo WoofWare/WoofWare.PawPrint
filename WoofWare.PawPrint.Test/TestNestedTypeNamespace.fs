@@ -597,14 +597,21 @@ module TestNestedTypeNamespace =
             lib.TypeDefs.Values
             |> Seq.filter (fun ty -> ty.IsNested)
             |> Seq.map (fun ty ->
-                let handle, concreteTypes =
-                    ConcreteType.makeFromIdentity ty.Identity ty.Namespace ty.Name ImmutableArray.Empty
-                    |> fun ct -> AllConcreteTypes.add bct assemblies ct concreteTypes
-                    |> function
-                        | Ok added -> added
-                        | Error refusal -> failwith (TypeLoadRefusal.describe refusal)
+                let handle, ctx =
+                    withLoggerFactory (fun loggerFactory ->
+                        TypeConcretization.concretizeTypeDefinition
+                            (TypeResolution.directoryLoader loggerFactory HostImage.runtimeDirs)
+                            {
+                                ConcreteTypes = concreteTypes
+                                LoadedAssemblies = assemblies
+                                BaseTypes = bct
+                            }
+                            ty.Identity
+                    )
 
-                let description = AllConcreteTypes.describe assemblies concreteTypes handle
+                let description =
+                    AllConcreteTypes.describe ctx.LoadedAssemblies ctx.ConcreteTypes (BindingResult.value handle)
+
                 // The rendering is `<name>#<id> [<assembly>]`; only the name is under test.
                 description.Substring (0, description.IndexOf '#')
             )

@@ -250,6 +250,58 @@ module TestTypeSystemBindingFailure =
           _ -> ()
         | other, _ -> failwith $"expected the base type to be absent, got %A{other}"
 
+    /// So whoever has a handle may walk the type's base types.
+    [<Test>]
+    let ``a type is not registered unless its base types are loaded`` () : unit =
+        let f = UnmodelledImage.fixture ()
+
+        let image =
+            Roslyn.compileAssembly
+                "UnloadedBase"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                []
+                [
+                    "public class Derived : System.Collections.ObjectModel.ObservableCollection<int> { }"
+                ]
+
+        use image = new System.IO.MemoryStream (image)
+        use client = AssemblyApi.read f.LoggerFactory None image
+        // Nothing has loaded `System.ObjectModel`, which holds the base type.
+        let assemblies = f.Assemblies.WithLoadedAssembly client
+
+        let derived =
+            client.TryGetTopLevelTypeDef "" "Derived"
+            |> Option.defaultWith (fun () -> failwith "expected Derived")
+
+        let concrete =
+            ConcreteType.makeFromIdentity derived.Identity "" "Derived" ImmutableArray.Empty
+
+        let refuses (register : unit -> unit) : unit =
+            let exc = Assert.Throws<exn> (fun () -> register ())
+            exc.Message |> shouldContainText "its base types are not all loaded"
+            exc.Message |> shouldContainText "System.ObjectModel"
+
+        refuses (fun () ->
+            AllConcreteTypes.addNonGeneric assemblies concrete AllConcreteTypes.Empty
+            |> ignore<ConcreteTypeHandle * AllConcreteTypes>
+        )
+
+        refuses (fun () ->
+            AllConcreteTypes.add f.BaseClassTypes assemblies concrete AllConcreteTypes.Empty
+            |> ignore<Result<ConcreteTypeHandle * AllConcreteTypes, TypeLoadRefusal>>
+        )
+
+        let handle, ctx =
+            TypeConcretization.concretizeTypeDefinition
+                (loader f)
+                { context f with
+                    LoadedAssemblies = assemblies
+                }
+                derived.Identity
+
+        handle
+        |> shouldEqual (Ok (AllConcreteTypes.getRequiredNonGenericHandle ctx.ConcreteTypes derived))
+
     [<Test>]
     let ``a method reference whose parent's base type is absent names the absent type`` () : unit =
         let f = UnmodelledImage.fixture ()
