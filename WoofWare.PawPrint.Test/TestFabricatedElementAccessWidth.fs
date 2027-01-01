@@ -548,6 +548,53 @@ module TestFabricatedElementAccessWidth =
 
         FabricatedGuest.run "ElementAccess" (fabricate ()) "CheckedAddressDriver" (driver body) 0
 
+    /// Every pair of `nint`, `nuint` and an enum over each, as the element held and the one named. A
+    /// handle has no bytes in PawPrint, so a store of one must recognise the element as an integer.
+    [<Test>]
+    let ``a runtime handle passes through an element's address, and the element keeps its type`` () : unit =
+        let types = [ "nint" ; "nuint" ; "NIntEnum" ; "NUIntEnum" ]
+
+        let body =
+            [
+                yield
+                    """
+        static int Handles<E, T>(int code) where E : struct where T : struct
+        {
+            nint first = typeof(int).TypeHandle.Value, second = typeof(string).TypeHandle.Value;
+            var a = new E[3];
+            El.StoreI(a, 1, first);
+            var copy = new T[] { El.Address<T>(a, 1) };
+            if (El.LoadI(copy, 0) != first) return code + 1;
+            El.StoreI(copy, 0, second);
+            El.Address<T>(a, 1) = copy[0];
+            if (El.LoadI(a, 1) != second || El.LoadI(a, 0) != 0 || El.LoadI(a, 2) != 0) return code + 2;
+            El.StoreI(copy, 0, 5);
+            El.Address<T>(a, 1) = copy[0];
+            if (El.NotLoaded<E>(a, 1) != ~(nint)5) return code + 3;
+            return a.GetValue(1).GetType() == typeof(E) ? 0 : code + 4;
+        }
+
+        int r;
+"""
+                for i, (held, named) in List.indexed (List.allPairs types types) do
+                    yield $"        r = Handles<%s{held}, %s{named}>(%d{(i + 1) * 10}); if (r != 0) return r;"
+
+                yield
+                    """
+        // By `stind.i` and `ldind.i`, where the above are by `stobj` and `ldobj`.
+        nint handle = typeof(int).TypeHandle.Value;
+        var enums = new NIntEnum[2];
+        ref nint n = ref El.Address<nint>(enums, 1);
+        n = handle;
+        if (n != handle || El.LoadI(enums, 1) != handle) return 1;
+        n = 7;
+        return n == 7 && El.LoadI(enums, 1) == 7 && El.LoadI(enums, 0) == 0 ? 0 : 2;
+"""
+            ]
+            |> String.concat "\n"
+
+        FabricatedGuest.run "ElementAccess" (fabricate ()) "HandleThroughAddressDriver" (driver body) 0
+
     [<Test>]
     let ``a multi-dimensional element's address is that of its token's type at its own stride`` () : unit =
         let body =
