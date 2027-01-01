@@ -1057,22 +1057,26 @@ public class GenericHolder<T>
         returnValue
         |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim (int fixture.Field.Attributes)))
 
+    /// The type that declares `field`, which is not generic.
+    let private declaringTypeHandle
+        (fixture : FieldHandleFixture)
+        (field : WoofWare.PawPrint.FieldInfo<GenericParamFromMetadata, TypeDefn>)
+        : IlMachineState * ConcreteTypeHandle
+        =
+        IlMachineState.concretizeType
+            fixture.LoggerFactory
+            fixture.BaseClassTypes
+            fixture.State
+            field.DeclaringType.AssemblyFullName
+            ImmutableArray.Empty
+            ImmutableArray.Empty
+            (TypeDefn.FromDefinition (field.DeclaringType.Identity, SignatureTypeKind.Unknown))
+
     [<Test>]
     let ``RuntimeTypeHandle GetFields writes field handle ids into caller buffer`` () : unit =
         let fixture = makeFieldHandleFixture ()
 
-        let declaringType =
-            fixture.Field.DeclaringType
-            |> ConcreteType.mapGeneric (fun _index (param, _metadata) ->
-                TypeDefn.GenericTypeParameter param.SequenceNumber
-            )
-
-        let declaringTypeHandle, state =
-            IlMachineState.concretizeFieldDeclaringType
-                fixture.LoggerFactory
-                fixture.BaseClassTypes
-                declaringType
-                fixture.State
+        let state, declaringTypeHandle = declaringTypeHandle fixture fixture.Field
 
         let success, count, fieldHandleValues, state =
             invokeRuntimeTypeHandleGetFields fixture declaringTypeHandle 2 state
@@ -1091,18 +1095,7 @@ public class GenericHolder<T>
     let ``RuntimeTypeHandle GetFields leaves buffer untouched when capacity is too small`` () : unit =
         let fixture = makeFieldHandleFixture ()
 
-        let declaringType =
-            fixture.Field.DeclaringType
-            |> ConcreteType.mapGeneric (fun _index (param, _metadata) ->
-                TypeDefn.GenericTypeParameter param.SequenceNumber
-            )
-
-        let declaringTypeHandle, state =
-            IlMachineState.concretizeFieldDeclaringType
-                fixture.LoggerFactory
-                fixture.BaseClassTypes
-                declaringType
-                fixture.State
+        let state, declaringTypeHandle = declaringTypeHandle fixture fixture.Field
 
         let success, count, fieldHandleValues, _ =
             invokeRuntimeTypeHandleGetFields fixture declaringTypeHandle 1 state
@@ -1121,18 +1114,7 @@ public class GenericHolder<T>
             fixture.Assembly.Fields.Values
             |> Seq.find (fun field -> field.DeclaringType.Name = "MixedFieldOrder" && field.Name = "StaticFirst")
 
-        let declaringType =
-            mixedField.DeclaringType
-            |> ConcreteType.mapGeneric (fun _index (param, _metadata) ->
-                TypeDefn.GenericTypeParameter param.SequenceNumber
-            )
-
-        let declaringTypeHandle, state =
-            IlMachineState.concretizeFieldDeclaringType
-                fixture.LoggerFactory
-                fixture.BaseClassTypes
-                declaringType
-                fixture.State
+        let state, declaringTypeHandle = declaringTypeHandle fixture mixedField
 
         let success, count, fieldHandleValues, state =
             invokeRuntimeTypeHandleGetFields fixture declaringTypeHandle 4 state
@@ -1148,18 +1130,7 @@ public class GenericHolder<T>
     let ``RuntimeTypeHandle GetFields buffer values feed RuntimeFieldHandle GetAttributes`` () : unit =
         let fixture = makeFieldHandleFixture ()
 
-        let declaringType =
-            fixture.Field.DeclaringType
-            |> ConcreteType.mapGeneric (fun _index (param, _metadata) ->
-                TypeDefn.GenericTypeParameter param.SequenceNumber
-            )
-
-        let declaringTypeHandle, state =
-            IlMachineState.concretizeFieldDeclaringType
-                fixture.LoggerFactory
-                fixture.BaseClassTypes
-                declaringType
-                fixture.State
+        let state, declaringTypeHandle = declaringTypeHandle fixture fixture.Field
 
         let success, count, fieldHandleValues, state =
             invokeRuntimeTypeHandleGetFields fixture declaringTypeHandle 2 state
@@ -1190,18 +1161,7 @@ public class GenericHolder<T>
             fixture.Assembly.Fields.Values
             |> Seq.find (fun field -> field.DeclaringType.Name = "DerivedWithField" && field.Name = "DerivedData")
 
-        let declaringType =
-            derivedField.DeclaringType
-            |> ConcreteType.mapGeneric (fun _index (param, _metadata) ->
-                TypeDefn.GenericTypeParameter param.SequenceNumber
-            )
-
-        let declaringTypeHandle, state =
-            IlMachineState.concretizeFieldDeclaringType
-                fixture.LoggerFactory
-                fixture.BaseClassTypes
-                declaringType
-                fixture.State
+        let state, declaringTypeHandle = declaringTypeHandle fixture derivedField
 
         let success, count, fieldHandleValues, state =
             invokeRuntimeTypeHandleGetFields fixture declaringTypeHandle 2 state

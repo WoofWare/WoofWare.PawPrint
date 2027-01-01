@@ -486,6 +486,18 @@ module AllConcreteTypes =
             failwith
                 $"TODO: loading %s{name}, TypeDef 0x%08x{Ecma335.MetadataTokens.GetToken (EntityHandle.op_Implicit ct.Identity.TypeDefinition.Get)} of the dynamic assembly %s{ct.Identity.AssemblyFullName}, which CreateType has not created; CoreCLR raises the TypeResolve event for it instead of loading it"
 
+        let baseChain =
+            BaseChainLoading.tryEnsureTypeDefinitionBaseAssembliesLoaded
+                IAssemblyLoad.alreadyLoadedOnly
+                loaded
+                (loaded.ByDefinitionName ct.Identity.AssemblyFullName)
+                ct.Identity.TypeDefinition.Get
+
+        match baseChain with
+        | _, None -> ()
+        | _, Some failure ->
+            failwith $"BUG: %O{ct} cannot be interned, because its base types are not all loaded: %O{failure}"
+
         let id = this.NextHandle
         let toRet = ConcreteTypeHandle.Concrete id
 
@@ -580,6 +592,9 @@ module AllConcreteTypes =
     /// table is an instantiation CoreCLR could create: none of its arguments is one `malformedArgument`
     /// reports. An instantiation with one is refused, as `ClassLoader::LoadTypeHandleForTypeKey`
     /// refuses it, and nothing is interned. Its arguments must already be interned.
+    ///
+    /// The base-type chain of every handle in the table is loaded too, so a caller that has a handle may
+    /// walk it. Interning a type whose chain is not loaded in `loaded` is a bug, and throws.
     let add
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (loaded : LoadedAssemblies)
@@ -591,8 +606,8 @@ module AllConcreteTypes =
         | Some (index, malformed) -> Error (TypeLoadRefusal.InvalidInstantiation (ct.Identity, index, malformed))
         | None -> Ok (intern loaded ct this)
 
-    /// Intern `ct`, a non-generic type, which must not already be interned. No rule `add` checks
-    /// can refuse it.
+    /// Intern `ct`, a non-generic type, which must not already be interned, and whose base-type chain
+    /// must be loaded in `loaded`, as for `add`. No rule `add` checks can refuse it.
     let addNonGeneric
         (loaded : LoadedAssemblies)
         (ct : ConcreteType<ConcreteTypeHandle>)
