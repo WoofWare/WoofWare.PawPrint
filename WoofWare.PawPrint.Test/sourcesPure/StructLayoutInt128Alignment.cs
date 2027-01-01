@@ -1,22 +1,13 @@
 using System;
 using System.Runtime.CompilerServices;
 
-// `Int128`/`UInt128` require 16-byte alignment, which CoreCLR carries as a per-type
-// `GetAlignmentRequirement()` on the layout info rather than deriving it from the fields
-// (`MethodTable::GetFieldAlignmentRequirement`, methodtable.cpp:8853, and the
-// `IsInt128OrHasInt128Fields` flag threaded through `MethodTableBuilder`). PawPrint derives a
-// value type's alignment structurally from its fields, so `Int128` — two `ulong`s — comes out
-// 8-aligned, and anything embedding it is sized as if it were.
-//
-// This is orthogonal to how GC-containing types are laid out: the first case below has no
-// reference in it at all and diverges identically, so it is not the auto-layout rule. It needs
-// a nominal required-alignment concept for `Int128`, `UInt128` and the `Vector` family, which
-// is its own change.
+// `Int128`/`UInt128` demand 16-byte alignment of whatever contains them, although their fields are
+// two `ulong`s. CoreCLR gives them that alignment by name.
 public class TestStructLayoutInt128Alignment
 {
     private sealed class Box { public int V; }
 
-    // No GC reference anywhere: plain sequential layout, and still wrong.
+    // No GC reference anywhere: plain sequential layout.
     private struct NoGcWide { public long L; public Int128 I; }
 
     // With a reference, so the auto-layout path: the by-value `Int128` should land at 16.
