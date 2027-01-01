@@ -836,43 +836,12 @@ module EvalStackValue =
             | CliNumericType.Int64 _ ->
                 match popped with
                 | EvalStackValue.Int64 i -> CliType.Numeric (CliNumericType.Int64 i)
+                // A native int and an int64 are one type to CoreCLR's JIT on a 64-bit target
+                // (`TYP_I_IMPL`), so the store keeps every bit, as `conv.i8` does. A pointer or
+                // handle therefore stays the one it is, and an operation that needs its bits as a
+                // number decides for itself whether to refuse.
                 | EvalStackValue.NativeInt src ->
-                    match src with
-                    | NativeIntSource.Verbatim i ->
-                        CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim i))
-                    | NativeIntSource.SyntheticCrossArrayOffset _ -> failwith "TODO"
-                    | NativeIntSource.ManagedPointer ptr -> failwith "TODO"
-                    | NativeIntSource.FunctionPointer f -> failwith $"TODO: {f}"
-                    | NativeIntSource.FieldHandlePtr f -> failwith $"TODO: {f}"
-                    | NativeIntSource.MethodHandlePtr f -> failwith $"TODO: {f}"
-                    | NativeIntSource.TypeHandlePtr f -> failwith $"TODO: {f}"
-                    | NativeIntSource.TypeDescPtr f -> failwith $"TODO: {f}"
-                    | NativeIntSource.MethodTablePtr f -> failwith $"TODO: {f}"
-                    | NativeIntSource.MethodTableAuxiliaryDataPtr f -> failwith $"TODO: {f}"
-                    | NativeIntSource.PerInstInfoPtr f ->
-                        failwith $"refusing to coerce PerInstInfo pointer %O{f} to int64"
-                    | NativeIntSource.PerInstDictPtr f ->
-                        failwith $"refusing to coerce PerInstDict pointer %O{f} to int64"
-                    | NativeIntSource.GcHandlePtr (f, tag) -> failwith $"TODO: {f} (tag 0x%x{tag})"
-                    | NativeIntSource.EventPipeProviderPtr id ->
-                        failwith $"refusing to coerce EventPipe provider handle #%d{id} to int64"
-                    | NativeIntSource.EventPipeEventPtr id ->
-                        failwith $"refusing to coerce EventPipe event handle #%d{id} to int64"
-                    | NativeIntSource.LowLevelMonitorPtr id ->
-                        failwith $"refusing to coerce low-level monitor handle %O{id} to int64"
-                    | NativeIntSource.WaitHandlePtr id -> failwith $"refusing to coerce wait handle %O{id} to int64"
-                    | NativeIntSource.OpenSslPtr pointer -> failwith $"refusing to coerce %O{pointer} to int64"
-                    | NativeIntSource.AssemblyBinderPtr binder -> failwith $"refusing to coerce %O{binder} to int64"
-                    | NativeIntSource.ObjcPtr handle -> failwith $"refusing to coerce %O{handle} to int64"
-                    | NativeIntSource.AssemblyHandle f -> failwith $"TODO: {f}"
-                    | NativeIntSource.ModuleHandle f -> failwith $"TODO: {f}"
-                    | NativeIntSource.MetadataImportHandle f ->
-                        failwith $"refusing to coerce metadata import handle %s{f} to int64"
-                    | NativeIntSource.OpaqueHashBits bits ->
-                        // Widening synthesised pointer-hash bits to an int64 slot
-                        // is the inverse of `conv.u` from `Int64Source.OpaqueHashBits`.
-                        CliType.Numeric (CliNumericType.Int64 (Int64Source.OpaqueHashBits bits))
-                // CliType.Numeric (CliNumericType.TypeHandlePtr f)
+                    CliType.Numeric (CliNumericType.Int64 (Int64Source.widenedNativeInt src true))
                 | EvalStackValue.UserDefinedValueType vt -> viewValueTypeAsPrimitive target vt
                 | i -> failwith $"TODO: %O{i}"
             | CliNumericType.NativeInt _ ->
@@ -1280,10 +1249,9 @@ module EvalStackValue =
         | CliType.Numeric (CliNumericType.Int64 _), EvalStackValue.Int32 src ->
             let value = Int32Source.value "widening an int32 argument to an int64 parameter" src
             CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim (int64<int32> value)))
-        // Pointer-sized into int64 is the same width: the bits pass as they are, and
-        // `widenedNativeInt` keeps a pointer's provenance rather than fabricating them.
-        | CliType.Numeric (CliNumericType.Int64 _), EvalStackValue.NativeInt src ->
-            CliType.Numeric (CliNumericType.Int64 (Int64Source.widenedNativeInt src true))
+        // A byref into int64 is the same width: the bits pass as they are, and `widenedNativeInt`
+        // keeps its provenance rather than fabricating them. (`toCliTypeCoerced` does the same for a
+        // native int.)
         | CliType.Numeric (CliNumericType.Int64 _), EvalStackValue.ManagedPointer ptr ->
             CliType.Numeric (
                 CliNumericType.Int64 (Int64Source.widenedNativeInt (NativeIntSource.ofManagedPointer ptr) true)

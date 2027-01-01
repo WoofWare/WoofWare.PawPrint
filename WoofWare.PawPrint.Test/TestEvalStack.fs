@@ -4,6 +4,7 @@ open System
 open System.Reflection.Emit
 open FsCheck
 open FsCheck.FSharp
+open FSharp.Reflection
 open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
@@ -1039,6 +1040,107 @@ module TestEvalStack =
                 Gen.elements [ "M1" ; "M2" ] |> Gen.map NativeIntSource.ModuleHandle
                 Gen.elements [ "I1" ; "I2" ] |> Gen.map NativeIntSource.MetadataImportHandle
             ]
+
+    /// A native int of every case there is, `FunctionPointer` by the one target that needs no method.
+    let private nativeIntOfEveryCase : NativeIntSource list =
+        let closed (handle : ConcreteTypeHandle) : RuntimeTypeHandleTarget = RuntimeTypeHandleTarget.Closed handle
+        let concrete = ConcreteTypeHandle.Concrete 42
+
+        [
+            NativeIntSource.Verbatim 0L
+            NativeIntSource.Verbatim Int64.MinValue
+            NativeIntSource.Verbatim Int64.MaxValue
+            NativeIntSource.ManagedPointer
+                {
+                    Root = ByrefRoot.NativeMemoryByte (NativeMemoryBlockId.NativeMemoryBlockId 0, 4)
+                    Projections = []
+                }
+            NativeIntSource.FunctionPointer FunctionPointerTarget.RuntimeAllocator
+            NativeIntSource.TypeHandlePtr (closed concrete)
+            NativeIntSource.TypeDescPtr (closed (ConcreteTypeHandle.Pointer concrete))
+            NativeIntSource.MethodTablePtr (closed concrete)
+            NativeIntSource.MethodTableAuxiliaryDataPtr (closed concrete)
+            NativeIntSource.PerInstInfoPtr concrete
+            NativeIntSource.PerInstDictPtr concrete
+            NativeIntSource.MethodHandlePtr 1L
+            NativeIntSource.FieldHandlePtr 2L
+            NativeIntSource.AssemblyHandle "A"
+            NativeIntSource.ModuleHandle "M"
+            NativeIntSource.MetadataImportHandle "I"
+            NativeIntSource.GcHandlePtr (GcHandleAddress.GcHandleAddress 3, 0L)
+            NativeIntSource.GcHandlePtr (GcHandleAddress.GcHandleAddress 3, 1L)
+            NativeIntSource.EventPipeProviderPtr 4L
+            NativeIntSource.EventPipeEventPtr 5L
+            NativeIntSource.LowLevelMonitorPtr (LowLevelMonitorId.LowLevelMonitorId 6)
+            NativeIntSource.WaitHandlePtr (WaitHandleId.WaitHandleId 7)
+            NativeIntSource.OpenSslPtr (OpenSslPointer.EvpMd (EvpMdAlgorithm.Xof EvpXofAlgorithm.Shake128))
+            NativeIntSource.AssemblyBinderPtr AssemblyBinder.Default
+            NativeIntSource.ObjcPtr ObjcHandle.ProcessInfo
+            NativeIntSource.SyntheticCrossArrayOffset (
+                SyntheticCrossArrayOffset.make
+                    (ByteStorageIdentity.Array (ManagedHeapAddress 11))
+                    7L
+                    (ByteStorageIdentity.String (ManagedHeapAddress 13))
+                    3L
+            )
+            NativeIntSource.OpaqueHashBits 0x1234L
+        ]
+
+    [<Test>]
+    let ``the native int samples include every case`` () : unit =
+        let sampled =
+            nativeIntOfEveryCase
+            |> List.map (fun source ->
+                let case, _ = FSharpValue.GetUnionFields (source, typeof<NativeIntSource>)
+                case.Name
+            )
+            |> Set.ofList
+
+        FSharpType.GetUnionCases typeof<NativeIntSource>
+        |> Array.map (fun case -> case.Name)
+        |> Set.ofArray
+        |> shouldEqual sampled
+
+    /// The two coercions a native int can take into an int64 location.
+    let private int64Coercions : (string * (CliType -> EvalStackValue -> CliType)) list =
+        [
+            "store", EvalStackValue.toCliTypeCoerced
+            "argument", EvalStackValue.toArgumentCoerced
+        ]
+
+    [<Test>]
+    let ``a native int stored to an int64 location is the int64 that conv.i8 gives`` () : unit =
+        let target = CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L))
+
+        let property (source : NativeIntSource) : unit =
+            let popped = EvalStackValue.NativeInt source
+
+            for name, coerce in int64Coercions do
+                let stored = coerce target popped
+
+                if CliType.ZeroLike stored <> target then
+                    failwith $"%s{name} of %O{source} left the location holding %O{stored}, which is not an int64"
+
+                let loaded = EvalStackValue.ofCliType stored
+
+                loaded |> shouldEqual (EvalStackValue.Int64 (EvalStackValue.convToInt64 popped))
+
+                // Every bit survives, so converting back gives the native int that was stored.
+                EvalStackValue.toNativeInt loaded |> shouldEqual source
+
+        for source in nativeIntOfEveryCase do
+            property source
+
+        let gen =
+            Gen.oneof
+                [
+                    ArbMap.defaults |> ArbMap.generate<int64> |> Gen.map NativeIntSource.Verbatim
+                    Gen.choose64 (Int64.MinValue, Int64.MaxValue)
+                    |> Gen.map NativeIntSource.Verbatim
+                    genPointerShapedSource
+                ]
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 500, Prop.forAll (Arb.fromGen gen) property)
 
     let private genConversionAndSource : Gen<NarrowingConv * NativeIntSource> =
         Gen.zip (Gen.elements narrowingConversions) genPointerShapedSource

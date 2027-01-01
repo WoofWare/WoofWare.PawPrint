@@ -595,6 +595,7 @@
     <Compile Include="TestNextCallReturnAddressRefusal.fs" />
     <Compile Include="TestCanonicalRefusalThroughEmittedStub.fs" />
     <Compile Include="TestFabricatedCallArgumentCoercion.fs" />
+    <Compile Include="TestFabricatedNativeIntInInt64Location.fs" />
     <Compile Include="TestFabricatedStructArgumentRefusal.fs" />
     <Compile Include="TestFabricatedTypedReferenceInstantiation.fs" />
     <Compile Include="TestTypedReferenceArgumentPerRuntime.fs" />
