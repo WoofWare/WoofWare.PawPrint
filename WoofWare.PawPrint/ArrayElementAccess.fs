@@ -38,12 +38,8 @@ module internal ArrayElementAccess =
     let private ofStack (target : CliType) (value : EvalStackValue) : CliType =
         let value =
             match CliType.unwrapPrimitiveLikeDeep (enumAsUnderlying target), value with
-            | CliType.Numeric (CliNumericType.Int64 _), EvalStackValue.NativeInt _
             | CliType.Numeric (CliNumericType.Int64 _), EvalStackValue.ManagedPointer _ ->
                 EvalStackValue.Int64 (EvalStackValue.convToInt64 value)
-            | CliType.Numeric (CliNumericType.NativeInt _), EvalStackValue.Int64 _
-            | CliType.RuntimePointer _, EvalStackValue.Int64 _ ->
-                EvalStackValue.NativeInt (EvalStackValue.toNativeInt value)
             | _ -> value
 
         EvalStackValue.toCliTypeCoerced target value
