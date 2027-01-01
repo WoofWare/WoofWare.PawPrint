@@ -201,6 +201,40 @@ module IlMachineManagedByref =
     /// such a value, coerced to the cell's shape, is writing the cell.
     let cellStandsInFor (cell : CliType) (target : CliType) : bool = isCellCoercionCompatible cell target
 
+    /// `value` as a cell shaped like `target` holds it, where one of the two is an enum and the
+    /// other is its underlying primitive, or an enum over the same one; `None` for any other pair.
+    /// Any provenance that `value` carries is kept.
+    ///
+    /// An enum and its underlying primitive are one type to a load or a store (ECMA-335
+    /// III.1.8.1.2.3), but `haveSameCliShape` does not look through an enum.
+    let private tryBridgeEnum (target : CliType) (value : CliType) : CliType option =
+        let enumField (value : CliType) : CliField option =
+            match value with
+            | CliType.ValueType vt when vt.IsEnum -> Some (CliValueType.EnumValueField vt)
+            | _ -> None
+
+        let contents (value : CliType) (field : CliField option) : CliType =
+            match field with
+            | Some field -> field.Contents
+            | None -> value
+
+        let targetField = enumField target
+        let valueField = enumField value
+
+        if targetField.IsNone && valueField.IsNone then
+            None
+        else
+
+        let underlying = contents value valueField
+
+        if not (haveSameCliShape (contents target targetField) underlying) then
+            None
+        else
+
+        match targetField with
+        | Some field -> Some (CliType.withFieldSetById field.Id underlying target)
+        | None -> Some underlying
+
     /// `true` iff `cell` is a pointer-typed storage cell and `target`, once primitive-like wrappers
     /// are peeled, is a native int: the read `ldind.i` or `Unsafe.ReadUnaligned<IntPtr>` makes of
     /// an `int*` slot.
@@ -1253,7 +1287,8 @@ module IlMachineManagedByref =
                 // Mirror `readStackMemoryBytesAs` / `tryReadHeapValueFieldPrecise`:
                 // propagate the stored cell only when it (a) is non-byte-addressable
                 // (so the byte-scatter path can't service it without losing
-                // provenance) AND (b) shares the requested template's CLI shape.
+                // provenance) AND (b) shares the requested template's CLI shape,
+                // perhaps by way of an enum.
                 // A same-size shape mismatch is left to the named read below, which
                 // converts the cell where that loses nothing (an `IntPtr[]` cell
                 // read through `Unsafe.ReadUnaligned<long>`), and otherwise to the
@@ -1267,8 +1302,12 @@ module IlMachineManagedByref =
                 // template is that pair. Every whole cell this arm does not take, including a
                 // pointer cell read as a native int, is left to the named read below.
                 | CliByteAddressability.SymbolicallyAddressable _
-                | CliByteAddressability.Rejected _ when haveSameCliShape cellValue targetTemplate -> ValueSome cellValue
-                | _ -> ValueNone
+                | CliByteAddressability.Rejected _ ->
+                    if haveSameCliShape cellValue targetTemplate then
+                        ValueSome cellValue
+                    else
+                        tryBridgeEnum targetTemplate cellValue |> ValueOption.ofOption
+                | CliByteAddressability.ByteAddressable -> ValueNone
             else
                 ValueNone
 
@@ -2986,6 +3025,14 @@ module IlMachineManagedByref =
             | CliType.ValueType cellVt, CliType.ValueType newVt -> cellVt.Declared = newVt.Declared
             | _ -> false
 
+    /// `newValue`, which a store makes over the whole of an array element, as that element holds it,
+    /// or `None` if it is not shaped like one. `element` is the zero of the array's element type.
+    let private tryAsWholeElement (element : CliType) (newValue : CliType) : CliType option =
+        if cellShapeMatches element newValue then
+            Some newValue
+        else
+            tryBridgeEnum element newValue
+
     /// Whether a whole-cell store of `newValue` may replace the existing
     /// `cell`, given that the two occupy exactly the same byte range.
     ///
@@ -3472,11 +3519,9 @@ module IlMachineManagedByref =
         // below would fail at `CliType.ToBytes`. Route such writes through
         // `setArrayValue` so the cell preserves the new value's provenance.
         //
-        // Shape acceptance uses the shared `cellShapeMatches` (see its
-        // docstring for why declared-handle equality is the right rule for
-        // user structs), against the element type's zero rather than against
-        // cell 0: "is this value shaped like a cell of this array" is a
-        // question about the element type, and cell 0 is only a sample whose
+        // Shape acceptance uses the shared `tryAsWholeElement`, against the
+        // element type's zero rather than against cell 0: "is this value
+        // shaped like a cell of this array" is a question about the element type, and cell 0 is only a sample whose
         // provenance need not match (and an empty array has no sample at all).
         let arrayElementTypedCellWrite =
             match src with
@@ -3491,20 +3536,20 @@ module IlMachineManagedByref =
                     let cellAdvance, inCellStart = floorDivRem byteOffset cellSize
                     let newSize = CliType.sizeOf newValue
 
-                    if
-                        inCellStart = 0
-                        && newSize = cellSize
-                        && cellShapeMatches shape.ElementZero newValue
-                    then
+                    if inCellStart <> 0 || newSize <> cellSize then
+                        None
+                    else
+
+                    match tryAsWholeElement shape.ElementZero newValue with
+                    | None -> None
+                    | Some newCell ->
                         let targetCell = index + cellAdvance
 
                         // Subsumes the empty-array case: no cell index is in bounds there.
                         if targetCell < 0 || targetCell >= shape.Length then
                             None
                         else
-                            Some (IlMachineThreadState.setArrayValue arr newValue targetCell state)
-                    else
-                        None
+                            Some (IlMachineThreadState.setArrayValue arr newCell targetCell state)
                 | _ -> None
             | _ -> None
 
@@ -4680,7 +4725,7 @@ module IlMachineManagedByref =
                 // value's provenance (e.g. `TypeHandlePtr` from
                 // `typeof(int).TypeHandle.Value` into `IntPtr[]`).
                 //
-                // The shape comparator is `haveSameCliShape` (wrapper-peeling)
+                // The shape comparator is `tryAsWholeElement` (wrapper-peeling)
                 // rather than the stricter `sameCliConstructor`: array cells
                 // for primitive-like wrapped types (such as `IntPtr`) are not
                 // shape-contracted — both the bare `Numeric NativeInt` form
@@ -4705,11 +4750,14 @@ module IlMachineManagedByref =
                 let cellAdvance, inCellStart = floorDivRem byteOffset cellSize
                 let newSize = CliType.sizeOf newValue
 
-                if
-                    inCellStart = 0
-                    && newSize = cellSize
-                    && haveSameCliShape shape.ElementZero newValue
-                then
+                let newCell =
+                    if inCellStart = 0 && newSize = cellSize then
+                        tryAsWholeElement shape.ElementZero newValue
+                    else
+                        None
+
+                match newCell with
+                | Some newCell ->
                     let targetCell = index + cellAdvance
 
                     // Subsumes the empty-array case: no cell index is in bounds there.
@@ -4717,8 +4765,8 @@ module IlMachineManagedByref =
                         failwith
                             $"TODO: byte-view typed store past array bounds at cell %d{targetCell} of length %d{shape.Length}"
 
-                    IlMachineThreadState.setArrayValue arr newValue targetCell state
-                else
+                    IlMachineThreadState.setArrayValue arr newCell targetCell state
+                | None ->
                     failwith
                         $"TODO: primitive indirect store of %O{newValue} through byte-view byref %O{src} cannot preserve %s{reason}: write size %d{newSize}, cell size %d{cellSize}, in-cell offset %d{inCellStart}, element shape %O{shape.ElementZero}"
             | ValueSome _ ->
@@ -4900,7 +4948,7 @@ module IlMachineManagedByref =
                                 // ask it the same way. (What the two do once routed still
                                 // differs: the array path in
                                 // `writeExactWidthPrimitiveTypedStore` demands
-                                // `haveSameCliShape` and fails loudly otherwise, while the
+                                // `tryAsWholeElement` and fails loudly otherwise, while the
                                 // non-array path checks width only and restamps the cell with
                                 // the payload's shape.)
                                 // An array element cell really can be a
@@ -4913,7 +4961,7 @@ module IlMachineManagedByref =
                                 // This does not make that case *work*: measured, a pointer
                                 // cell that gets past the payload gate reaches
                                 // `writeExactWidthPrimitiveTypedStore` and stops at its
-                                // `haveSameCliShape` check, because a `stind.i` payload
+                                // `tryAsWholeElement` check, because a `stind.i` payload
                                 // arrives as `Numeric NativeInt` while the cell is a
                                 // `RuntimePointer`. That is a separate gap in
                                 // the byte-view typed store, and it fails loudly with a
