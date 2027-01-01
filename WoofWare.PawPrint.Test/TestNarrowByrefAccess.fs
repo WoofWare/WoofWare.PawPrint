@@ -401,8 +401,10 @@ module TestNarrowByrefAccess =
         let after = contentsOf state addr
         after.Declared |> shouldEqual byReferenceHandle
 
-    /// A store wider than the slot it addresses is not a narrow write with a sign flipped; it is a
-    /// buffer overrun, and there is no honest thing to do with the bytes past the end.
+    /// A store wider than the slot it addresses is not a narrow write with a sign flipped: it runs
+    /// past the end of the slot. A value holding pointers has no bytes to put there, so there is no
+    /// honest thing to do with the excess. (A value with a byte image is written bytewise into
+    /// whatever holds the slot; `TestStoreWidthThroughFieldByref` covers that.)
     [<Test>]
     let ``a write wider than the slot fails loudly`` () : unit =
         let state, addr = storageAt (pointerSlots [ ManagedPointerSource.Null ])

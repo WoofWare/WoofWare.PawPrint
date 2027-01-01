@@ -339,18 +339,9 @@ Stubs.Unbox<int>(boxed) = 43;
 if ((int)boxed != 43) return 2;
 return 0;
 """
-        ]
-        |> List.map (fun (name, body) -> TestCaseData(name, body).SetArgDisplayNames name)
 
-    /// The `Unsafe` methods whose stub PawPrint cannot run, so that `Intrinsics.call`'s own
-    /// implementation is the only way PawPrint runs them: each is a case the real runtime passes
-    /// and PawPrint refuses, with the refusal it gives. When PawPrint comes to run one of these
-    /// stubs, its case here fails, and belongs in `cases` instead.
-    let overrides : TestCaseData list =
-        [
-            // `stobj int32` through a `ref byte`: PawPrint's store refuses to write more bytes than
-            // the slot the byref names holds, where `Intrinsics.call`'s `WriteUnaligned` spreads the
-            // value over the array's consecutive elements.
+            // `stobj int32` through a `ref byte`: a store wider than the array element its byref
+            // names, which spreads over the elements after it.
             "WriteUnaligned through a byte byref",
             """
 byte[] b = new byte[12];
@@ -359,10 +350,9 @@ if (b[1] != 1 || b[4] != 4) return 1;
 Stubs.WriteUnaligned(ref b[5], 0x04030201);
 if (b[5] != 1 || b[8] != 4) return 2;
 return 0;
-""",
-            "would overrun it"
+"""
         ]
-        |> List.map (fun (name, body, refusal) -> TestCaseData(name, body, refusal).SetArgDisplayNames name)
+        |> List.map (fun (name, body) -> TestCaseData(name, body).SetArgDisplayNames name)
 
     let private driverOf (body : string) : string =
         $"""
@@ -381,21 +371,3 @@ public static unsafe class Driver
     [<TestCaseSource(nameof cases)>]
     let ``an Unsafe method agrees with the VM stub Semantics transcribes`` (name : string) (body : string) : unit =
         FabricatedGuest.run fabricatedName (fabricated.Force ()) "UnsafeStubsDriver" (driverOf body) 0
-
-    [<TestCaseSource(nameof overrides)>]
-    let ``PawPrint cannot yet run the VM stub of an Unsafe method it implements itself``
-        (name : string)
-        (body : string)
-        (refusal : string)
-        : unit
-        =
-        let onHost, onPawPrint =
-            FabricatedGuest.runOnBoth fabricatedName (fabricated.Force ()) "UnsafeStubsDriver" (driverOf body)
-
-        onHost |> shouldEqual (RealRuntimeResult.NormalExit 0)
-
-        match onPawPrint with
-        | FabricatedOutcome.Failed e -> e.ToString () |> shouldContainText refusal
-        | FabricatedOutcome.Exited code ->
-            failwith
-                $"PawPrint ran %s{name} to exit code %d{code}: if that is 0, it runs this stub, and the case belongs in `cases`"

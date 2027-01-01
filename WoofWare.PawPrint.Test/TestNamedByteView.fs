@@ -349,6 +349,10 @@ module TestNamedByteView =
     /// `sbyte` would leave a `byte`, and a number held as an `sbyte` over a named byte an `sbyte`.
     /// However the byte is dressed, and however the field is named, it replaces and is replaced by
     /// only a `byte`.
+    ///
+    /// The one store of another type that is served is of a number over a named byte in a `byte`
+    /// field, through a `Field` step: the struct says what the field declares, so the field takes
+    /// the number's byte as a `byte`.
     [<Test>]
     let ``a named byte is stored whole only over a byte, and only a byte is stored whole over it`` () : unit =
         let fieldId = FieldId.named "B"
@@ -375,7 +379,7 @@ module TestNamedByteView =
 
             for value in [ bare ; wrapped ] do
                 for projected in [ false ; true ] do
-                    let store (fieldType : ConcreteTypeHandle) (contents : CliType) (value : CliType) : unit =
+                    let storeAndRead (fieldType : ConcreteTypeHandle) (contents : CliType) (value : CliType) : CliType =
                         let addr, st =
                             IlMachineState.allocateManagedObject
                                 intPtrHandle
@@ -396,20 +400,35 @@ module TestNamedByteView =
 
                         IlMachineState.writeManagedByrefWithBase baseClassTypes st field value
                         |> fun st -> IlMachineState.readManagedByref baseClassTypes st field
-                        |> shouldEqual value
+
+                    let store (fieldType : ConcreteTypeHandle) (contents : CliType) (value : CliType) : unit =
+                        storeAndRead fieldType contents value |> shouldEqual value
 
                     let signed = CliType.Numeric (CliNumericType.Int8 -1y)
 
+                    let numberOverTheNamedByte : (unit -> unit) list =
+                        match projected, value with
+                        | true, CliType.Numeric _ ->
+                            storeAndRead byteHandle value signed
+                            |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 255uy)))
+
+                            []
+                        | _, _ ->
+                            [
+                                fun () -> store byteHandle value signed
+                            ]
+
                     for refused in
                         [
-                            fun () -> store sbyteHandle signed value
-                            fun () -> store byteHandle value signed
+                            yield fun () -> store sbyteHandle signed value
+                            yield! numberOverTheNamedByte
                             // A wrapper such as an enum is another type than what it wraps.
-                            fun () ->
-                                store
-                                    intPtrHandle
-                                    (CliType.ValueType (holding sbyteHandle byteHandle byteTemplate))
-                                    value
+                            yield
+                                fun () ->
+                                    store
+                                        intPtrHandle
+                                        (CliType.ValueType (holding sbyteHandle byteHandle byteTemplate))
+                                        value
                         ] do
                         let ex = Assert.Throws<System.Exception> (fun () -> refused ())
                         ex.Message |> shouldContainText "cannot keep the location's type"
