@@ -548,6 +548,86 @@ module TestFabricatedElementAccessWidth =
 
         FabricatedGuest.run "ElementAccess" (fabricate ()) "CheckedAddressDriver" (driver body) 0
 
+    /// Every pair of `nint`, `nuint` and an enum over each, as the element held and the one named, with
+    /// each way to store `v`, of type `$T`, through `r`. A handle has no bytes in PawPrint, so an
+    /// access to one must recognise the element as an integer.
+    ///
+    /// C# compiles an access to an enum over a native int correctly only where it is a type parameter,
+    /// so what needs the type by name is for `nint` and `nuint` alone.
+    [<TestCase(true, "r = v; if (!Same(r, v)) return 3;")>]
+    [<TestCase(true,
+               "Unsafe.WriteUnaligned(ref Unsafe.As<$T, byte>(ref r), v); if (!Same(Unsafe.ReadUnaligned<$T>(ref Unsafe.As<$T, byte>(ref r)), v)) return 3;")>]
+    [<TestCase(true,
+               "MemoryMarshal.CreateSpan(ref r, 1)[0] = v; if (!Same(MemoryMarshal.CreateReadOnlySpan(ref r, 1)[0], v)) return 3;")>]
+    [<TestCase(true, "new Span<$T>(new $T[] { v }).CopyTo(MemoryMarshal.CreateSpan(ref r, 1));")>]
+    [<TestCase(true, "Unsafe.Add(ref El.Address<$T>(a, 0), 1) = v; if (!Same(Unsafe.Add(ref r, 0), v)) return 3;")>]
+    [<TestCase(true, "r = default; if (El.LoadI(a, 1) != 0) return 3; r = v;")>]
+    [<TestCase(false, "r = v; if (r != v) return 3;")>]
+    [<TestCase(false, "if (k % 2 == 0) r = v; else System.Threading.Volatile.Write(ref r, v);")>]
+    [<TestCase(false,
+               "System.Threading.Volatile.Write(ref r, v); if (System.Threading.Volatile.Read(ref r) != v) return 3;")>]
+    [<TestCase(false, "System.Threading.Interlocked.Exchange(ref r, v); if (r != v) return 3;")>]
+    [<TestCase(false, "System.Threading.Interlocked.CompareExchange(ref r, v, r); if (r != v) return 3;")>]
+    [<TestCase(false, "unsafe { fixed ($T* p = &El.Address<$T>(a, 0)) { p[1] = v; if (p[1] != v) return 3; } }")>]
+    let ``a runtime handle passes through an element's address, and the element keeps its type``
+        (ofAnyType : bool, store : string)
+        : unit
+        =
+        let held = [ "nint" ; "nuint" ; "NIntEnum" ; "NUIntEnum" ]
+        let named = if ofAnyType then held else [ "nint" ; "nuint" ]
+
+        /// Stores a handle and then a number, twice over, as a `named` in an array of `E`.
+        let alternate (name : string) (named : string) : string =
+            """
+        static int NAME
+        {
+            var a = new E[3];
+            var values = new $T[2];
+            El.StoreI(values, 0, typeof(int).TypeHandle.Value);
+            El.StoreI(values, 1, 3);
+            ref $T r = ref El.Address<$T>(a, 1);
+            for (int k = 0; k < 4; k++)
+            {
+                $T v = values[k % 2];
+                STORE
+                if (El.LoadI(a, 1) != El.LoadI(values, k % 2) || El.LoadI(a, 0) != 0 || El.LoadI(a, 2) != 0) return 1;
+                if (a.GetValue(1).GetType() != typeof(E)) return 2;
+            }
+            return 0;
+        }
+"""
+                .Replace("NAME", name)
+                .Replace("STORE", store)
+                .Replace ("$T", named)
+
+        let body =
+            [
+                yield
+                    "        static bool Same<T>(T x, T y) where T : struct => El.LoadI(new T[] { x }, 0) == El.LoadI(new T[] { y }, 0);"
+
+                if ofAnyType then
+                    yield alternate "Alternate<E, T>() where E : struct where T : struct" "T"
+                else
+                    for named in named do
+                        yield alternate $"Alternate_%s{named}<E>() where E : struct" named
+
+                yield "        int r;"
+
+                for i, (held, named) in List.indexed (List.allPairs held named) do
+                    let call =
+                        if ofAnyType then
+                            $"Alternate<%s{held}, %s{named}>()"
+                        else
+                            $"Alternate_%s{named}<%s{held}>()"
+
+                    yield $"        r = %s{call}; if (r != 0) return %d{(i + 1) * 10} + r;"
+
+                yield "        return 0;"
+            ]
+            |> String.concat "\n"
+
+        FabricatedGuest.run "ElementAccess" (fabricate ()) "HandleThroughAddressDriver" (driver body) 0
+
     [<Test>]
     let ``a multi-dimensional element's address is that of its token's type at its own stride`` () : unit =
         let body =
