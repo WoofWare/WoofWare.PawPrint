@@ -192,8 +192,8 @@ module internal UnaryMetadataArrayOps =
         // ECMA-335 III.2.2: capture and consume the `readonly.` prefix that may have
         // been set by the immediately-preceding NullaryIlOp.Readonly. The prefix's
         // declared scope is the next ldelema, so we clear it regardless of outcome.
-        // Its observable runtime effect is to suppress the array-element-type check
-        // below; we capture the flag before clearing so the check can branch on it.
+        // Its observable runtime effect is to suppress the check that `addressNamed`
+        // makes for a reference type, so we capture the flag before clearing it.
         let activeFrameId = state.ThreadState.[thread].ActiveMethodState
         let wasReadonly = state.ThreadState.[thread].MethodState.PendingPrefix.Readonly
 
@@ -249,60 +249,24 @@ module internal UnaryMetadataArrayOps =
         | ArrayElementOperands.Faulted (state, whatWeDid) -> state, whatWeDid
         | ArrayElementOperands.InRange (arrAddr, index) ->
 
-        let arrAlloc = ManagedHeap.getArrayShape arrAddr state.ManagedHeap
-
-        let arrayElementHandle =
-            match arrAlloc.ConcreteType with
-            | ConcreteTypeHandle.OneDimArrayZero element -> element
-            | other -> failwith $"executeLdelema: array allocation has non-szarray type %O{other}"
-
-        let buildResult (state : IlMachineState) : IlMachineState * WhatWeDid =
-            let result =
-                ManagedPointerSource.Byref
-                    {
-                        Root = ByrefRoot.ArrayElement (arrAddr, index)
-                        Projections = []
-                    }
-                |> EvalStackValue.ManagedPointer
-
-            let state =
-                IlMachineState.pushToEvalStack' result thread state
-                |> IlMachineState.advanceProgramCounter thread
-
-            state, WhatWeDid.Executed
-
-        if wasReadonly then
-            // The readonly. prefix suppresses the array-element-type check.
-            buildResult state
-        else
-            // ECMA-335 III.4.10: the array's runtime element type must exactly equal the
-            // metadata token; otherwise ArrayTypeMismatchException. For a value-type token
-            // this is a tautology under valid IL (the verifier rejects mismatches), but the
-            // check is cheap and the readonly. prefix is the only legal way to bypass it.
-            // The exact-equality semantics — not assignment-compatibility — match CoreCLR
-            // (interpexec.cpp INTOP_LDELEMA_REF, where the JIT-resolved expectedMT is
-            // compared with `arr->GetArrayElementTypeHandle()`).
-            //
-            // The zero itself is discarded — this path only wants the handle — but computing it is
-            // not: laying a type out reads its field types, which can bind assembly references
-            // nothing else in the run names, and `cliTypeZeroOfHandle` returns those bindings in the
-            // state. Dropping the call would drop the bindings, and would turn a type that cannot be
-            // laid out into a silent ArrayTypeMismatchException below instead of the failure it is.
-            let _zeroOfType, state =
-                IlMachineState.cliTypeZeroOfHandle state baseClassTypes tokenElementHandle
-
-            if tokenElementHandle <> arrayElementHandle then
-                // Don't advance the PC: exception dispatch needs the faulting instruction's
-                // offset for handler search and stack-trace construction.
-                IlMachineStateExecution.raiseRuntimeException
-                    loggerFactory
-                    baseClassTypes
-                    (IlMachineStateExecution.RaiseOrigin.InstructionFault OpcodeFault.ArrayTypeMismatch)
-                    []
-                    thread
-                    state
-            else
-                buildResult state
+        match
+            ArrayElementAccess.addressNamed baseClassTypes "ldelema" tokenElementHandle wasReadonly arrAddr index state
+        with
+        | None, state ->
+            // Don't advance the PC: exception dispatch needs the faulting instruction's
+            // offset for handler search and stack-trace construction.
+            IlMachineStateExecution.raiseRuntimeException
+                loggerFactory
+                baseClassTypes
+                (IlMachineStateExecution.RaiseOrigin.InstructionFault OpcodeFault.ArrayTypeMismatch)
+                []
+                thread
+                state
+        | Some address, state ->
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer address) thread
+            |> IlMachineState.advanceProgramCounter thread
+            |> Tuple.withRight WhatWeDid.Executed
 
     let executeStelem (ctx : UnaryMetadataIlOpContext) (state : IlMachineState) : IlMachineState * WhatWeDid =
         let loggerFactory = ctx.LoggerFactory

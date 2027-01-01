@@ -325,9 +325,7 @@ public static class Driver
             driver "" $"(object)new %s{underlying}[1] is %s{enum}[]"
             |> FabricatedGuest.runOnBoth "Enums" image.Value $"%s{enum}ArrayDriver"
         with
-        | RealRuntimeResult.NormalExit 0, FabricatedOutcome.Failed e when
-            e.Message.Contains "cannot yet read an element through an array cast this way"
-            ->
+        | RealRuntimeResult.NormalExit 0, FabricatedOutcome.Failed e when e.Message.Contains "a cast between arrays of" ->
             ()
         | onHost, onPawPrint -> failwith $"the host: %O{onHost}; PawPrint: %O{onPawPrint}"
 

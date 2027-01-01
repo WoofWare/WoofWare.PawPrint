@@ -754,6 +754,22 @@ module TestFabricatedElementAccessWidth =
         onHost |> shouldEqual (RealRuntimeResult.NormalExit 7)
         onPawPrint |> refusedByPawPrint "only one of the two is an object reference"
 
+    /// Real .NET takes the address at a vector's data offset, which in a multi-dimensional array is
+    /// where its bounds are: here it reads the first dimension's length, 2.
+    [<TestCase("Address")>]
+    [<TestCase("ReadonlyAddress")>]
+    let ``ldelema of a multi-dimensional array is refused`` (instruction : string) : unit =
+        let onHost, onPawPrint =
+            FabricatedGuest.runOnBoth
+                "ElementAccess"
+                (fabricate ())
+                "VectorAddressOfMultiDimensionalDriver"
+                (driver
+                    $"        var a = new int[2, 3]; a[0, 0] = 100; return El.%s{instruction}<int>(a, 0) + El.%s{instruction}<uint>(a, 0) == 4 ? 7 : 8;")
+
+        onHost |> shouldEqual (RealRuntimeResult.NormalExit 7)
+        onPawPrint |> refusedByPawPrint "is not a single-dimension zero-based array"
+
     /// Real .NET gives out an address, at the stride of a reference, whose target is no reference.
     [<TestCase("El.ReadonlyAddress<object>(new int[4], 1)")>]
     [<TestCase("El.ReadonlyAddress<object>(new RuntimeTypeHandle[4], 1)")>]
