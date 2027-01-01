@@ -346,7 +346,7 @@ module TypeAssignability =
                             TypeBindingFailure.Unmodelled
                                 {
                                     Diagnostic =
-                                        $"TODO: a cast between arrays of %O{a} and of an enum over it, or of two such enums. CoreCLR allows it, but PawPrint cannot yet read an element through an array cast this way"
+                                        $"TODO: a cast between arrays of %O{a} and of an enum over it, or of two such enums. CoreCLR allows it, but PawPrint does not implement it"
                                 }
                         )
                     | Some a, Some b when storedAlike a b -> state, Ok true

@@ -1,7 +1,8 @@
 namespace WoofWare.PawPrint
 
 /// The memory access an element opcode makes once its operands have been checked: every form of
-/// `ldelem` and `stelem`, whether the element type is the opcode's own or its token's.
+/// `ldelem` and `stelem`, whether the element type is the opcode's own or its token's, and the
+/// address that `ldelema` and a multi-dimensional array's `Address` give.
 ///
 /// The type of the access is the instruction's. The array says only how many elements there are,
 /// so the address is `index` times the size of the *instruction's* type, and the access there is
@@ -240,6 +241,92 @@ module internal ArrayElementAccess =
                     | _ -> accessed
 
                 IlMachineState.writeManagedByrefBytesOrTypedCell baseClassTypes state address (ofStack accessed value)
+
+    /// `addressNamed`, in the array `arr` of shape `shape`, whose elements are of type `element`.
+    let private addressOfElement
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (handle : ConcreteTypeHandle)
+        (isReadonly : bool)
+        (arr : ManagedHeapAddress)
+        (shape : ArrayShape)
+        (element : ConcreteTypeHandle)
+        (index : int)
+        (state : IlMachineState)
+        : ManagedPointerSource option * IlMachineState
+        =
+        let elementItself =
+            ManagedPointerSource.Byref
+                {
+                    Root = ByrefRoot.ArrayElement (arr, index)
+                    Projections = []
+                }
+
+        if element = handle then
+            Some elementItself, state
+        elif IlMachineState.isReferenceTypeHandle baseClassTypes operation state handle then
+            // `CastHelpers.LdelemaRef`, which the JIT calls for a reference type unless the
+            // instruction is prefixed, compares the two types for equality, not for compatibility.
+            if not isReadonly then
+                None, state
+            elif isReference shape.ElementZero then
+                Some elementItself, state
+            else
+                failwith
+                    $"%s{operation} names a reference type, but the array holds values: %O{handle}, for element %d{index} of array %O{arr} of %O{shape.ConcreteType}"
+        else
+            // The JIT makes no check for any other type. IL that verifies gets here too: an `int[]`
+            // may be a `uint[]`, or an array of an enum over either, that has been cast.
+            let zero, state = IlMachineState.cliTypeZeroOfHandle state baseClassTypes handle
+
+            let address =
+                addressOf baseClassTypes operation state arr shape index (CliType.sizeOf zero)
+                |> ManagedPointerSource.Byref
+                |> ManagedPointerSource.reinterpretAs handle
+
+            Some address, state
+
+    /// The address `ldelema` gives of element `index` as the type `handle` names, or `None` where
+    /// the runtime raises `ArrayTypeMismatchException` instead. `isReadonly` is whether the
+    /// instruction has the `readonly.` prefix.
+    ///
+    /// `index` must be within the array's length, and `handle` must not be a byref or `System.Void`.
+    /// Refuses a multi-dimensional array, an address from which a value of the type runs past the
+    /// end of the array's data, and, under `readonly.`, the address of a value as a reference.
+    let addressNamed
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (handle : ConcreteTypeHandle)
+        (isReadonly : bool)
+        (arr : ManagedHeapAddress)
+        (index : int)
+        (state : IlMachineState)
+        : ManagedPointerSource option * IlMachineState
+        =
+        let shape = ManagedHeap.getArrayShape arr state.ManagedHeap
+        let element = elementTypeOf operation shape
+        addressOfElement baseClassTypes operation handle isReadonly arr shape element index state
+
+    /// The address the `Address` method of a multi-dimensional array gives, where `index` is the
+    /// element's row-major position. Otherwise as `addressNamed`, but refuses a vector instead.
+    let multiDimAddressNamed
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (handle : ConcreteTypeHandle)
+        (isReadonly : bool)
+        (arr : ManagedHeapAddress)
+        (index : int)
+        (state : IlMachineState)
+        : ManagedPointerSource option * IlMachineState
+        =
+        let shape = ManagedHeap.getArrayShape arr state.ManagedHeap
+
+        let element =
+            match shape.ConcreteType with
+            | ConcreteTypeHandle.Array (element, _) -> element
+            | other -> failwith $"%s{operation}: array %O{arr} is not multi-dimensional: %O{other}"
+
+        addressOfElement baseClassTypes operation handle isReadonly arr shape element index state
 
     /// Load a value of the type `handle` names from element `index`, which must be within the
     /// array's length. `handle` must not be a byref or `System.Void`.
