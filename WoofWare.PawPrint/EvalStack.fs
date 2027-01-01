@@ -847,6 +847,8 @@ module EvalStackValue =
             | CliNumericType.NativeInt _ ->
                 match popped with
                 | EvalStackValue.NativeInt s -> CliNumericType.NativeInt s |> CliType.Numeric
+                // The inverse of the store of a native int into an int64 location, above.
+                | EvalStackValue.Int64 _ -> CliType.Numeric (CliNumericType.NativeInt (toNativeInt popped))
                 | EvalStackValue.Int32 int32Source ->
                     // Table III.4 lets an int32 land in a native-int slot (`stloc` into a `nint`
                     // local, `ret` from a `nuint` method, a call argument, `stind.i`). CoreCLR
@@ -1062,6 +1064,8 @@ module EvalStackValue =
                 | NativeIntSource.OpaqueHashBits bits ->
                     failwith
                         $"refusing to coerce synthesised pointer-hash bits 0x%x{bits} to runtime pointer (would forge a dereferenceable address)"
+            // A pointer is a native int to CoreCLR's JIT, and so an int64 too on a 64-bit target.
+            | EvalStackValue.Int64 _ -> toCliTypeCoerced target (EvalStackValue.NativeInt (toNativeInt popped))
             // Hand-written IL can pass `ldnull` where a byref or pointer is expected. Its bits are
             // zero, which is what CoreCLR passes, and the callee faults when it dereferences it;
             // `Unsafe.As` normalises the same spelling to this one.

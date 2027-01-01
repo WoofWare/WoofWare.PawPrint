@@ -1101,8 +1101,8 @@ module TestEvalStack =
         |> Set.ofArray
         |> shouldEqual sampled
 
-    /// The two coercions a native int can take into an int64 location.
-    let private int64Coercions : (string * (CliType -> EvalStackValue -> CliType)) list =
+    /// The two coercions a value can take from the evaluation stack into a location.
+    let private locationCoercions : (string * (CliType -> EvalStackValue -> CliType)) list =
         [
             "store", EvalStackValue.toCliTypeCoerced
             "argument", EvalStackValue.toArgumentCoerced
@@ -1112,10 +1112,19 @@ module TestEvalStack =
     let ``a native int stored to an int64 location is the int64 that conv.i8 gives`` () : unit =
         let target = CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L))
 
+        let nativeIntTarget =
+            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
+
+        let outcome (store : unit -> CliType) : Result<CliType, string> =
+            try
+                store () |> Ok
+            with e ->
+                Error e.Message
+
         let property (source : NativeIntSource) : unit =
             let popped = EvalStackValue.NativeInt source
 
-            for name, coerce in int64Coercions do
+            for name, coerce in locationCoercions do
                 let stored = coerce target popped
 
                 if CliType.ZeroLike stored <> target then
@@ -1125,8 +1134,13 @@ module TestEvalStack =
 
                 loaded |> shouldEqual (EvalStackValue.Int64 (EvalStackValue.convToInt64 popped))
 
-                // Every bit survives, so converting back gives the native int that was stored.
-                EvalStackValue.toNativeInt loaded |> shouldEqual source
+                // Every bit survives, so storing it to a native int location gives what was stored
+                // at first, and storing it to a pointer location does what storing the original does.
+                coerce nativeIntTarget loaded
+                |> shouldEqual (CliType.Numeric (CliNumericType.NativeInt source))
+
+                outcome (fun () -> coerce runtimePointerTarget loaded)
+                |> shouldEqual (outcome (fun () -> coerce runtimePointerTarget popped))
 
         for source in nativeIntOfEveryCase do
             property source

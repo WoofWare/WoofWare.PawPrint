@@ -125,6 +125,51 @@ module TestFabricatedNativeIntInInt64Location =
             )
         |> ignore<MethodBuilder>
 
+        // From an int64 local back to a native int, by way of a local and of the return.
+        let nativeReturning (name : string) (emit : ILGenerator -> unit) : unit =
+            let il =
+                locations
+                    .DefineMethod(name, MethodAttributes.Public ||| MethodAttributes.Static, native, [| native |])
+                    .GetILGenerator ()
+
+            let wide = il.DeclareLocal typeof<int64>
+            il.Emit OpCodes.Ldarg_0
+            il.Emit (OpCodes.Stloc, wide)
+            il.Emit (OpCodes.Ldloc, wide)
+            emit il
+            il.Emit OpCodes.Ret
+
+        nativeReturning "BackThroughReturn" ignore<ILGenerator>
+
+        nativeReturning
+            "BackThroughLocal"
+            (fun il ->
+                let narrow = il.DeclareLocal native
+                il.Emit (OpCodes.Stloc, narrow)
+                il.Emit (OpCodes.Ldloc, narrow)
+            )
+
+        // The address of a local, kept in an int64 local and then in a pointer local, with no
+        // conversion at either store.
+        define
+            "ReadThroughStoredPointer"
+            [ typeof<int64> ]
+            (fun il ->
+                let target = il.DeclareLocal typeof<int64>
+                let address = il.DeclareLocal typeof<int64>
+                let pointer = il.DeclareLocal (typeof<int64>.MakePointerType ())
+                il.Emit OpCodes.Ldarg_0
+                il.Emit (OpCodes.Stloc, target)
+                il.Emit (OpCodes.Ldloca, target)
+                il.Emit OpCodes.Conv_U
+                il.Emit (OpCodes.Stloc, address)
+                il.Emit (OpCodes.Ldloc, address)
+                il.Emit (OpCodes.Stloc, pointer)
+                il.Emit (OpCodes.Ldloc, pointer)
+                il.Emit OpCodes.Ldind_I8
+            )
+        |> ignore<MethodBuilder>
+
         // The address of a local, kept in an int64 local, still reaches what it points to.
         define
             "ReadThroughStoredAddress"
@@ -168,6 +213,9 @@ public static class Driver
             if (Locations.ThroughStind(native) != expected) return 5;
             if (Locations.ThroughReturn(native) != expected) return 6;
             if (Locations.ReadThroughStoredAddress(value) != value) return 7;
+            if (Locations.ReadThroughStoredPointer(value) != value) return 8;
+            if (Locations.BackThroughReturn(native) != native) return 9;
+            if (Locations.BackThroughLocal(native) != native) return 10;
         }
 
         return 0;
