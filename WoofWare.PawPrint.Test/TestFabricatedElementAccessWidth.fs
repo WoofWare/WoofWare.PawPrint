@@ -7,12 +7,13 @@ open System.Reflection.Emit
 open FsUnitTyped
 open NUnit.Framework
 
-/// `ldelem` and `stelem` whose instruction names another element type than the array holds,
-/// against the real runtime.
+/// `ldelem`, `stelem` and `ldelema` whose instruction names another element type than the array
+/// holds, against the real runtime.
 ///
 /// The JIT takes the width and kind of the access from the instruction, and the address is
 /// `index * sizeof(the instruction's type)` bytes into the array's data; only the bounds check
-/// is about the array, whose own length the index is compared with. No C# compiler emits such an
+/// is about the array, whose own length the index is compared with. An `ldelema` of a reference
+/// type with no `readonly.` prefix also compares the array's element type with the one named. No C# compiler emits such an
 /// access, and no verifier admits one.
 [<RequireQualifiedAccess>]
 module internal ElementAccessWidth =
@@ -47,7 +48,10 @@ module internal ElementAccessWidth =
     /// instruction: `Load<T>(Array, int)` and `Store<T>(Array, int, T)` to `ldelem !!T` and
     /// `stelem !!T`, and `Load<form>` and `Store<form>` to each of `shortForms`. `NotLoaded<T>(Array,
     /// int)` complements what `ldelem !!T` pushes, as a native int, and `StoreInt32<T>(Array, int,
-    /// int)` gives `stelem !!T` an int32. `LoadPointer` and `StorePointer` name `int*`, and `StoreI1Of<T>` gives `stelem.i1` a `T`. Beside it are `wrappedEnums`.
+    /// int)` gives `stelem !!T` an int32. `LoadPointer` and `StorePointer` name `int*`, and `StoreI1Of<T>` gives `stelem.i1` a `T`.
+    /// `Address<T>(Array, int)` returns what `ldelema !!T` pushes, as a `ref T`, and
+    /// `ReadonlyAddress<T>` what it does under `readonly.`; `AddressMd<T>(Array, int, int)` and
+    /// `ReadonlyAddressMd<T>` do so for `!!T[,]::Address`. Beside it are `wrappedEnums`.
     let fabricate () : byte[] =
         let builder =
             PersistedAssemblyBuilder (AssemblyName "ElementAccess", typeof<obj>.Assembly)
@@ -111,6 +115,46 @@ module internal ElementAccessWidth =
         storeI1Of.SetReturnType typeof<Void>
         storeI1Of.SetParameters [| typeof<Array> ; typeof<int> ; t |]
         emitStore (storeI1Of.GetILGenerator ()) (fun il -> il.Emit OpCodes.Stelem_I1)
+
+        for prefixed in [ false ; true ] do
+            let name = if prefixed then "ReadonlyAddress" else "Address"
+
+            let prefix (il : ILGenerator) : unit =
+                if prefixed then
+                    il.Emit OpCodes.Readonly
+
+            let address = el.DefineMethod (name, attributes)
+            let t = (address.DefineGenericParameters [| "T" |]).[0] :> Type
+            address.SetReturnType (t.MakeByRefType ())
+            address.SetParameters [| typeof<Array> ; typeof<int> |]
+
+            emitLoad
+                (address.GetILGenerator ())
+                (fun il ->
+                    prefix il
+                    il.Emit (OpCodes.Ldelema, t)
+                )
+
+            let addressMd = el.DefineMethod (name + "Md", attributes)
+            let t = (addressMd.DefineGenericParameters [| "T" |]).[0] :> Type
+            addressMd.SetReturnType (t.MakeByRefType ())
+            addressMd.SetParameters [| typeof<Array> ; typeof<int> ; typeof<int> |]
+
+            let accessor =
+                modul.GetArrayMethod (
+                    t.MakeArrayType 2,
+                    "Address",
+                    CallingConventions.HasThis,
+                    t.MakeByRefType (),
+                    [| typeof<int> ; typeof<int> |]
+                )
+
+            emitStore
+                (addressMd.GetILGenerator ())
+                (fun il ->
+                    prefix il
+                    il.Emit (OpCodes.Call, accessor)
+                )
 
         let pointer = typeof<int>.MakePointerType ()
 
@@ -286,6 +330,35 @@ public static class Driver
         return 0;
     }
 
+    // Reads and writes through `r`, which should name element `i` of `a` at a stride of `T`'s own.
+    static int Through<E, T>(E[] a, int i, ref T r, int code) where E : struct where T : struct
+    {
+        int size = Unsafe.SizeOf<T>();
+        ref byte start = ref MemoryMarshal.GetArrayDataReference((Array)a);
+        if (Unsafe.ByteOffset(ref start, ref Unsafe.As<T, byte>(ref r)) != (nint)i * size) return code + i;
+        var loaded = new T[] { r };
+        if (!BytesOf(loaded).SequenceEqual(Image<E>.Bytes.AsSpan(i * size, size))) return code + 20 + i;
+
+        var value = new T[1];
+        Payload.AsSpan(0, size).CopyTo(BytesOf(value));
+        r = value[0];
+        return Holds(a, After<E>(i, size, Payload)) ? 0 : code + 40 + i;
+    }
+
+    static int ByAddress<E, T>(int code) where E : struct where T : struct
+    {
+        foreach (int i in Indices<E>(Unsafe.SizeOf<T>()))
+        {
+            var a = Filled<E>();
+            int r = Through(a, i, ref El.Address<T>(a, i), code);
+            if (r != 0) return r;
+            a = Filled<E>();
+            r = Through(a, i, ref El.ReadonlyAddress<T>(a, i), code + 100);
+            if (r != 0) return r;
+        }
+        return 0;
+    }
+
     static int Short<E>() where E : struct
     {
         var indices = new HashSet<int>();
@@ -360,20 +433,28 @@ public static class Driver
 }
 """
 
-    /// Make an access by token at every one of `elementTypes` over an array of `arrayOf`.
-    let sweepTokenForm (arrayOf : string) : unit =
+    /// Call the driver's `test` at every one of `elementTypes` over an array of `arrayOf`.
+    let private sweep (test : string) (arrayOf : string) : unit =
         let body =
             [
                 yield "        int r;"
 
                 for i, accessedAs in List.indexed elementTypes do
-                    yield $"        r = Token<%s{arrayOf}, %s{accessedAs}>(%d{(i + 1) * 1000}); if (r != 0) return r;"
+                    yield
+                        $"        r = %s{test}<%s{arrayOf}, %s{accessedAs}>(%d{(i + 1) * 1000}); if (r != 0) return r;"
 
                 yield "        return 0;"
             ]
             |> String.concat "\n"
 
-        FabricatedGuest.run "ElementAccess" (fabricate ()) $"Token%s{arrayOf}Driver" (driver body) 0
+        FabricatedGuest.run "ElementAccess" (fabricate ()) $"%s{test}%s{arrayOf}Driver" (driver body) 0
+
+    /// Make an access by token at every one of `elementTypes` over an array of `arrayOf`.
+    let sweepTokenForm (arrayOf : string) : unit = sweep "Token" arrayOf
+
+    /// Take an element's address, with and without `readonly.`, at every one of `elementTypes` over
+    /// an array of `arrayOf`, and read and write through it.
+    let sweepAddresses (arrayOf : string) : unit = sweep "ByAddress" arrayOf
 
     /// Make an access by every short form over an array of `arrayOf`.
     let sweepShortForms (arrayOf : string) : unit =
@@ -384,7 +465,7 @@ public static class Driver
             (driver $"        return Short<%s{arrayOf}>();")
             0
 
-/// Every form of `ldelem` and `stelem`, over an array of each of `ElementAccessWidth.elementTypes`.
+/// Every form of `ldelem` and `stelem`, and `ldelema`, over an array of each of `ElementAccessWidth.elementTypes`.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 [<Category("Guest")>]
@@ -400,6 +481,10 @@ module TestElementAccessWidthSweep =
     [<TestCaseSource(nameof arrayElementTypes)>]
     let ``a short form reads and writes its own width at its own stride`` (arrayOf : string) : unit =
         ElementAccessWidth.sweepShortForms arrayOf
+
+    [<TestCaseSource(nameof arrayElementTypes)>]
+    let ``an element's address is that of its token's type at its own stride`` (arrayOf : string) : unit =
+        ElementAccessWidth.sweepAddresses arrayOf
 
 /// The accesses `TestElementAccessWidthSweep` makes, over a few array types, and the ones it does not
 /// make: what is refused, and what a pointer or an enum over a native int does.
@@ -421,6 +506,68 @@ module TestFabricatedElementAccessWidth =
     [<TestCase("Three")>]
     let ``a short form reads and writes its own width at its own stride`` (arrayOf : string) : unit =
         ElementAccessWidth.sweepShortForms arrayOf
+
+    [<TestCase("int")>]
+    [<TestCase("BoolEnum")>]
+    [<TestCase("TwoShorts")>]
+    let ``an element's address is that of its token's type at its own stride`` (arrayOf : string) : unit =
+        ElementAccessWidth.sweepAddresses arrayOf
+
+    [<Test>]
+    let ``only a reference type's address is checked against the array's element type`` () : unit =
+        let body =
+            """
+        static bool Mismatched(Action act)
+        {
+            try { act(); }
+            catch (ArrayTypeMismatchException) { return true; }
+            return false;
+        }
+
+        var strings = new string[] { "a", "b" };
+        var structs = new RuntimeTypeHandle[2];
+        var ints = new int[] { 1, 2, 3, 4 };
+        if (!Mismatched(() => El.Address<object>(strings, 1) = "c")) return 1;
+        if (!Mismatched(() => El.Address<object>(ints, 1) = "c")) return 2;
+        if (!Mismatched(() => El.Address<object>(structs, 1) = "c")) return 3;
+        if (!Mismatched(() => El.AddressMd<object>(new string[2, 2], 1, 1) = "c")) return 4;
+        if (!Mismatched(() => El.AddressMd<object>(new int[2, 2], 1, 1) = "c")) return 5;
+        if (!ReferenceEquals(El.ReadonlyAddress<object>(strings, 1), strings[1])) return 6;
+        if (!ReferenceEquals(El.ReadonlyAddressMd<object>(new string[,] { { "a" }, { "b" } }, 1, 0), "b")) return 7;
+        El.Address<string>(strings, 1) = "d";
+        if (strings[1] != "d" || strings[0] != "a") return 8;
+
+        // The index is compared with the array's own length, and that before the types are.
+        if (!OutOfRange(() => El.Address<object>(strings, 2) = "c")) return 9;
+        if (!OutOfRange(() => El.Address<byte>(ints, 4) = 1)) return 10;
+        if (!OutOfRange(() => El.ReadonlyAddress<byte>(ints, 4) = 1)) return 11;
+        try { El.Address<byte>(null, 0) = 1; return 12; }
+        catch (NullReferenceException) { }
+        return 0;
+"""
+
+        FabricatedGuest.run "ElementAccess" (fabricate ()) "CheckedAddressDriver" (driver body) 0
+
+    [<Test>]
+    let ``a multi-dimensional element's address is that of its token's type at its own stride`` () : unit =
+        let body =
+            """
+        var a = new int[2, 4];
+        El.AddressMd<uint>(a, 1, 2) = 0xfffffffe;
+        if (a[1, 2] != -2 || a[1, 1] != 0 || a[1, 3] != 0) return 1;
+        El.AddressMd<IntEnum>(a, 0, 1) = (IntEnum)9;
+        if (a[0, 1] != 9 || (int)El.ReadonlyAddressMd<IntEnum>(a, 0, 1) != 9) return 2;
+        // Bytes 5 and 6 of the data, and the fourth int64 of it.
+        El.AddressMd<byte>(a, 1, 1) = 1;
+        El.ReadonlyAddressMd<byte>(a, 1, 2) = 2;
+        if (a[0, 1] != 9 + (1 << 8) + (2 << 16)) return 3;
+        El.AddressMd<long>(a, 0, 3) = 3L << 32;
+        if (a[1, 2] != 0 || a[1, 3] != 3) return 4;
+        El.AddressMd<float>(a, 0, 0) = 1.0f;
+        return a[0, 0] == 0x3f800000 ? 0 : 5;
+"""
+
+        FabricatedGuest.run "ElementAccess" (fabricate ()) "MultiDimensionalAddressDriver" (driver body) 0
 
     /// An `int[]` of two has eight bytes, so a byte at index 2 is inside its data and outside its
     /// bounds.
@@ -607,12 +754,28 @@ module TestFabricatedElementAccessWidth =
         onHost |> shouldEqual (RealRuntimeResult.NormalExit 7)
         onPawPrint |> refusedByPawPrint "only one of the two is an object reference"
 
+    /// Real .NET gives out an address, at the stride of a reference, whose target is no reference.
+    [<TestCase("El.ReadonlyAddress<object>(new int[4], 1)")>]
+    [<TestCase("El.ReadonlyAddress<object>(new RuntimeTypeHandle[4], 1)")>]
+    [<TestCase("El.ReadonlyAddressMd<object>(new int[2, 2], 0, 1)")>]
+    let ``the address of a value as a reference is refused`` (access : string) : unit =
+        FabricatedGuest.runOnPawPrintBounded
+            "ElementAccess"
+            (fabricate ())
+            "ValueAsReferenceDriver"
+            (driver $"        ref object r = ref %s{access}; return 0;")
+            50_000_000L
+        |> refusedByPawPrint "names a reference type, but the array holds values"
+
     /// Real .NET compares the index with the array's length alone, so it reads, or overwrites,
     /// whatever the heap holds after the array. The driver is therefore run on PawPrint alone.
     [<TestCase("El.LoadI8(a, 1);")>]
     [<TestCase("El.StoreI8(a, 1, 5L);")>]
     [<TestCase("El.Load<TwoInts>(a, 1);")>]
     [<TestCase("El.Store<TwoLongs>(a, 0, default);")>]
+    [<TestCase("El.Address<long>(a, 1) = 5;")>]
+    [<TestCase("El.ReadonlyAddress<TwoLongs>(a, 0) = default;")>]
+    [<TestCase("El.AddressMd<long>(new int[1, 2], 0, 1) = 5;")>]
     let ``an access that runs past the end of the array's data is refused`` (access : string) : unit =
         let body =
             [
