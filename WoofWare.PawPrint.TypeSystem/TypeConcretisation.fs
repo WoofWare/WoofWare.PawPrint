@@ -1052,11 +1052,12 @@ module TypeConcretization =
         | Some failure -> Error (TypeBindingFailure.ofBaseChain failure), ctx
         | None -> Ok (), ctx
 
-    /// Register the nominal type `identity` instantiated at `generics`, having first loaded its
-    /// base-type chain (`loadBaseChain`): a type whose base chain does not bind has no runtime type.
+    /// The nominal type `identity` instantiated at `generics`, registering it if it is not registered. Its
+    /// base-type chain is loaded first (`loadBaseChain`), whether or not it is registered: a type whose base
+    /// chain does not bind has no runtime type, and a caller may walk the chain of the type it is given.
     /// The failure is the chain's, or an instantiation `AllConcreteTypes.add` refuses, with what loaded
     /// before it in the context.
-    let private registerNominal
+    let private internNominal
         (loadAssembly : IAssemblyLoad)
         (ctx : ConcretizationContext<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
@@ -1068,6 +1069,10 @@ module TypeConcretization =
         match loadBaseChain loadAssembly ctx identity with
         | Error failure, ctx -> Error failure, ctx
         | Ok (), ctx ->
+
+        match findExistingType ctx.ConcreteTypes identity generics with
+        | Some handle -> Ok handle, ctx
+        | None ->
             match
                 AllConcreteTypes.add
                     ctx.BaseTypes
@@ -1217,9 +1222,7 @@ module TypeConcretization =
                 typeInfo.Name
                 typeInfo.Generics.Length
 
-        match findExistingType ctx.ConcreteTypes identity ImmutableArray.Empty with
-        | Some handle -> Ok handle, ctx
-        | None -> registerNominal loadAssembly ctx identity typeInfo.Namespace typeInfo.Name ImmutableArray.Empty
+        internNominal loadAssembly ctx identity typeInfo.Namespace typeInfo.Name ImmutableArray.Empty
 
     /// The non-generic type a signature of the image `signatureAssemblyFullName` names by the
     /// definition `identity`, spelled `spelled`: the type is loaded, its base chain first; then a
@@ -1244,12 +1247,7 @@ module TypeConcretization =
             |> andThen (fun ctx () -> refused (TypeLoadRefusal.UninstantiatedDefinition identity), ctx)
         else
 
-        let loaded =
-            match findExistingType ctx.ConcreteTypes identity ImmutableArray.Empty with
-            | Some handle -> Ok handle, ctx
-            | None -> registerNominal loadAssembly ctx identity typeInfo.Namespace typeInfo.Name ImmutableArray.Empty
-
-        loaded
+        internNominal loadAssembly ctx identity typeInfo.Namespace typeInfo.Name ImmutableArray.Empty
         |> andThen (fun ctx handle ->
             if
                 TypeResolution.spellingMismatches ctx.BaseTypes ctx.LoadedAssemblies identity spelled
@@ -1558,7 +1556,7 @@ module TypeConcretization =
         // parent) and checking its spelling (`GetGenericInstType`); then loads each argument in full,
         // in order; then checks the arity (`IDS_CLASSLOAD_TYPEWRONGNUMGENERICARGS`), for any count
         // other than the definition's, a non-generic definition's included; and checks the arguments'
-        // kinds only as it creates the instantiation, which `registerNominal` does.
+        // kinds only as it creates the instantiation, which `internNominal` does.
         let head =
             match genericDef with
             | FromDefinition (identity, spelled) -> Ok (identity, spelled), ctx
@@ -1595,9 +1593,7 @@ module TypeConcretization =
                     refused (TypeLoadRefusal.WrongArity (identity, definition.Generics.Length, args.Length)), ctx
                 else
 
-                match findExistingType ctx.ConcreteTypes identity argHandles with
-                | Some existingHandle -> Ok existingHandle, ctx
-                | None -> registerNominal loadAssembly ctx identity definition.Namespace definition.Name argHandles
+                internNominal loadAssembly ctx identity definition.Namespace definition.Name argHandles
             )
         )
 

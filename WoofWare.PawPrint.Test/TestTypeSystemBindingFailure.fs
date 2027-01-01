@@ -250,6 +250,59 @@ module TestTypeSystemBindingFailure =
           _ -> ()
         | other, _ -> failwith $"expected the base type to be absent, got %A{other}"
 
+    /// A type may be registered by something that does not load its base chain, such as
+    /// `TypeSystemState.internConcreteType`. Here `System.ObjectModel` holds the base, and nothing has loaded it.
+    [<Test>]
+    let ``a type already registered has its base chain loaded too`` () : unit =
+        let f = UnmodelledImage.fixture ()
+
+        use image =
+            Roslyn.compileAssembly
+                "RegisteredFirst"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                []
+                [
+                    "public class Derived : System.Collections.ObjectModel.ObservableCollection<int> { }"
+                ]
+            |> fun compiled -> new System.IO.MemoryStream (compiled)
+
+        use client = AssemblyApi.read f.LoggerFactory None image
+        let assemblies = f.Assemblies.WithLoadedAssembly client
+
+        let derived =
+            client.TryGetTopLevelTypeDef "" "Derived"
+            |> Option.defaultWith (fun () -> failwith "expected Derived")
+
+        let registered, concreteTypes =
+            AllConcreteTypes.addNonGeneric
+                assemblies
+                (ConcreteType.makeFromIdentity derived.Identity "" "Derived" ImmutableArray.Empty)
+                AllConcreteTypes.Empty
+
+        let ctx =
+            { context f with
+                ConcreteTypes = concreteTypes
+                LoadedAssemblies = assemblies
+            }
+
+        let bySignature =
+            TypeConcretization.concretizeType
+                ctx
+                (loader f)
+                client.DefinitionFullName
+                ImmutableArray.Empty
+                ImmutableArray.Empty
+                (TypeDefn.FromDefinition (derived.Identity, SignatureTypeKind.Class))
+
+        let byDefinition =
+            TypeConcretization.concretizeTypeDefinition (loader f) ctx derived.Identity
+
+        for handle, ctx in [ bySignature ; byDefinition ] do
+            handle |> shouldEqual (Ok registered)
+
+            LoadedTypeInfo.signatureTypeKind ctx.BaseTypes ctx.LoadedAssemblies derived
+            |> shouldEqual SignatureTypeKind.Class
+
     [<Test>]
     let ``a method reference whose parent's base type is absent names the absent type`` () : unit =
         let f = UnmodelledImage.fixture ()
