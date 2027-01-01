@@ -40,6 +40,14 @@ module Constants =
     [<Literal>]
     let FIELD_OFFSET_LAST_REAL_OFFSET = 134217720L
 
+    /// The native size at and above which CoreCLR throws `OutOfMemoryException` rather than give a
+    /// type a native layout: `MAX_SIZE_FOR_INTEROP` (mlinfo.h:684), applied by
+    /// `CollectNativeLayoutFieldMetadataThrowing` (classlayoutinfo.cpp:981).
+    ///
+    /// `int64` for the reason `FIELD_OFFSET_LAST_REAL_OFFSET` is.
+    [<Literal>]
+    let MAX_SIZE_FOR_INTEROP = 0x7ffffff0L
+
     /// Round `value` up to the next multiple of `alignment`, which must be positive.
     let roundUpToAlignment (alignment : int) (value : int) : int =
         let error = value % alignment
