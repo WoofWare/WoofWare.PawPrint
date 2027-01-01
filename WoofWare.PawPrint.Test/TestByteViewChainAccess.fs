@@ -58,7 +58,7 @@ module TestByteViewChainAccess =
 
     /// A state in which every universe type, and every type its fields mention, is concretized:
     /// the interpreter resolves a `ReinterpretAs` target without loading anything, exactly as it
-    /// does after `Concretization.concretizeMethod`'s priming sweep.
+    /// does after `Concretization.concretizeMethod` has prepared their layouts.
     let private prepared : IlMachineState * Element list =
         let initial =
             let initialState =
