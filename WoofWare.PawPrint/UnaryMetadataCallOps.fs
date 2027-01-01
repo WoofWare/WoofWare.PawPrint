@@ -265,11 +265,8 @@ module internal UnaryMetadataCallOps =
     /// rightmost) and the array reference, then pushes a managed byref to the slot at
     /// the row-major flat offset.
     ///
-    /// ECMA-335 III.4.10: without the `readonly.` prefix, the metadata-derived element
-    /// type must exactly equal the array's stored element type (no assignment-compat
-    /// fallback); otherwise `ArrayTypeMismatchException`. With `readonly.`, the result
-    /// is a controlled-mutability byref and the check is suppressed — matching the
-    /// szarray `ldelema` precedent in `UnaryMetadataArrayOps.executeLdelema`.
+    /// The element type is checked against the array's, and the address worked out, as for `ldelema`
+    /// of an element of a vector: see `ArrayElementAccess.addressNamed`.
     let private executeMultiDimArrayAddress
         (ctx : UnaryMetadataIlOpContext)
         (state : IlMachineState)
@@ -300,8 +297,8 @@ module internal UnaryMetadataCallOps =
                 $"TODO: multi-dim array Address for rank %d{rank} had %d{methodSig.ParameterTypes.Length} parameters; only the zero-lower-bound form (%d{rank} Int32 indices) is implemented"
 
         // ECMA-335 III.2.2: capture-and-clear the `readonly.` prefix. The prefix's scope
-        // is exactly this instruction, so we always clear it; we capture into `wasReadonly`
-        // so the element-type check below can branch on it.
+        // is exactly this instruction, so we always clear it; `addressNamed` needs to know
+        // whether it was there.
         let activeFrameId = state.ThreadState.[thread].ActiveMethodState
         let wasReadonly = state.ThreadState.[thread].MethodState.PendingPrefix.Readonly
 
@@ -358,47 +355,27 @@ module internal UnaryMetadataCallOps =
 
         let flat = rowMajorOffset arrObj.Lengths indices
 
-        let buildResult (state : IlMachineState) : IlMachineState * WhatWeDid =
-            let result =
-                ManagedPointerSource.Byref
-                    {
-                        Root = ByrefRoot.ArrayElement (arrAddr, flat)
-                        Projections = []
-                    }
-                |> EvalStackValue.ManagedPointer
-
-            let state =
-                IlMachineState.pushToEvalStack' result thread state
-                |> IlMachineState.advanceProgramCounter thread
-
-            state, WhatWeDid.Executed
-
-        if wasReadonly then
-            // The readonly. prefix produces a controlled-mutability byref and suppresses
-            // the array-element-type check.
-            buildResult state
-        else
-
-        let typeGenerics = currentMethod.DeclaringTypeGenerics
-        let methodGenerics = currentMethod.Generics
-
         let state, _zeroOfType, tokenElementHandle =
             IlMachineState.cliTypeZeroOf
                 loggerFactory
                 baseClassTypes
                 activeAssy
                 elementType
-                typeGenerics
-                methodGenerics
+                currentMethod.DeclaringTypeGenerics
+                currentMethod.Generics
                 state
 
-        let arrayElementHandle =
-            match arrObj.ConcreteType with
-            | ConcreteTypeHandle.Array (h, _) -> h
-            | other ->
-                failwith $"BUG: multi-dim array Address: array at %O{arrAddr} has non-Array ConcreteType %O{other}"
-
-        if tokenElementHandle <> arrayElementHandle then
+        match
+            ArrayElementAccess.addressNamed
+                baseClassTypes
+                "multi-dim array Address"
+                tokenElementHandle
+                wasReadonly
+                arrAddr
+                flat
+                state
+        with
+        | None, state ->
             IlMachineStateExecution.raiseRuntimeException
                 loggerFactory
                 baseClassTypes
@@ -406,8 +383,11 @@ module internal UnaryMetadataCallOps =
                 []
                 thread
                 state
-        else
-            buildResult state
+        | Some address, state ->
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer address) thread
+            |> IlMachineState.advanceProgramCounter thread
+            |> Tuple.withRight WhatWeDid.Executed
 
     /// `ConstrainedType.resolve` against the machine's type system: the type CoreCLR resolves a
     /// `constrained.` call of `called` against, where the prefix names `named`.

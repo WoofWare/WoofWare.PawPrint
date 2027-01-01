@@ -86,6 +86,13 @@ public class TestLdelemaThroughArrayCast
         if (n != nuint.MaxValue) return 9;
         n = 7;
         if (nints[1] != 7 || nints[2] != 3) return 10;
+
+        // A native int that is a runtime handle, rather than a number.
+        nint intHandle = typeof(int).TypeHandle.Value, stringHandle = typeof(string).TypeHandle.Value;
+        nints[1] = intHandle;
+        if ((nint)n != intHandle) return 11;
+        n = (nuint)stringHandle;
+        if (nints[1] != stringHandle || nints[0] != 1 || nints[2] != 3) return 12;
         return 0;
     }
 
