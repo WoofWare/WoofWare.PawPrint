@@ -250,6 +250,90 @@ module TestTypeSystemBindingFailure =
           _ -> ()
         | other, _ -> failwith $"expected the base type to be absent, got %A{other}"
 
+    /// `System.ObjectModel` holds the base type of `Derived` and of `Generic<T>`, and nothing has loaded it.
+    let private unloadedBase (f : UnmodelledImage.Fixture) : DumpedAssembly * LoadedAssemblies =
+        let image =
+            Roslyn.compileAssembly
+                "UnloadedBase"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                []
+                [
+                    "using System.Collections.ObjectModel;"
+                    + "public class Derived : ObservableCollection<int> { }"
+                    + "public class Generic<T> : ObservableCollection<T> { public static T Field; }"
+                ]
+
+        use image = new System.IO.MemoryStream (image)
+        let client = AssemblyApi.read f.LoggerFactory None image
+        client, f.Assemblies.WithLoadedAssembly client
+
+    /// So whoever has a handle may walk the type's base types.
+    [<Test>]
+    let ``a type is not registered unless its base types are loaded`` () : unit =
+        let f = UnmodelledImage.fixture ()
+        let client, assemblies = unloadedBase f
+        use _ = client
+
+        let derived =
+            client.TryGetTopLevelTypeDef "" "Derived"
+            |> Option.defaultWith (fun () -> failwith "expected Derived")
+
+        let concrete =
+            ConcreteType.makeFromIdentity derived.Identity "" "Derived" ImmutableArray.Empty
+
+        let refuses (register : unit -> unit) : unit =
+            let exc = Assert.Throws<exn> (fun () -> register ())
+            exc.Message |> shouldContainText "its base types are not all loaded"
+            exc.Message |> shouldContainText "System.ObjectModel"
+
+        refuses (fun () ->
+            AllConcreteTypes.addNonGeneric assemblies concrete AllConcreteTypes.Empty
+            |> ignore<ConcreteTypeHandle * AllConcreteTypes>
+        )
+
+        refuses (fun () ->
+            AllConcreteTypes.add f.BaseClassTypes assemblies concrete AllConcreteTypes.Empty
+            |> ignore<Result<ConcreteTypeHandle * AllConcreteTypes, TypeLoadRefusal>>
+        )
+
+        let handle, ctx =
+            TypeConcretization.concretizeTypeDefinition
+                (loader f)
+                { context f with
+                    LoadedAssemblies = assemblies
+                }
+                derived.Identity
+
+        handle
+        |> shouldEqual (Ok (AllConcreteTypes.getRequiredNonGenericHandle ctx.ConcreteTypes derived))
+
+    [<Test>]
+    let ``binding a static field of a generic class loads the class's base types`` () : unit =
+        let f = UnmodelledImage.fixture ()
+        let client, assemblies = unloadedBase f
+        use _ = client
+
+        let generic =
+            client.TryGetTopLevelTypeDef "" "Generic`1"
+            |> Option.defaultWith (fun () -> failwith "expected Generic")
+
+        let state =
+            IlMachineState.initial f.LoggerFactory HostImage.runtimeDirs HostImage.nativeRuntime client
+
+        let handle, state =
+            IlMachineState.concretizeFieldDeclaringType
+                f.LoggerFactory
+                f.BaseClassTypes
+                (ConcreteType.makeFromIdentity generic.Identity "" generic.Name (ImmutableArray.Create int32))
+                (state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies))
+
+        match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
+        | Some concrete -> concrete.Identity |> shouldEqual generic.Identity
+        | None -> failwith "expected the class to be registered"
+
+        LoadedTypeInfo.signatureTypeKind f.BaseClassTypes state.TypeSystem._LoadedAssemblies generic
+        |> shouldEqual SignatureTypeKind.Class
+
     [<Test>]
     let ``a method reference whose parent's base type is absent names the absent type`` () : unit =
         let f = UnmodelledImage.fixture ()

@@ -323,7 +323,8 @@ type TypeSystemState =
 [<RequireQualifiedAccess>]
 module TypeSystemState =
     /// The handle of `concrete`, interning it if it is not yet interned, unless CoreCLR refuses the
-    /// instantiation (see `AllConcreteTypes.add`). Nothing it depends on is loaded.
+    /// instantiation (see `AllConcreteTypes.add`). Nothing is loaded, so what `AllConcreteTypes.add`
+    /// needs must be already.
     let internConcreteType
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)

@@ -710,24 +710,22 @@ module IlMachineTypeResolution =
                 handle,
                 state.WithTypeSystem (state.TypeSystem.WithContext currentCtx.LoadedAssemblies currentCtx.ConcreteTypes)
             | None ->
-                // Create the concrete type using mapGeneric to transform from TypeDefn to ConcreteTypeHandle
-                let concreteTypeWithHandles =
-                    declaringType |> ConcreteType.mapGeneric (fun i _ -> genericHandles.[i])
-
-                let handle, newConcreteTypes =
-                    AllConcreteTypes.add
-                        baseClassTypes
-                        currentCtx.LoadedAssemblies
-                        concreteTypeWithHandles
-                        currentCtx.ConcreteTypes
-                    |> Result.mapError TypeBindingFailure.Refused
-                    |> BindingStop.bound
+                let handle, currentCtx =
+                    TypeConcretization.registerNominal
+                        (loader loggerFactory state)
+                        currentCtx
+                        declaringType.Identity
+                        declaringType.Namespace
+                        declaringType.Name
+                        genericHandles
 
                 // Update the state with the new concrete types
                 let newState =
-                    state.WithTypeSystem (state.TypeSystem.WithContext currentCtx.LoadedAssemblies newConcreteTypes)
+                    state.WithTypeSystem (
+                        state.TypeSystem.WithContext currentCtx.LoadedAssemblies currentCtx.ConcreteTypes
+                    )
 
-                handle, newState
+                BindingStop.bound handle, newState
 
     /// Get zero value for a TypeDefn, concretizing it first
     let cliTypeZeroOf
